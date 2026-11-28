@@ -296,7 +296,8 @@ export class LocalModels {
     return windows;
   }
   /** T19q T5 English path: Qwen3-ASR per ≤ 30 s window; word times from the T19a aligner with char-count interpolation
-   *  for unplaceable words, and char-count spread over voiced regions when alignment yields no path. Chunks are in local time. */
+   *  over the voiced time between neighbours for unplaceable words, and char-count spread over voiced regions when
+   *  alignment yields no path (no words if a word would get less than one aligner frame; Q11). Chunks are in local time. */
   async qwenTranscribe(samples: Float32Array, voice: Pair[], duration: number) {
     const qwen = await this.qwenRecognizer();
     const windows = this.qwenWindows(voice, duration);
@@ -320,6 +321,8 @@ export class LocalModels {
         if (!regions.length) continue;
         const voicedDuration = regions.reduce((sum, [s, e]) => sum + e - s, 0);
         const total = lens.reduce((a, b) => a + b, 0);
+        // Q11 M1: words under one aligner frame grid to zero length and can sink the previous window's group too.
+        if (Math.min(...lens) / total * voicedDuration < CTC_FRAME) continue;
         let cur = 0, region = 0, voicedAt = 0;
         for (let k = 0; k < words.length; k++) {
           const from = cur / total * voicedDuration; cur += lens[k]; const to = cur / total * voicedDuration;
@@ -341,10 +344,25 @@ export class LocalModels {
           const left = i === 0 ? 0 : anchors[i - 1]![1];
           const right = j === words.length ? winDur : anchors[j]![0];
           const total = Math.max(1, lens.slice(i, j).reduce((a, b) => a + b, 0));
-          let cur = 0;
+          // Q11 M2: interpolate over the voiced time between the neighbours, with the midpoint rule above, not wall time.
+          const regions = voice.map(([s, e]) => [Math.max(s - winStart, left), Math.min(e - winStart, right)] as Pair).filter(([s, e]) => e > s);
+          const voicedDuration = regions.reduce((sum, [s, e]) => sum + e - s, 0);
+          let cur = 0, region = 0, voicedAt = 0;
           for (let k = i; k < j; k++) {
             const sf = cur / total; cur += lens[k]; const ef = cur / total;
-            anchors[k] = [left + sf * (right - left), left + ef * (right - left)];
+            if (!regions.length) {
+              // No voice between them: a point at the neighbour edge nearer the word's wall-time midpoint (tie left).
+              const edge = i === 0 ? right : j === words.length ? left : (sf + ef) / 2 <= 0.5 ? left : right;
+              anchors[k] = [edge, edge];
+              continue;
+            }
+            const from = sf * voicedDuration, to = ef * voicedDuration, middle = (from + to) / 2;
+            while (region + 1 < regions.length && middle >= voicedAt + regions[region][1] - regions[region][0]) {
+              voicedAt += regions[region][1] - regions[region][0];
+              region++;
+            }
+            const [start, end] = regions[region];
+            anchors[k] = [start + Math.max(0, from - voicedAt), start + Math.min(end - start, to - voicedAt)];
           }
           i = j;
         }
