@@ -162,6 +162,18 @@ describe('t18 media: listAllowedDir (results §2 listAllowedDir; error codes §1
     for (const s of spies) expect(s).not.toHaveBeenCalled();
     expect(uploads.calls).toHaveLength(0);
   });
+  // D127 item 3 (lane R findings §5, l.67–76): a bare scheme with no '/' is the literal folder "scheme:" with an empty sub-path, so both tools end as folder_not_found.
+  it('a bare scheme (D127): scheme: is the folder "scheme:" with no sub-path → folder_not_found in listAllowedDir and importFromAllowedDir, no granted handle is touched', async () => {
+    const granted = folder('F', { x: {}, 'x.mp4': file('x.mp4', 'video/mp4') });
+    const spies = (['getDirectoryHandle', 'getFileHandle', 'entries', 'queryPermission'] as const).map(m => vi.spyOn(granted.handle, m));
+    db.dirs = [granted];
+    expect(await h('listAllowedDir', { path: 'scheme:' })).toEqual({ success: false, error: 'folder_not_found', code: 'folder_not_found', message: 'No allowed folder named "scheme:" on this device. Configured: F.' });
+    const r = await h('importFromAllowedDir', { paths: ['scheme:'] });
+    expect(r).toMatchObject({ success: true, imported: [] });
+    expect(r.failed).toEqual([expect.objectContaining({ path: 'scheme:', error: 'folder_not_found', message: 'No allowed folder named "scheme:". Configured: F.' })]);
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    expect(uploads.calls).toHaveLength(0);
+  });
   it('folder_not_found lists the connected names; a revoked permission is allowed_dir_permission_denied', async () => {
     db.dirs = [folder('Footage', {}), folder('Locked', {}, 'prompt')];
     const nf = await h('listAllowedDir', { path: 'Nope' });
