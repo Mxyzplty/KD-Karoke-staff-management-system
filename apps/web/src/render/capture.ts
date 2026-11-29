@@ -22,7 +22,6 @@ import type { Source } from './compositor';
 import { EFFECT_FAILURES, effectsDeviceLosses, isTaint } from './effects';
 import { fpsOf, framePlan, frameTime, previewFrame, projectSize } from './model';
 import type { Draw, Pending } from './model';
-import type { Source } from './compositor';
 import { picture } from './sources';
 import { readyMasks } from '../masks/render';
 
