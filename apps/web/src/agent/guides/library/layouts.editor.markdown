@@ -3,7 +3,6 @@ topic: layouts
 kind: technical
 summary: Split screens, grids, picture-in-picture and feature layouts: presets, cells, cell trims in milliseconds and fill modes.
 related: timeline
-unimplemented: viewItemDetails.include=general
 ---
 
 # Layouts
@@ -64,7 +63,7 @@ A layout is one overlay item that shows several cells at once: a split screen, a
 
 - `filledCells` must equal the number of cells you gave media.
 - `timelinePosition {start, end}` must match the time you intended.
-- Both tools return the layout's summary in `data` (`layoutType`, `cellCount`, `filledCells`, `gap`, `borderRadius`). In this build that summary is the read-back: `viewItemDetails` has no layout view yet.
+- Both tools return the layout's summary in `data` (`layoutType`, `cellCount`, `filledCells`, `gap`, `borderRadius`). `viewItemDetails {itemId}` (the general view) reads the layout back: `layoutType` and `cells`.
 
 ## Pitfalls
 

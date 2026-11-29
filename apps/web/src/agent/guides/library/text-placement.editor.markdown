@@ -3,7 +3,6 @@ topic: text-placement
 kind: technical
 summary: Add a text overlay, size and wrap it, place it in canvas pixels, and restyle it.
 related: keyframing
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -77,7 +76,7 @@ How to put a title, label or callout on screen with `addText`, move it with `tra
 ## Verification
 
 - `context` shows the item, its track and its start and end.
-- `captureFrame` is not served in this build. Ask the user to check the preview at a time inside the item: no line cut off, no face covered, text readable against the background.
+- Check with `captureFrame {timestamps}` at a time inside the item: no line cut off, no face covered, text readable against the background.
 - After `transformItem`, read `context` again for the item's new position.
 
 ## Pitfalls

@@ -3,7 +3,6 @@ topic: captions
 kind: technical
 summary: Generate captions from transcripts, restyle a caption track, pick a caption template, and fix caption text.
 related: text-placement, keyframing
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -78,14 +77,14 @@ Captions in Cutframe are caption items on a caption track, built from the transc
 
 - `context` lists the new caption items with their start and end in timeline seconds.
 - `viewItemDetails` on a caption gives its `caption` block: link mode, `renderMode`, `wordCount`, and for a linked caption its source item and speaker.
-- `captureFrame` is not served in this build. To check that a caption is readable and does not cover the subject, ask the user to check the preview mid-sentence.
+- Check a caption with `captureFrame {timestamps}` at a time mid-sentence: the composed frame draws the captions, so you can see that it is readable and does not cover the subject.
 - If `inaudibleSources` is present, unmute or unhide those items and run `addCaptions` again.
 - If `unresolvedSources` is present, those transcripts are not ready: tell the user, and run `addCaptions` again once transcription has finished.
 
 ## Pitfalls
 
 - **Template limits win.** With `templateId`, the template's own word and character limits are used; `maxWords` and `maxCharacters` are ignored. Your style fields still apply on top of the template look.
-- **No track, no captions.** A missing `trackId` returns `MISSING_TRACK_ID`; a non-caption track returns `INVALID_TRACK`; an unknown one `TRACK_NOT_FOUND`.
+- **No track, no captions.** Without `trackId` (and without `splitBySpeaker: true`) the helper refuses the call with `INVALID_TOOL_INPUT` (entry `INVALID_COMBINATION` at `$.trackId`); the tool itself answers `MISSING_TRACK_ID` for `splitBySpeaker: true` without `speakerTrackIds`, or an empty `trackId`. A non-caption track returns `INVALID_TRACK`; an unknown one `TRACK_NOT_FOUND`.
 - **Fix, don't cover.** Correct a caption by editing its `text`. Never lay a text overlay on top of a caption.
 - **Field names differ.** `addCaptions` takes `font`; `editAllCaptionStyles` takes `fontFamily`. An unknown font is `FONT_UNAVAILABLE` in `addCaptions` and `PROPERTY_VALIDATION_FAILED` in `editAllCaptionStyles`: call `fonts` with `role: "captions"` first.
 - **Batches don't mix.** An `editProperties` batch cannot mix captions with other item types (`MIXED_CAPTION_BATCH`).

@@ -3,7 +3,6 @@ topic: time-remapping
 kind: technical
 summary: Variable speed, ramps, freezes and reverse on video or audio with setTimeRemap: timeline seconds in, source milliseconds out.
 related: keyframing
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -55,7 +54,7 @@ unserved: captureFrame
 ## Verification
 
 - `data.speedRange` should match the speeds you planned. A range far below plan (about a thousandth of the planned speed) usually means seconds were sent as `value`.
-- `captureFrame` is not served in this build. For a video item, call `viewMaskFrame {itemId, timelineSeconds}` just before and after each keyframe: its source timing tells you which source moment plays there. For audio, ask the user to check the preview.
+- For a video item, call `viewMaskFrame {itemId, timelineSeconds}` just before and after each keyframe: its source timing tells you which source moment plays there. For audio, ask the user to check the preview.
 - Play audio items over each segment and listen for the speed and pitch change.
 
 ## Pitfalls

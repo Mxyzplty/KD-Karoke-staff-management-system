@@ -3,7 +3,6 @@ topic: short-form
 kind: creative
 summary: Craft defaults for vertical social clips: a fast hook, dense cuts, captions always on.
 related:
-unserved: captureFrame, searchProjectAssets, searchUserLibrary
 ---
 
 ## Purpose
@@ -24,7 +23,7 @@ How a vertical social clip is usually built: what to put first, how fast to cut,
 4. **Payoff.** Deliver what the hook promised.
 5. **End.** A clean last frame or a loop back to the opening shot. Keep any call to action short.
 
-Find the hook with `viewItemDetails` (include `transcript`) on the speech. For the most striking shot: `searchProjectAssets` is not served in this build, so ask the user which file to use, then read it with `viewItemDetails`.
+Find the hook with `viewItemDetails` (include `transcript`) on the speech. For the most striking shot, search the project with `searchProjectAssets {query}`, then read the hit with `viewItemDetails`.
 
 ## Pacing
 
@@ -61,7 +60,7 @@ Find the hook with `viewItemDetails` (include `transcript`) on the speech. For t
 | Music track volume with no speech | 0.6–0.9 | fraction | Music carries the clip alone |
 
 - Start sound at the first frame; silence at the start reads as a broken clip.
-- Choose music from the user's own files. `searchUserLibrary` and `searchProjectAssets` are not served in this build: ask the user which file to use, then read it with `viewItemDetails`. Levels and ducking: `audio/mixing`.
+- Choose music from the user's own files: `searchProjectAssets {assetType: "audio"}` for the project's audio, `searchUserLibrary {assetType: "audio"}` for the library's; read the pick with `viewItemDetails`. Levels and ducking: `audio/mixing`.
 
 ## Checklist before handing back
 
@@ -69,4 +68,4 @@ Find the hook with `viewItemDetails` (include `transcript`) on the speech. For t
 - No shot runs past the longest-shot guidance without a change.
 - Captions are on and clear of the top and bottom bands.
 - Speech is audible over the music.
-- Check the hook and the last frame. `captureFrame` is not served in this build: use `viewMaskFrame {itemId, timelineSeconds}` for a video item's source frame, or ask the user to check the preview (text and captions show only there). Then tell the user what you changed. Export settings: `export`.
+- Check the hook and the last frame with `captureFrame {timestamps}`. Then tell the user what you changed. Export settings: `export`.

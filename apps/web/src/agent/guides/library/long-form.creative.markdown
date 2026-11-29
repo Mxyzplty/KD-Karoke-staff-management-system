@@ -3,7 +3,6 @@ topic: long-form
 kind: creative
 summary: Craft defaults for horizontal videos of several minutes: chapters, varied pacing, steady sound.
 related:
-unserved: captureFrame, searchProjectAssets, searchUserLibrary
 ---
 
 ## Purpose
@@ -64,7 +63,7 @@ How a longer horizontal video is usually shaped: an opening that states the prom
 
 - Change or pause the music between chapters; one loop for the whole video becomes noise.
 - Keep speech level steady across chapters. Levels and fades: `audio/mixing`; cutting to the beat: `audio/music-sync`.
-- Use the user's own files or the project's. `searchUserLibrary` and `searchProjectAssets` are not served in this build: ask the user which file to use, then read it with `viewItemDetails`.
+- Use the user's own files or the project's: `searchProjectAssets {query}` for the project's media, `searchUserLibrary {query}` for the whole library. Read a hit with `viewItemDetails` before you place it.
 
 ## Checklist before handing back
 
@@ -72,4 +71,4 @@ How a longer horizontal video is usually shaped: an opening that states the prom
 - Each chapter has a marker and a clear start.
 - No shot runs past the longest-shot guidance without a change.
 - Speech is clear over the music everywhere.
-- Spot-check chapter starts. `captureFrame` is not served in this build: use `viewMaskFrame {itemId, timelineSeconds}` for a video item's source frame, or ask the user to check the preview. Then summarise the structure to the user. Export settings: `export`.
+- Spot-check chapter starts with `captureFrame {timestamps}`. Then summarise the structure to the user. Export settings: `export`.

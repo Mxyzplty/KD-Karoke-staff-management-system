@@ -3,7 +3,6 @@ topic: masks
 kind: technical
 summary: Draw, edit, animate and remove vector masks (preset shapes and pen paths) on video and image items.
 related: smart-masking, keyframing
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -27,7 +26,7 @@ Show or hide part of a video or image item with a vector mask: a preset shape or
 ## Tools and parameters
 
 - `createMask`:
-  - `itemId`; `timelineSeconds` is required in practice (`MISSING_TIMELINE_SECONDS` without it). It fixes the canvas-to-mask mapping through the item's position, scale and rotation at that time.
+  - `itemId`; `timelineSeconds` is required with `shape` or `points`: without it the helper refuses the call with `INVALID_TOOL_INPUT` (entry `INVALID_COMBINATION` at `$.timelineSeconds`), and the tool itself answers `MISSING_TIMELINE_SECONDS` when it is still missing. It fixes the canvas-to-mask mapping through the item's position, scale and rotation at that time.
   - `shape`: `rectangle`, `ellipse`, `triangle`, `pentagon`, `star` or `heart`, with `bounds {width, height, x?, y?, cx?, cy?}` in canvas px (`x`/`y` top-left or `cx`/`cy` centre; default the canvas centre). `roundness`, from 0 to the maximum in the table, rounds rectangle, triangle, pentagon and star corners; ellipse and heart ignore it, and `createMask` does not check its range.
   - `points`: `[{anchor: {x, y}, handleIn?, handleOut?}]`, anchors in canvas px, handles as offsets from their anchor.
   - `mode`: `add` (default), `subtract`, `intersect`, `difference`. Also `feather`, `expansion`, `opacity`, `inverted`, `name`.
@@ -60,7 +59,7 @@ Show or hide part of a video or image item with a vector mask: a preset shape or
 ## Verification
 
 - Read `viewItemDetails` `include: "masks"` after each change: point count, canvas positions, keyframe times and the mode are what you meant.
-- `captureFrame` is not served in this build. When placement matters, ask the user to check the preview at the keyframe times.
+- When placement matters, check with `captureFrame {timestamps}` at the keyframe times.
 
 ## Pitfalls
 

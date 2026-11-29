@@ -3,7 +3,6 @@ topic: vlog
 kind: creative
 summary: Craft defaults for vlogs: a talking head with b-roll, jump cuts, and a music bed under speech.
 related:
-unserved: captureFrame, searchProjectAssets, searchUserLibrary
 ---
 
 ## Purpose
@@ -25,7 +24,7 @@ How a vlog is usually cut: the person on camera tells the story, b-roll shows it
 5. **Sign-off.** Brief.
 
 - Read the speech with `viewItemDetails` (include `transcript`) and cut the story from it before placing b-roll.
-- Find b-roll for each thing mentioned. `searchProjectAssets` is not served in this build: ask the user which file to use, then read it with `viewItemDetails`.
+- Find b-roll for each thing mentioned with `searchProjectAssets {query}`, then read a hit with `viewItemDetails` before you place it.
 
 ## Pacing
 
@@ -62,7 +61,7 @@ How a vlog is usually cut: the person on camera tells the story, b-roll shows it
 
 - Put music on its own audio track and set its level with `manageTrack` (action `volume`). Mixing detail: `audio/mixing`.
 - Change the music with the mood or the place; cut montages to the beat (`audio/music-sync`).
-- Use the user's own music. `searchUserLibrary` and `searchProjectAssets` are not served in this build: ask the user which file to use, then read it with `viewItemDetails`.
+- Use the user's own music: `searchProjectAssets {assetType: "audio"}` for the project's audio, `searchUserLibrary {assetType: "audio"}` for the library's; read the pick with `viewItemDetails`.
 
 ## Checklist before handing back
 
@@ -70,4 +69,4 @@ How a vlog is usually cut: the person on camera tells the story, b-roll shows it
 - Jump cuts are tight and punch-ins alternate.
 - Every long talking stretch has b-roll that matches what is said.
 - The voice is clear over the music and the b-roll sound.
-- Check a few cuts. `captureFrame` is not served in this build: use `viewMaskFrame {itemId, timelineSeconds}` for a video item's source frame, or ask the user to check the preview. Then list your changes to the user. Export settings: `export`.
+- Check a few cuts with `captureFrame {timestamps}`. Then list your changes to the user. Export settings: `export`.

@@ -3,7 +3,6 @@ topic: transitions
 kind: technical
 summary: Add, change or remove the transition on a cut between two clips with applyTransition: kinds, length clamp, alignment and the returned id.
 related:
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -68,7 +67,7 @@ unserved: captureFrame
 
 - `data.transition.durationSeconds` is the real length; compare it with what you asked for.
 - Keep `data.transition.id` with the two clip ids; later calls address the transition by its cut (`betweenItems`).
-- `captureFrame` is not served in this build, and `viewMaskFrame` shows source frames without the blend. To see the blend, ask the user to check the preview across the cut.
+- To see the blend, call `captureFrame {timestamps}` at times across the cut: the composed frame draws the transition. `viewMaskFrame` shows source frames without the blend.
 
 ## Pitfalls
 

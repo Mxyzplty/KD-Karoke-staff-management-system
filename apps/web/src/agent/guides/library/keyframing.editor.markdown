@@ -3,7 +3,6 @@ topic: keyframing
 kind: technical
 summary: Animate item properties, effect parameters and mask properties with writeKeyframes: times, value modes, easing and match windows.
 related:
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -80,7 +79,7 @@ The easing of a segment belongs to the keyframe that starts it (the departing ke
 
 - Compare `data.keyframes` with what you meant: count, times, values, easing.
 - `viewItemDetails` with `include: ["keyframes"]` shows the stored curves in timeline seconds.
-- `captureFrame` is not served in this build. To check the motion, ask the user to check the preview at the start, middle and end of each move.
+- Check the motion with `captureFrame {timestamps}` at the start, middle and end of each move.
 - For volume, play the range and listen.
 
 ## Pitfalls

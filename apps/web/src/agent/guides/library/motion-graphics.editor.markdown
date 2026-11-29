@@ -3,7 +3,6 @@ topic: motion-graphics
 kind: technical
 summary: Write, place, read and patch code-mode motion graphics: a Remotion-style React component, its compile rule, its API and its editable fields.
 related: keyframing
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -79,7 +78,7 @@ Build animated graphics that no preset covers (titles, charts, counters, kinetic
 
 - Every add and edit compiles the code and runs the component once at its first frame (hooks stubbed, media and 3D skipped, later scenes not run) before anything is written; a refusal changes nothing. It does not draw the frame: errors in later scenes, media or the element count show only in the preview (`MG_RENDER_FAILED`, or the limit's own code).
 - Read back with `editMotionGraphic` `view` after patches.
-- `captureFrame` is not served in this build. Ask the user to scrub the graphic in the preview, including its first and last frames.
+- Check the graphic with `captureFrame {timestamps}` across its span, including its first and last frames. An item listed in `notRendered` was not drawn: ask the user to check it in the preview.
 
 ## Pitfalls
 

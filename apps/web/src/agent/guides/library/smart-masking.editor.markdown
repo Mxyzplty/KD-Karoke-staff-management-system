@@ -3,7 +3,6 @@ topic: smart-masking
 kind: technical
 summary: Select and track an object in a video with strokes (viewMaskFrame, previewSmartMask, trackSmartMask), or cut out people automatically with removeBackground.
 related: masks
-unserved: captureFrame
 ---
 
 ## Purpose
@@ -69,7 +68,7 @@ Make a tracked alpha mask that follows an object through a video item. You selec
 
 - Always look at the `previewSmartMask` image before tracking: white must cover the object and nothing else.
 - After tracking, read `viewItemDetails` `include: "masks"`: the new mask is listed as `smart`.
-- `captureFrame` is not served in this build. Ask the user to scrub the preview across the tracked range, especially fast motion and the range ends.
+- Check the tracked range with `captureFrame {timestamps}`, especially fast motion and the range ends.
 
 ## Pitfalls
 

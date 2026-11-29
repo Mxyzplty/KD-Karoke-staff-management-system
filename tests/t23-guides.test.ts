@@ -135,13 +135,13 @@ const relatedOf = (text: string) => (splitHead(text.replace(/\r\n/g, '\n')).fiel
 
 // ---- The marks check ----
 /** Tool names of the contracts that this branch does not serve; an `unserved` name outside this list and TOOLS is a typo (rule 4). */
-const KNOWN_UNSERVED = ['captureFrame', 'exportProject', 'getExportStatus', 'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'addAssetToProject', 'viewReferenceVideo', 'viewReferenceFrame', 'listEffects', 'getEffectDetails'];
+const KNOWN_UNSERVED = ['exportProject', 'getExportStatus']; // T18 sweep: T18 serves the other nine (captureFrame, the asset, reference and effect reads).
 const NOT_SERVED_LINE = /not served|missing from this build's tool list/i;
 /** Probe input per tool: the T03 fixture's item v1. */
 const PROBE_BASE: Record<string, Record<string, unknown>> = { viewItemDetails: { itemId: 'v1' }, context: {} };
 /** The value of a `tool.param` entry that names no value. */
 const PROBE_VALUE: Record<string, unknown> = {};
-/** Extra input an entry needs to reach its refusal (context.ts: transcript_words without a window is INVALID_TOOL_INPUT). */
+/** Extra input an entry needs to reach its refusal (context.ts: transcript_words without a window answers TIME_TARGET_REQUIRED from the handler; the helper's include pattern accepts it, so validate() does not refuse it). */
 const PROBE_EXTRA: Record<string, Record<string, unknown>> = { 'context.include=transcript_words': { startSeconds: 0, endSeconds: 5 } };
 export type Probe = (tool: string, input: Record<string, unknown>) => Promise<string | undefined>;
 export type MarkDeps = { served: readonly { name: string; inputSchema: { properties?: Record<string, unknown> } }[]; known: readonly string[]; probe: Probe };
@@ -378,10 +378,10 @@ describe('T23 marks check: the function itself', () => {
 });
 
 describe('T23 marks check: the real probe and the real guides', () => {
-  it('the probe reports NOT_IMPLEMENTED for a known refusal and nothing for a served read', async () => {
-    expect(await realProbe('viewItemDetails', { itemId: 'v1', include: 'effects' })).toBe('NOT_IMPLEMENTED');
+  it('the probe reports the code of a refusal and nothing for a served read', async () => { // T18 sweep: no tool part answers NOT_IMPLEMENTED through the executor now
+    expect(await realProbe('viewItemDetails', { itemId: 'v1', include: 'effects' })).toBeUndefined(); // T18: analysis/details.ts include=effects
     expect(await realProbe('viewItemDetails', { itemId: 'v1', include: 'transcript' })).toBeUndefined();
-    expect(await realProbe('context', { include: 'timing' })).toBeUndefined();
+    expect(await realProbe('context', { include: 'timing' })).toBe('INVALID_TOOL_INPUT'); // T18's include pattern (helper schemas.ts CONTEXT_INCLUDE), checked by validate() first
   });
   for (const file of FILES) it(`${file} marks agree with the build`, async () => {
     expect(await checkMarks(file, read(file), REAL_MARKS)).toEqual([]);

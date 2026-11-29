@@ -3,7 +3,6 @@ topic: transcript-cleanup
 kind: technical
 summary: Read word timings, then remove long pauses, filler words and retakes with split and ripple delete
 related: timeline, captions
-unimplemented: context.include=transcript, context.include=transcript_words
 ---
 
 ## Purpose
@@ -29,7 +28,7 @@ Tighten spoken footage by cutting at word boundaries: long pauses, filler words,
 ## Tools and parameters
 
 - **`viewItemDetails`**: `include: "transcript"` on an item or an asset. On an item, times are timeline seconds; on an asset, source seconds. Only words that start inside the item's visible part are listed.
-- **`context`**: `include: "transcript_words"` needs `startSeconds` and `endSeconds`; without both it is refused with `INVALID_TOOL_INPUT`. The transcript details of `context` are not implemented yet in this version (`NOT_IMPLEMENTED`); use `viewItemDetails` for words today.
+- **`context`**: `include: "transcript"` adds each video and audio item's transcript in timeline seconds (a muted item gets none). `include: "transcript_words"` adds word times and needs `startSeconds` and `endSeconds`; without both it is refused with `TIME_TARGET_REQUIRED`.
 - **`splitItem`**: `itemId`, `timestampS` (timeline seconds). Returns the ids of both pieces; the left piece keeps the original id.
 - **`deleteItems`**: `itemIds`, `ripple: true` closes the gap and moves later items left, on that track only (outside a track group). B-roll, music and other tracks do not move, so they drift out of sync with the speech; fix them separately or ask first.
 - No silence-removal tool is served to agents; you plan the cuts yourself (Workflow).

@@ -3,7 +3,6 @@ topic: reframe
 kind: technical
 summary: Reframing landscape footage for a portrait canvas: resize, fill the height, follow the subject with keyframed horizontal position, no empty borders.
 related: keyframing, timeline
-unserved: captureFrame
 ---
 
 # Reframing to portrait
@@ -34,7 +33,7 @@ Turn a landscape edit into a portrait one without losing the subject. Resizing t
   - Entry: `{time, value, easing?}`. `time` is timeline seconds inside the item; `value` is canvas px.
   - `replace` swaps the whole curve, so a second pass does not pile up keyframes.
   - `easing` belongs to the keyframe that starts a move. `easeInOut` reads as a deliberate camera move; `linear` suits a steady follow. Default `linear`.
-- `captureFrame {timestamps}`: rendered canvas frames at timeline times, at most 5 per call. It is not served in this build; until it is, use `viewMaskFrame {itemId, timelineSeconds}`, which returns the clip's own source frame with its `width` in image px; measure `f` on that image.
+- `captureFrame {timestamps, quality?}`: composed canvas frames at timeline times, at most 5 per call (later times are dropped). Measure `f` on `viewMaskFrame {itemId, timelineSeconds}`, which returns the clip's own source frame with its `width` in image px.
 
 ## Units and limits
 
