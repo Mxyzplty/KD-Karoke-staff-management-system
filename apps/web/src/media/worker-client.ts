@@ -27,6 +27,8 @@ export function runWorker<T>(request: WorkerRequest, signal?: AbortSignal): Prom
     worker.postMessage({ ...request, forceWasm: request.forceWasm ?? forceWasm() });
   });
 }
+/** T34: a TIFF or HEIC still (decoder 'wasm') as display bitmap, decoded and oriented once in the media worker (softwareImage). */
+export const softwareImageBitmap = (blob: Blob, info: MediaInfo, orientation: number) => runWorker<ImageBitmap>({ op: 'image', blob, info, orientation });
 /** The default preparation steps in a browser. The T19 analysis steps load on first use; without local models they
  *  report "unavailable" (analysis/steps.ts). */
 export function browserSteps(): Steps {
