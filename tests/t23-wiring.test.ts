@@ -48,7 +48,8 @@ describe('T23 wiring: the executor answers before the project check', () => {
     expect(await ex().execute(call('loadSkill', { skillName: 'nope' }))).toMatchObject({ success: false, code: 'CREATIVE_SKILL_NOT_REGISTERED' });
   });
   // T18 (C8 assertion-only edit): a workspace read (ls / view / cat / grep) is read-only per call (protocol readOnlyCall,
-  // predicate pinned at t18-dispatch.test.ts:108), so it skips the ledger; writes go through it (R7f below).
+  // predicate pinned at t18-dispatch.test.ts, test 'readOnlyCall: workspace ls / view / cat / grep are read-only, its writes are not'),
+  // so it skips the ledger; writes go through it (R7f below).
   it('workspace answers with its own code, not PROJECT_UNAVAILABLE; a read skips the ledger per readOnlyCall', async () => {
     const e = ex(), key = 'mcp:conn:t23-ws';
     const first = await e.execute(call('workspace', { command: 'ls' }, key));
