@@ -548,18 +548,32 @@ describe('t18a envelopes and serialization (row 7)', () => {
     expect(await third).toEqual({ success: true });
   });
 
+  // T18 r2 (C8: the source changed, review r2 N3 (a), RC 17.2; lane A 02:2x): the second call now arrives after the first's transmit, so its queue clock (receipt + toolTimeoutMs) is due after the first's transmit clock; assertions unchanged.
   it('row 7: a timed-out call does not block the queue behind it', async () => {
     const { helper } = await start({ toolTimeoutMs: 80 });
     const { tab } = await activeTab(helper);
     const first = helper.call('moveItem', { itemId: 'v1', by: 1 }, undefined);
-    const second = helper.call('moveItem', { itemId: 'v1', by: 2 }, undefined);
     const a = await tab.next('call');
+    const second = helper.call('moveItem', { itemId: 'v1', by: 2 }, undefined);
     expect(await first).toMatchObject({ code: 'TOOL_TIMEOUT' });
     const b = await tab.next('call');
     expect(b.input).toEqual({ itemId: 'v1', by: 2 });
     tab.send({ type: 'result', callId: b.callId, result: { success: true } });
     expect(await second).toEqual({ success: true });
     expect(a.callId).not.toBe(b.callId);
+  });
+
+  // T18 r2 (C8: the source changed, review r2 N3 (a), RC 17.2; lane A 02:2x): the simultaneous case, N3's exact result.
+  it('row 7 (N3 (a)): two calls issued together → the second\'s queue clock expires first: TOOL_TIMEOUT, operationMayHaveRun false, never sent', async () => {
+    const { helper } = await start({ toolTimeoutMs: 80 });
+    const { tab } = await activeTab(helper);
+    const first = helper.call('moveItem', { itemId: 'v1', by: 1 }, undefined);
+    const second = helper.call('moveItem', { itemId: 'v1', by: 2 }, undefined);
+    const a = await tab.next('call');
+    expect(a.input).toEqual({ itemId: 'v1', by: 1 });
+    expect(await second).toEqual({ success: false, code: 'TOOL_TIMEOUT', error: TIMEOUT_ERROR, operationMayHaveRun: false });
+    expect(await first).toEqual({ success: false, code: 'TOOL_TIMEOUT', error: TIMEOUT_ERROR, operationMayHaveRun: true });
+    await tab.quiet();
   });
 
   it('row 7: serialization holds across MCP sessions (two clients, one tab)', async () => {
