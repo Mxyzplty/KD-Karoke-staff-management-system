@@ -12,3 +12,5 @@ apps/web/src/analysis/qwen-asr.ts text eol=lf
 # T19q Q8: whisper/normalizers/english.json, byte for byte.
 apps/web/src/analysis/tools/whisper-english-spelling.json text eol=lf
 apps/web/src/export/pipeline.ts text eol=lf
+# T18 Q10 (D64): the helper bin stays LF on Windows checkouts; npm rewrites its shebang line otherwise.
+apps/helper/bin/cutframe-connect.mjs text eol=lf
