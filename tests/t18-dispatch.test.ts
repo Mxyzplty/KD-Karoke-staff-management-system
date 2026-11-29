@@ -17,9 +17,10 @@ import { CHAT_ONLY, NO_PROJECT, READ_ONLY, readOnlyCall, SERVED_TOOLS, TIMELINE_
 import { GROUP_HANDLERS, GROUP_NO_PROJECT } from '../apps/web/src/agent/tools/index';
 import { agentStatus } from '../apps/web/src/agent/tools/reads';
 import { restoring } from '../apps/web/src/agent/watch';
+import { createEditor } from '../apps/web/src/timeline/harness';
 import { listEffects } from '../apps/web/src/effects/queries';
 import type { Runtime } from '../apps/web/src/timeline/runtime';
-import { fixture } from './t03-fixtures';
+import { assets, fixture, links } from './t03-fixtures';
 
 const LEDGER_KEY = 'cutframe:tool-execution-ledger:v1';
 const COLLISION = { success: false, code: 'TOOL_EXECUTION_KEY_COLLISION', error: 'This tool execution key was already used for different input, so the operation was not run.' };
@@ -263,4 +264,42 @@ describe('t18 dispatch: the chat-only motion-graphic pair (contracts §4, §3b i
   it('neither is served over MCP', () => {
     for (const name of CHAT_ONLY) expect(SERVED_TOOLS as readonly string[], name).not.toContain(name);
   });
+});
+
+// Review r1 F2 (lane G ruling, 15 Nov): a read stamps its place in the gate order when it captures the document; a user change
+// while its stored rows still load keeps the read stale, so the next write is refused (results §1 A0.2 item 3; RC 8.1 H6 text).
+// Real T03 runtime with assets (as t19-c5); every store.row waits on one deferred that the test releases.
+describe('r1 F2: a user change during a read\'s load makes the next write stale', () => {
+  const modifiedAt = (iso: string) => `Operation not applied — the user modified state at ${iso} after your last read. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info.`;
+  function held() {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const row = vi.fn(async () => { await gate; return undefined; });
+    const deps = { store: { row, putRow: async () => {}, media: {} }, service: { rhythm: async () => { throw new Error('unused'); } } };
+    const editor = createEditor(fixture(), { assets: assets(), links: links() });
+    const ex = new Executor({ storage: fakeStorage(), current: () => editor.runtime, ui: () => ({ selection: [], playheadMs: 0 }), analysis: (async () => deps) as never });
+    return { editor, ex, row, release };
+  }
+  const READS: [string, Record<string, unknown>][] = [['context', {}], ['viewItemDetails', { itemId: 'v1', include: 'transcript' }]];
+  for (const [tool, input] of READS) {
+    it(`${tool}: the user adds a marker while the rows load → the next moveItem is STALE_READ_REFRESHED with modifiedAt(change); the retry passes`, async () => {
+      const { editor, ex, row, release } = held();
+      const read = ex.execute(call(tool, input, { session: 's' }));
+      await vi.waitFor(() => expect(row).toHaveBeenCalled()); // the document is captured; the row read is held
+      vi.setSystemTime(new Date('2026-11-15T10:00:04.500Z'));
+      expect(editor.intent({ type: 'addMarker', timeMs: 500 })).toEqual({ ok: true });
+      release();
+      expect(await read).toMatchObject({ success: true });
+      expect(await ex.execute(call('moveItem', { itemId: 'v3', by: 1 }, { session: 's' }))).toMatchObject({ success: false, code: 'STALE_READ_REFRESHED', scope: 'timeline', message: modifiedAt('2026-11-15T10:00:04.500Z') });
+      expect(await ex.execute(call('moveItem', { itemId: 'v3', by: 1 }, { session: 's' }))).toMatchObject({ success: true });
+    });
+    it(`${tool} control: no user change while the rows load → the next moveItem passes`, async () => {
+      const { ex, row, release } = held();
+      const read = ex.execute(call(tool, input, { session: 's' }));
+      await vi.waitFor(() => expect(row).toHaveBeenCalled());
+      release();
+      expect(await read).toMatchObject({ success: true });
+      expect(await ex.execute(call('moveItem', { itemId: 'v3', by: 1 }, { session: 's' }))).toMatchObject({ success: true });
+    });
+  }
 });

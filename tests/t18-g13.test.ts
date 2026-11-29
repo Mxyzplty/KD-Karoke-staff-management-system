@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { errorPath, runG13, SKIPPED } from '../parity/g13';
 import { writeSyntheticG13 } from '../parity/g13-synthetic';
+import { validate } from '../apps/helper/src/schemas';
 
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
 type Rec = Record<string, any>;
@@ -170,6 +171,24 @@ describe('G-13 replay: calls that cannot run direct are uncompared with a reason
     expect(step(report, 'S01.attempt1')).toMatchObject({ status: 'uncompared', reason: 'no-xapp-result', compared: [] });
     expect(step(report, 'S01')).toMatchObject({ status: 'passed', diffs: [] });
     expect(step(report, 'L05')).toMatchObject({ status: 'uncompared', reason: 'skipped' });
+  });
+  it('5g. the asset and stock tools: a valid input is harness (uncompared); an input our schema refuses stays compared (review r1 F3)', async () => {
+    const VALID: [string, Rec][] = [['viewProjectAssets', {}], ['addAssetToProject', { assetId: 'tpl_x' }], ['searchExternalMedia', { query: 'beach', type: 'video' }],
+      ['addExternalToProject', { items: [{ candidateId: 'c1', type: 'video' }] }]];
+    const REFUSED: [string, Rec][] = [['viewProjectAssets', { sortBy: 'name' }], ['addAssetToProject', {}], ['searchExternalMedia', { query: 'beach', type: 'video', count: 11 }],
+      ['addExternalToProject', { items: [] }]];
+    for (const [tool, input] of VALID) expect(validate(tool, input), tool).toBeNull();
+    for (const [tool, input] of REFUSED) expect(validate(tool, input), tool).toMatchObject({ success: false, code: 'INVALID_TOOL_INPUT' });
+    const f = await folder(), base = await run(f);
+    // Local to this test: 8 lines appended after X01; the stored refusal is the helper's own, so a compared line passes.
+    const line = (id: string, tool: string, input: Rec, result: Rec) => JSON.stringify({ id, tool, input_template: input, input, result_text: JSON.stringify(result, null, 2) });
+    const added = [...VALID.map(([tool, input], i) => line(`H0${i + 1}`, tool, input, { success: true })), ...REFUSED.map(([tool, input], i) => line(`R0${i + 1}`, tool, input, validate(tool, input)!))];
+    await writeFile(jsonl(f.dir), (await readFile(jsonl(f.dir), 'utf8')) + added.join('\n') + '\n');
+    const report = await run(f);
+    VALID.forEach(([tool], i) => { const s = step(report, `H0${i + 1}`); expect(s, tool).toMatchObject({ status: 'uncompared', reason: 'harness', compared: [], diffs: [] }); expect(s.note, tool).toBeTruthy(); });
+    REFUSED.forEach(([tool], i) => { const s = step(report, `R0${i + 1}`); expect(s.reason, tool).toBeUndefined(); expect(s, tool).toMatchObject({ status: 'passed', diffs: [] }); expect(s.compared.length, tool).toBeGreaterThan(0); });
+    expect(report.reasons.harness).toBe(base.reasons.harness + 4);
+    expect(report).toMatchObject({ steps: base.steps + 8, passed: base.passed + 4, uncompared: base.uncompared + 4, failed: 0 });
   });
   it('5e. a run with any uncompared step never reports status "passed"', async () => {
     const report = await run(await folder());

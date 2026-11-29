@@ -10,6 +10,8 @@
 // - lane R RC 8.1 D4 / B3 (searchExternalMedia top-level snake_case candidates, partial and provider fields, the D26 plural
 //   rule; addExternalToProject per-item added / failed, agent_id + project_asset_id, "candidate not found or expired");
 // - results §4 rule 2 (code-less Xapp failures keep `error`, Cutframe adds `code`);
+// - lane G review r1 F1 / F5 (import reloads the runtime index once after >=1 upload, none when all fail; a runtime gone
+//   after anything started is NO_PROJECT with operationMayHaveRun true);
 // - contracts §3h item 53 / §2 addExternalToProject items[].description: "the optional one-line description becomes the searchable
 //   summary" (stored trimmed on Asset.source.description; indexed as its own 'summary' chunk by analysis/search.ts FootageIndex).
 // Network: global fetch is stubbed; no real request is made. Keys come from a mocked settings/secrets.
@@ -41,6 +43,8 @@ import { group } from '../apps/web/src/agent/tools/media';
 import { FootageIndex } from '../apps/web/src/analysis/search';
 import { assetInput } from '../apps/web/src/analysis/service';
 import type { ToolContext } from '../apps/web/src/agent/tools/types';
+import { createEditor } from '../apps/web/src/timeline/harness';
+import { build, mkTrack } from './t03-fixtures';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -195,8 +199,8 @@ describe('t18 media: importFromAllowedDir (contracts §2, §3i item 57; error co
     expect(r.success).toBe(true);
     // RC 10.3 B2 / B3 (C8): {path, status:'queued'} per imported path, no ids (Xapp's handler; its tool text promises ids).
     expect(r.imported).toEqual([{ path: 'F/a.mp4', status: 'queued' }]);
-    // C8: no reload from import; viewProjectAssets reads the library fresh on each call.
-    expect(runtime.reloadAssets).not.toHaveBeenCalled();
+    // Review r1 F1: one reload after >=1 file uploaded, so addMedia resolves the new agent ids.
+    expect(runtime.reloadAssets).toHaveBeenCalledTimes(1);
     // RC 10.3 B2 l.78 (C8): Xapp's note, verbatim (em dash).
     expect(r.note).toBe('Files queued for upload. They are NOT on the timeline yet — uploads run in the background. Poll viewProjectAssets to see when the assets appear and when their processingStatus flips to ready.');
     const byPath = Object.fromEntries(r.failed.map((f: Any) => [f.path, f]));
@@ -209,6 +213,7 @@ describe('t18 media: importFromAllowedDir (contracts §2, §3i item 57; error co
   });
   it('a failure on the way to the file quotes the parent sub-path (RC 11.5 Q3)', async () => {
     db.dirs = [folder('F', { 'a.mp4': file('a.mp4', 'video/mp4') })];
+    runtime.reloadAssets.mockClear();
     const r = await h('importFromAllowedDir', { paths: ['F/x/y.mp4', 'F/a.mp4/y.mp4'] });
     expect(r).toMatchObject({ success: true, imported: [] });
     expect(r.failed).toEqual([
@@ -216,6 +221,25 @@ describe('t18 media: importFromAllowedDir (contracts §2, §3i item 57; error co
       expect.objectContaining({ path: 'F/a.mp4/y.mp4', error: 'path_traversal_blocked', message: "'a.mp4' is a file, not a directory." }),
     ]);
     expect(uploads.calls).toHaveLength(0);
+    expect(runtime.reloadAssets).not.toHaveBeenCalled(); // review r1 F1: every path failed, no reload
+  });
+  it('review r1 F1: after an import, the agent addMedia resolves the new asset\'s agent id (no MEDIA_NOT_FOUND)', async () => {
+    db.dirs = [folder('F', { 'b.png': file('b.png', 'image/png') })];
+    const e = createEditor(build({ tracks: [mkTrack('V1', 'video')] }), { options: { projectId: 'p1', loadAssets: async () => ({ assets: db.library as Any, links: db.links as Any }) } });
+    expect(JSON.stringify(e.call('addMedia', { trackId: 'V1', timelineStart: 0, items: [{ assetId: 'image_1' }] }))).toContain('MEDIA_NOT_FOUND'); // not indexed yet
+    const r = await h('importFromAllowedDir', { paths: ['F/b.png'] }, ctxOf(e.runtime));
+    expect(r.imported).toEqual([{ path: 'F/b.png', status: 'queued' }]);
+    const added = e.call('addMedia', { trackId: 'V1', timelineStart: 0, items: [{ assetId: 'image_1' }] }) as Any;
+    expect(JSON.stringify(added)).not.toContain('MEDIA_NOT_FOUND');
+    expect(added.success).toBe(true);
+  });
+  it('review r1 F1: the runtime gone after the upload → NO_PROJECT with operationMayHaveRun true', async () => {
+    db.dirs = [folder('F', { 'a.mp4': file('a.mp4', 'video/mp4') })];
+    const r = await h('importFromAllowedDir', { paths: ['F/a.mp4'] }, ctxOf(null));
+    expect(r.code).toBe('no_project'); // control: gone before anything starts is the plain refusal
+    const ctx = { ...ctxOf(), runtime: () => (uploads.calls.length ? undefined : runtime) as Any };
+    expect(await h('importFromAllowedDir', { paths: ['F/a.mp4'] }, ctx)).toEqual({ ...NO_PROJECT, operationMayHaveRun: true });
+    expect(uploads.calls).toHaveLength(1);
   });
   it('nothing importable: success with imported [] and no note', async () => {
     db.dirs = [folder('F', {})];
@@ -377,7 +401,14 @@ describe('t18 media: addExternalToProject (contracts §2, §3h item 53; lane R R
   });
   it('no project: NO_PROJECT', async () => {
     const [p] = await search();
+    // Review r1 F5: gone before anything starts stays the plain NO_PROJECT (no operationMayHaveRun).
     expect(await h('addExternalToProject', { items: [{ candidateId: p.candidate_id, type: 'image' }] }, ctxOf(null))).toEqual(NO_PROJECT);
+  });
+  it('review r1 F5: the runtime gone after the first stock item started → NO_PROJECT with operationMayHaveRun true', async () => {
+    const [p, u] = await search();
+    const ctx = { ...ctxOf(), runtime: () => (uploads.calls.length ? undefined : runtime) as Any };
+    expect(await h('addExternalToProject', { items: [{ candidateId: p.candidate_id, type: 'image' }, { candidateId: u.candidate_id, type: 'image' }] }, ctx)).toEqual({ ...NO_PROJECT, operationMayHaveRun: true });
+    expect(uploads.calls).toHaveLength(1);
   });
 });
 

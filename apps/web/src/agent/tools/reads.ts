@@ -34,7 +34,10 @@ const invalid = (tool: string, path: string, code: string, message: string): Too
 
 const setStatus: Handler = input => {
   const { label, detail, done } = input;
-  if (typeof label !== 'string' || !label.trim()) return invalid('setStatus', '$.label', label === undefined ? 'REQUIRED' : 'MIN_LENGTH', label === undefined ? 'is required' : 'must be a non-empty string');
+  // The helper schema's codes and texts (RC 10.4 C3, A16); no trim, as over MCP.
+  if (label === undefined) return invalid('setStatus', '$.label', 'REQUIRED', "must have required property 'label'");
+  if (typeof label !== 'string') return invalid('setStatus', '$.label', 'TYPE', 'must be string');
+  if (!label) return invalid('setStatus', '$.label', 'MINLENGTH', 'must NOT have fewer than 1 characters');
   if (detail !== undefined && typeof detail !== 'string') return invalid('setStatus', '$.detail', 'TYPE', 'must be string');
   if (done !== undefined && typeof done !== 'boolean') return invalid('setStatus', '$.done', 'TYPE', 'must be boolean');
   const next: AgentStatus = { label, ...(detail ? { detail } : {}), done: done === true };
@@ -113,8 +116,6 @@ const editCode: Handler = async (input, ctx) => {
     code: 'STRING_NOT_FOUND', details: { section, searchedFor } };
 };
 
-/** Built-in chat tools (Xapp exposes them to its chat only): dispatched by the executor, kept out of SERVED_TOOLS. */
-export const chatTools: ReadonlySet<string> = new Set(['getMotionGraphicCode', 'editMotionGraphicCode']);
 export const group: ToolGroup = {
   handlers: { listEffects: effects, getEffectDetails: effectDetails, captureFrame: capture, setStatus, getMotionGraphicCode: getCode, editMotionGraphicCode: editCode },
   noProject: new Set(['listEffects', 'getEffectDetails', 'setStatus']),

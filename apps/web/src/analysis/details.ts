@@ -49,7 +49,6 @@ export const MESSAGES = {
 export const HINTS = {
   moreData: 'More data: include "analysis", "transcript", "keyframes", "masks", "effects" or "beats".',
   previewNote: 'These are frames of the source file: timeline masks, overlays and effects are not in them. captureFrame shows the composed picture.',
-  late: (n: number) => `${n} source images were not ready in time; inspect those entries again for images.`,
   noAnalysis: (type: string) => `There is no AI analysis for ${type} items.`,
   noPreview: 'No stored source frame for this moment.',
 };
@@ -133,7 +132,7 @@ export async function assetCapabilities(store: Pick<ProjectStore, 'row'>, a: Ass
 type Rec = Record<string, unknown>;
 type Block = { type: 'text'; text: string } | { type: 'image'; mimeType: string; base64: string };
 /** Paging, timestamps and previews of the entry block; one image budget for the whole call. */
-type Options = { page: number; limit: number; timestamps?: number[]; previews: boolean; budget: { left: number; late: number } };
+type Options = { page: number; limit: number; timestamps?: number[]; previews: boolean; budget: { left: number } };
 /** Each target's entries (in order) with their preview images, for the `content` blocks. */
 type Shown = { agentId: string; entries: { entry: Rec; image?: Block }[] };
 type Reads = { keyframes: string[]; masks: string[]; effects: string[] };
@@ -295,12 +294,12 @@ async function base64(blob: Blob) {
 /** The `_orderedContent` form (results §2 viewItemDetails §4) as MCP `content` blocks: the result JSON without `entries`
  *  plus the preview fields, then per entry its JSON (with the source asset id) and its image. Exported for other tools
  *  that return source previews. */
-export function orderedContent(result: Rec, shown: Shown[], late = 0): Block[] {
+export function orderedContent(result: Rec, shown: Shown[]): Block[] {
   const strip = (v: unknown): unknown => Array.isArray(v) ? v.map(strip) : v && typeof v === 'object'
     ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === 'entries' && Array.isArray(x))).map(([k, x]) => [k, strip(x)])) : v;
   // The first block is {success, data, previewKind, previewSize, note} (RC 10.4): the internal content flag stays out.
   const { _completeSourcePreviewContent: _, ...shownResult } = result;
-  const head = { ...(strip(shownResult) as Rec), previewKind: 'source', previewSize: PREVIEW_SIZE, note: HINTS.previewNote, ...(late ? { previewNote: HINTS.late(late) } : {}) };
+  const head = { ...(strip(shownResult) as Rec), previewKind: 'source', previewSize: PREVIEW_SIZE, note: HINTS.previewNote };
   return [{ type: 'text', text: JSON.stringify(head) }, ...shown.flatMap(s => s.entries.flatMap(({ entry, image }) => [{ type: 'text' as const, text: JSON.stringify({ ...entry, assetId: s.agentId }) }, ...(image ? [image] : [])]))];
 }
 
@@ -423,7 +422,7 @@ export async function viewItemDetails(ctx: DetailsContext, input: Record<string,
   if (![...include].some(w => KNOWN.has(w))) include.add('general');
   const opts = options(input);
   if ('success' in opts) return opts;
-  const o: Options = { ...opts, budget: { left: IMAGE_BUDGET, late: 0 } }, reads: Reads = { keyframes: [], masks: [], effects: [] }, shown: Shown[] = [], results: Result[] = [];
+  const o: Options = { ...opts, budget: { left: IMAGE_BUDGET } }, reads: Reads = { keyframes: [], masks: [], effects: [] }, shown: Shown[] = [], results: Result[] = [];
   for (const id of ids) { const t = await resolve(ctx, id); results.push(isReason(t) ? { id, ...t } : { id, success: true, data: await details(ctx, t, include, reads, o, shown) }); }
   reads.keyframes.forEach(onKeyframesRead);
   reads.masks.forEach(onMasksRead);
@@ -431,6 +430,6 @@ export async function viewItemDetails(ctx: DetailsContext, input: Record<string,
   let out: Result;
   if (ids.length === 1) { const { id: _, ...only } = results[0]; out = only.success ? { success: true, data: only.data } : only as Result; }
   else out = { success: true, message: `Batch: ${results.filter(r => r.success).length}/${ids.length} items`, data: { results } };
-  if (out.success && shown.some(s => s.entries.some(e => e.image))) { out._completeSourcePreviewContent = true; out.content = orderedContent(out, shown, o.budget.late); }
+  if (out.success && shown.some(s => s.entries.some(e => e.image))) { out._completeSourcePreviewContent = true; out.content = orderedContent(out, shown); }
   return out;
 }

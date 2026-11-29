@@ -75,7 +75,14 @@ async function importDir(input: Record<string, unknown>, ctx: ToolContext): Prom
   if (!(await folders(db)).length) return NOT_CONFIGURED;
   const result = await importFromAllowedDir(db, projectId, paths);
   if (!result.success) return { ...result, code: result.error };
-  // RC 10.3 B2/B3: queued paths and Xapp's note, no ids (the handler, not its tool text).
+  // RC 10.3 B2/B3: queued paths and Xapp's note, no ids (the handler, not its tool text). The links are already in the store;
+  // the runtime's index is reloaded so the ids viewProjectAssets shows resolve for the agent's addMedia (review r1 F1).
+  if (result.imported.length) {
+    const rt = ctx.runtime();
+    if (!rt) return { ...NO_PROJECT, operationMayHaveRun: true };
+    await rt.reloadAssets();
+    if (!ctx.runtime()) return { ...NO_PROJECT, operationMayHaveRun: true };
+  }
   const failed = result.failed.map(f => ({ ...f, code: f.error }));
   return { success: true, imported: result.imported, failed, ...(result.imported.length ? { note: 'Files queued for upload. They are NOT on the timeline yet — uploads run in the background. Poll viewProjectAssets to see when the assets appear and when their processingStatus flips to ready.' } : {}) };
 }
@@ -115,16 +122,20 @@ async function addStock(input: Record<string, unknown>, ctx: ToolContext): Promi
   if (!projectId) return NO_PROJECT;
   // RC 8.1 D4 / B3: per-item results; `failed` uses snake_case candidate_id as stored (Xapp code-less; we add `code`).
   const db = await store(), done: { candidateId: string; item: StockItem; assetId: string; alreadyInProject: boolean }[] = [], failed: { candidate_id: string; error: string; code: string }[] = [];
+  // Results §1 rule 2 (review r1 F5): once a download has started, a lost runtime may leave links behind.
+  let started = false;
+  const gone = (): ToolResult => started ? { ...NO_PROJECT, operationMayHaveRun: true } : NO_PROJECT;
   for (const it of items) {
     const item = CANDIDATES.get(it.candidateId);
     if (!item) { failed.push({ candidate_id: it.candidateId, error: 'candidate not found or expired', code: 'CANDIDATE_NOT_FOUND' }); continue; }
     if (item.type !== it.type) { failed.push({ candidate_id: it.candidateId, error: `candidate is ${item.type}, not ${it.type}`, code: 'CANDIDATE_TYPE_MISMATCH' }); continue; }
+    started = true;
     try { const r = await addStockToProject(db, projectId, item, {}, it.description); done.push({ candidateId: it.candidateId, item, assetId: r.asset.id, alreadyInProject: r.alreadyInProject }); }
     catch (e) { const err = e as { code?: string; message?: string }; failed.push({ candidate_id: it.candidateId, error: err.message || 'The stock download failed.', code: err.code || 'UPLOAD_FAILED' }); }
-    if (!ctx.runtime()) return NO_PROJECT;
+    if (!ctx.runtime()) return gone();
   }
   const ids = await agentIds(ctx, db, projectId, done.map(d => d.assetId));
-  if (!ids) return NO_PROJECT;
+  if (!ids) return gone();
   const added = done.map((d, i) => ({ candidateId: d.candidateId, title: d.item.name, agent_id: ids[i], project_asset_id: d.assetId, source: d.item.provider, type: d.item.type, already_in_project: d.alreadyInProject }));
   if (!added.length && failed.length) return { success: false, code: failed[0].code, added, failed };
   return { success: true, added, failed };

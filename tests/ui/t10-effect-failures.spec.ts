@@ -99,7 +99,7 @@ test('CANVAS_TAINTED on the stage and in captureFrame: the effect item is not dr
   expect(refused.images).toEqual([]);
   const mixed = await capture(page, { timestamps: [0.5, 1.5] });
   expect(mixed.result.success).toBe(true); expect(mixed.images).toHaveLength(1);
-  expect(JSON.stringify(mixed.result)).toContain(`Frame at 1.5s failed: ${TAINTED.message}`);
+  expect(mixed.body?.warnings).toEqual([`Frame at 1.5s failed: ${TAINTED.message}`]); // T18 (C8 assertion-only edit): RC 10.4 C2 ("One frame fails: … goes into `warnings`")
 });
 
 test('ADD_EFFECT_FAILED from the Effects rail (error codes §7 l.193): an item on a locked track is selected, a click on an effect shows "Failed to add effect" and stores nothing', async ({ page }) => {

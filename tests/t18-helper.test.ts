@@ -21,7 +21,7 @@ import { WebSocket } from 'ws';
 import { DEFAULT_TOOL_TIMEOUT_MS, startHelper } from '../apps/helper/src/helper';
 import type { Helper } from '../apps/helper/src/helper';
 import { newToken } from '../apps/helper/src/store';
-import { CHAT_ONLY, LONG_TOOLS, NOTIFY_DEFAULTS, NOTIFY_EVENT, PROTOCOL } from '../apps/web/src/agent/protocol';
+import { CHAT_ONLY, JOB_TOOLS, LONG_TOOLS, NOTIFY_DEFAULTS, NOTIFY_EVENT, PROTOCOL } from '../apps/web/src/agent/protocol';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const OFFER_LINE = 'An editor tab is waiting to pair: type the 6-digit code the editor shows, then Enter.';
@@ -163,19 +163,28 @@ describe('t18 helper: LONG_TOOLS against the tool time-out', () => {
     for (const name of ['trackSmartMask', 'removeBackground', 'importFromAllowedDir', 'addExternalToProject']) expect(LONG_TOOLS.has(name), name).toBe(true);
   });
 
+  // T18 (C8 assertion-only edit): review r1 F4 (lane G ruling, ticket l.293): the ingests keep the time-out exemption but run in the mutating chain;
+  // only JOB_TOOLS (the mask jobs) bypass it.
+  it('JOB_TOOLS is exactly the 2 mask jobs; LONG_TOOLS keeps its 4 names', () => {
+    expect([...JOB_TOOLS].sort()).toEqual(['removeBackground', 'trackSmartMask']);
+    expect(LONG_TOOLS.size).toBe(4);
+  });
+
   for (const [tool, input] of [['importFromAllowedDir', { paths: ['Footage/a.mp4'] }], ['addExternalToProject', { items: [{ candidateId: 'pexels:1', type: 'video' }] }]] as const)
-    it(`${tool} outlasts the tool time-out while the tab stays connected and is not held behind a mutating call`, async () => {
+    it(`${tool} waits in the chain behind an unanswered moveItem, then outlasts the 300 ms tool time-out`, async () => {
       const { helper } = await start({ toolTimeoutMs: 300 });
       const tab = await activeTab(helper);
       const move = helper.call('moveItem', { itemId: 'v1', by: 1 }, 's');
       await until(() => tab.inbox.some(m => m.type === 'call'));
       const [moveCall] = tab.calls();
       const long = helper.call(tool, input, 's');
-      await until(() => tab.inbox.some(m => m.type === 'call')); // reached the tab with moveItem still outstanding
-      const [longCall] = tab.calls();
-      expect(longCall).toMatchObject({ toolName: tool, input });
+      await sleep(200);
+      expect(tab.calls()).toEqual([]); // held behind moveItem
       tab.answer(moveCall.callId, { success: true });
       await expect(move).resolves.toMatchObject({ success: true });
+      await until(() => tab.inbox.some(m => m.type === 'call'));
+      const [longCall] = tab.calls();
+      expect(longCall).toMatchObject({ toolName: tool, input });
       let settled = false;
       long.then(() => { settled = true; });
       await sleep(700); // well past the 300 ms tool time-out

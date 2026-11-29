@@ -14,7 +14,7 @@ import type { Duplex } from 'node:stream';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { WebSocket, WebSocketServer } from 'ws';
-import { APP, CLOSE, CODE_TTL_MS, DEFAULT_PORT, DISCONNECTED_ERROR, LINK_ERRORS, LONG_TOOLS, NOT_CONNECTED_ERROR, NOTIFY_DEFAULTS, NOTIFY_EVENT, NOTIFY_LEVELS, PING_MS, PORT_RANGE, PROTOCOL,
+import { APP, CLOSE, CODE_TTL_MS, DEFAULT_PORT, DISCONNECTED_ERROR, JOB_TOOLS, LINK_ERRORS, LONG_TOOLS, NOT_CONNECTED_ERROR, NOTIFY_DEFAULTS, NOTIFY_EVENT, NOTIFY_LEVELS, PING_MS, PORT_RANGE, PROTOCOL,
   readOnlyCall, RESOURCE_QUIET_MS, SERVED_TOOLS, STALL_MS, TIMEOUT_ERROR } from '../../web/src/agent/protocol';
 import type { HelperMessage, LinkError, ToolResult } from '../../web/src/agent/protocol';
 import { createMcpSession } from './mcp';
@@ -171,7 +171,7 @@ export class Helper implements Link {
     if (!SERVED.has(tool)) return { success: false, error: `Unknown tool '${tool}'`, code: 'UNKNOWN_TOOL' };
     const invalid = validate(tool, input ?? {});
     if (invalid) return invalid as ToolResult;
-    if (readOnlyCall(tool, input) || LONG_TOOLS.has(tool)) return this.dispatch(tool, input ?? {}, session, opts.resource);
+    if (readOnlyCall(tool, input) || JOB_TOOLS.has(tool)) return this.dispatch(tool, input ?? {}, session, opts.resource);
     const run = this.chain.then(() => this.dispatch(tool, input ?? {}, session));
     this.chain = run.catch(() => {});
     return run;

@@ -53,9 +53,11 @@ export class Gate {
   private user = new Map<string, { seq: number; at: number }>();
   private seq = 0;
   userChanged(at: number, scope = 'timeline', id?: string) { this.user.set(scopeKey(scope, id), { seq: ++this.seq, at }); }
-  markRead(session: string, scope = 'timeline', id?: string) {
-    const key = scopeKey(scope, id);
-    this.reads.set(key, (this.reads.get(key) ?? new Map()).set(session, ++this.seq));
+  /** A read's place in the order, taken when it captures the document: a user change after it keeps the read stale. */
+  stamp() { return ++this.seq; }
+  markRead(session: string, scope = 'timeline', id?: string, seq = ++this.seq) {
+    const key = scopeKey(scope, id), reads = this.reads.get(key) ?? new Map<string, number>();
+    this.reads.set(key, reads.set(session, Math.max(reads.get(session) ?? 0, seq)));
   }
   /** The refusal message, or null when the session's read is current. */
   check(session: string, scope = 'timeline', id?: string): string | null {
@@ -315,13 +317,14 @@ export class Executor {
     let agentIds: Map<string, string> | undefined;
     const agentId = (id: string) => (agentIds ??= new Map([...runtime.assets ?? []].filter(([key, a]) => key !== a.id).map(([key, a]) => [a.id, key]))).get(id);
     let result: ToolResult;
+    const at = this.gate.stamp(); // the document is captured here; the row reads await after it (review r1 F2)
     try {
       result = await contextTool({ doc: runtime.bus.doc, asset: id => runtime.assets?.get(id), agentId,
         store: { row: (...args: Parameters<AnalysisDeps['store']['row']>) => this.analysis().then(d => d.store.row(...args)).catch(() => undefined) } as AnalysisDeps['store'] },
-      input, (scope, id) => this.gate.markRead(session, scope, id));
+      input, (scope, id) => this.gate.markRead(session, scope, id, at));
     } catch (e) { return unavailable(e); }
     if (result.success) {
-      this.gate.markRead(session);
+      this.gate.markRead(session, 'timeline', undefined, at);
       const ui = this.ui();
       Object.assign(result.data as Record<string, unknown>, { selectedItems: [...(ui.selection ?? [])], ...(typeof ui.playheadMs === 'number' ? { playheadSeconds: r3(ui.playheadMs / 1000) } : {}) });
     }
@@ -335,10 +338,10 @@ export class Executor {
     const agentIds = new Map<string, string>();
     for (const [key, asset] of runtime.assets) if (key !== asset.id) agentIds.set(asset.id, key);
     try {
-      const deps = await this.analysis();
+      const deps = await this.analysis(), at = this.gate.stamp(); // stamped where the document is captured (review r1 F2)
       const result = await viewItemDetails({ doc: runtime.bus.doc, asset: id => runtime.assets.get(id), agentId: id => agentIds.get(id), projectId: runtime.projectId, ...deps }, input,
-        id => this.gate.markRead(session, 'keyframes', id), id => this.gate.markRead(session, 'masks', id), id => this.gate.markRead(session, 'effects', id));
-      if (result.success) this.gate.markRead(session);
+        id => this.gate.markRead(session, 'keyframes', id, at), id => this.gate.markRead(session, 'masks', id, at), id => this.gate.markRead(session, 'effects', id, at));
+      if (result.success) this.gate.markRead(session, 'timeline', undefined, at);
       return result;
     } catch (e) {
       const err = e as { code?: unknown; message?: unknown };

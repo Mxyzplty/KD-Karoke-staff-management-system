@@ -45,7 +45,7 @@ export const stagePixels = (page: Page) => page.evaluate(() => {
 }).then(b64 => Uint8Array.from(Buffer.from(b64, 'base64')));
 export const maxAlpha = (px: Uint8Array) => { let m = 0; for (let i = 3; i < px.length; i += 4) m = Math.max(m, px[i]); return m; };
 
-export type Captured = { result: Record<string, any>; frames: Record<string, any>[]; images: { base64: string; mean: number; max: number; spread: number }[] };
+export type Captured = { result: Record<string, any>; frames: Record<string, any>[]; images: { base64: string; mean: number; max: number; spread: number }[]; body: Record<string, any> | null }; // T18 (C8 assertion-only edit): body = the parsed text block (RC 10.4 C2 warnings)
 /** captureFrame(env, args) in the page (as t15-capture.spec.ts); each JPEG block decoded to its mean, max and max |R−G|, |G−B|.
  *  loseDevice: the WebGPU device is destroyed (not awaited) right before the call, so the capture starts inside the loss window. */
 export async function capture(page: Page, args: Record<string, unknown>, loseDevice = false): Promise<Captured> {
@@ -65,6 +65,7 @@ export async function capture(page: Page, args: Record<string, unknown>, loseDev
     }
     await lost;
     const text = result.content?.[0]?.text;
-    return { result: { ...result, content: undefined }, frames: text ? JSON.parse(text).frames : [], images };
+    const body = text ? JSON.parse(text) : null;
+    return { result: { ...result, content: undefined }, frames: body ? body.frames : [], images, body };
   }, { args, loseDevice });
 }

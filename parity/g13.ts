@@ -121,6 +121,8 @@ function harnessReason(tool: string, input: Rec): string | null {
   if (tool === 'syncAndSwap' || tool === 'addCaptions' || tool === 'searchProjectAssets' || tool === 'searchUserLibrary' || (tool === 'addMedia' && usesTranscriptRange(input))
     || (tool === 'viewItemDetails' && words(input.include).some(w => w === 'transcript' || w === 'beats')))
     return 'needs the stored asset analysis (transcripts, beats, search; T19), which the direct-call harness does not have';
+  if (['viewProjectAssets', 'addAssetToProject', 'searchExternalMedia', 'addExternalToProject'].includes(tool))
+    return 'needs the project asset store and library (IndexedDB) and, for stock, the stock API key, which the direct-call harness does not have; contract-checked in tests/t18-*';
   return null;
 }
 /** results §4: checked against the contracts (tests/t18-*), not against G-13. */

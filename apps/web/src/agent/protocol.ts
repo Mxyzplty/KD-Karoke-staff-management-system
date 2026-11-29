@@ -35,9 +35,10 @@ export const SERVED_TOOLS = ['addCaptions', 'addLayout', 'addMedia', 'addMotionG
   'listEffects', 'getEffectDetails', 'captureFrame', 'setStatus', 'viewReferenceVideo', 'viewReferenceFrame',
   'listAllowedDir', 'importFromAllowedDir', 'searchExternalMedia', 'addExternalToProject',
   'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'addAssetToProject'] as const;
-/** Calls that wait for a mask job: they have no client time-out shorter than the job (T12) and do not hold up other mutating calls;
- *  the job queue runs them one at a time. */
-export const LONG_TOOLS = new Set(['trackSmartMask', 'removeBackground', 'importFromAllowedDir', 'addExternalToProject']); // T18: an ingest or a stock download has no upper bound
+/** Calls with no client time-out shorter than their work: the mask jobs (T12), an ingest or a stock download (T18). */
+export const LONG_TOOLS = new Set(['trackSmartMask', 'removeBackground', 'importFromAllowedDir', 'addExternalToProject']);
+/** The mask jobs also skip the helper's mutating queue: the job queue runs them one at a time. */
+export const JOB_TOOLS = new Set(['trackSmartMask', 'removeBackground']);
 /** The 15 easing preset names (timeline/properties `EASINGS`; the helper's schemas cannot import that module). */
 export const EASING_NAMES = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeInQuad', 'easeOutQuad', 'easeInOutQuad', 'easeInCubic', 'easeOutCubic', 'easeInOutCubic',
   'easeInBack', 'easeOutBack', 'easeInOutBack', 'easeOutElastic', 'easeOutBounce'] as const;

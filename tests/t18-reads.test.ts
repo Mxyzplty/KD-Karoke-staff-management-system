@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T18 reads group (apps/web/src/agent/tools/reads.ts), test writer TB. Oracles:
 // - agent tool results §2 listEffects (grouped ids, catalogue order, empty `data:{}` for an unsupported itemType), §2 setStatus
-//   (missing/empty label → INVALID_TOOL_INPUT); RC 10.4 C3: Xapp's result `{success, ui:{event:'STATUS', payload:{source:'agent',
+//   (missing/empty label → INVALID_TOOL_INPUT; review r1 F6: the helper's REQUIRED / MINLENGTH / TYPE entries, no trim
+//   rule); RC 10.4 C3: Xapp's result `{success, ui:{event:'STATUS', payload:{source:'agent',
 //   label, detail (null when not given), done}}}`;
 // - results §4 rule 2 (getEffectDetails without a name: Xapp's code-less "Missing effect name", our code added) and the §4 table
 //   (getEffectDetails unknown name → success; editMotionGraphic patchCode with no match → Cutframe fails), rule 6 (captureFrame
@@ -15,9 +16,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Executor } from '../apps/web/src/agent/executor';
 import type { Call } from '../apps/web/src/agent/executor';
-import { agentStatus, chatTools, group, STATUS_DONE_MS } from '../apps/web/src/agent/tools/reads';
+import { agentStatus, group, STATUS_DONE_MS } from '../apps/web/src/agent/tools/reads';
 import type { ToolContext } from '../apps/web/src/agent/tools/types';
-import { SERVED_TOOLS } from '../apps/web/src/agent/protocol';
+import { CHAT_ONLY, SERVED_TOOLS } from '../apps/web/src/agent/protocol';
 import { MotionGraphicError } from '../apps/web/src/mg/errors';
 import { loadCompiler } from '../apps/web/src/mg/tools';
 import { createEditor } from '../apps/web/src/timeline/harness';
@@ -207,14 +208,21 @@ describe('t18 reads: setStatus (results §2 setStatus; contracts §2 setStatus, 
     expect(agentStatus.state).toEqual({ label: 'B', done: false });
     expect(seen).toEqual([{ label: 'A', detail: 'a', done: false }, { label: 'B', done: false }]);
   });
-  it('missing or empty label: INVALID_TOOL_INPUT in the header shape; the line is unchanged', async () => {
+  it('missing, empty or non-string label: INVALID_TOOL_INPUT in the header shape with the helper\'s entries (review r1 F6); the line is unchanged', async () => {
     await h('setStatus', { label: 'Keep' }, ctxOf());
-    for (const input of [{}, { label: '' }, { label: '   ' }]) {
+    for (const [input, entry] of [
+      [{}, { path: '$.label', code: 'REQUIRED', message: "must have required property 'label'" }],
+      [{ label: '' }, { path: '$.label', code: 'MINLENGTH', message: 'must NOT have fewer than 1 characters' }],
+      [{ label: 5 }, { path: '$.label', code: 'TYPE', message: 'must be string' }],
+    ] as const) {
       const r = await h('setStatus', input, ctxOf());
       expect(r).toMatchObject({ success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for setStatus' });
-      expect(r.details.errors[0].path).toBe('$.label');
+      expect(r.details.errors[0]).toEqual(entry);
     }
     expect(agentStatus.state).toEqual({ label: 'Keep', done: false });
+  });
+  it('a blank label is accepted as given: no trim rule (review r1 F6)', async () => {
+    expect(await h('setStatus', { label: '   ' }, ctxOf())).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: '   ', detail: null, done: false } } });
   });
   it(`done clears the line ${STATUS_DONE_MS} ms later; a newer line set meanwhile is not cleared`, async () => {
     vi.useFakeTimers();
@@ -264,8 +272,8 @@ describe('t18 reads: getMotionGraphicCode / editMotionGraphicCode (contracts §3
   const codeOf = (e: ReturnType<typeof editor>) => (e.doc.items.find(i => i.id === 'mg1')!.details as Any).code as string;
 
   it('chat-only: both are dispatched by the group and kept out of SERVED_TOOLS', () => {
-    expect([...chatTools].sort()).toEqual(['editMotionGraphicCode', 'getMotionGraphicCode']);
-    for (const name of chatTools) { expect(SERVED_TOOLS).not.toContain(name); expect(group.handlers[name]).toBeTypeOf('function'); }
+    expect([...CHAT_ONLY].sort()).toEqual(['editMotionGraphicCode', 'getMotionGraphicCode']);
+    for (const name of CHAT_ONLY) { expect(SERVED_TOOLS).not.toContain(name); expect(group.handlers[name]).toBeTypeOf('function'); }
   });
   it('getMotionGraphicCode = editMotionGraphic view: same answer, document unchanged', async () => {
     const e = editor(), before = JSON.stringify(e.doc);
