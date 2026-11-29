@@ -4,7 +4,9 @@
 // Analytics and audit only: a failed flush is reported at most once a minute and never blocks editing.
 import type { JournalInput } from './bus';
 
-export type JournalRecord = JournalInput & { project_id: string; session_id: string; seq: number; client_ts: string };
+/** T18 (tickets l.293, "as Xapp"): the journal's `source` value for an agent edit (D26 default; lane R G1/G3 confirm). */
+export const JOURNAL_AGENT_SOURCE = 'agent';
+export type JournalRecord = Omit<JournalInput, 'source'> & { source: string; project_id: string; session_id: string; seq: number; client_ts: string };
 export type JournalSink = (records: JournalRecord[]) => Promise<void>;
 type Timers = { set: (fn: () => void, ms: number) => unknown; clear: (handle: unknown) => void; now: () => number };
 const realTimers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: h => clearTimeout(h as ReturnType<typeof setTimeout>), now: () => Date.now() };
@@ -19,7 +21,7 @@ export class EditJournal {
   private lastError = -Infinity;
   constructor(public projectId: string, private sink: JournalSink, public sessionId = pageSessionId, private timers: Timers = realTimers, private onError?: (e: unknown) => void) {}
   record(input: JournalInput) {
-    this.queue.push({ project_id: this.projectId, session_id: this.sessionId, ...input, seq: ++this.seq, client_ts: new Date(this.timers.now()).toISOString() });
+    this.queue.push({ project_id: this.projectId, session_id: this.sessionId, ...input, source: input.source === 'agent' ? JOURNAL_AGENT_SOURCE : input.source, seq: ++this.seq, client_ts: new Date(this.timers.now()).toISOString() });
     if (this.queue.length > QUEUE_CAP) this.queue.splice(0, this.queue.length - QUEUE_CAP);
     if (this.queue.length >= FLUSH_COUNT) void this.flush();
     else if (this.timer === undefined) this.timer = this.timers.set(() => { this.timer = undefined; void this.flush(); }, FLUSH_MS);

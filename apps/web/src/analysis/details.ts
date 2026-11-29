@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// T19 C4 / C11: viewItemDetails (agent tool results §2 viewItemDetails; error codes §10). Served here: the details object's
-// always-present fields and status flags, include=transcript, include=keyframes, include=masks (T12) and the beats-only result.
-// `general` (the default), `analysis` and `effects` are T18's and refuse NOT_IMPLEMENTED with the owner, except `general`
-// when every target is a shape item (T06: timeline/shape-tools shapeDetails, a partial delivery of T18's). Async because
-// beats are computed on first read (AnalysisService.rhythm). C5: `snapToBeats`, the cut-to-beat hook on the same reads.
+// T19 C4 / C11, T18: viewItemDetails (agent tool results §2 viewItemDetails; error codes §10): the details object's
+// always-present fields and status flags, include=general (the default; shapes: T06 shapeDetails, captions: T09
+// captionDetails), analysis (the §4 entry block with source previews as `content` blocks), transcript, keyframes, masks
+// (T12), effects, and the beats-only result. Async because beats are computed on first read (AnalysisService.rhythm).
+// C5: `snapToBeats`, the cut-to-beat hook on the same reads.
 import { masksBlock } from '../masks/tools';
+import { effectsBlock } from '../timeline/effects';
 import { hasSource } from '../timeline/items';
-import { isCaption, item as itemOf, span } from '../timeline/model';
-import { keyframesBlock, rateOf, remapKeyframes } from '../timeline/properties';
-import { shapeDetails } from '../timeline/shape-tools';
+import { cellsOf } from '../timeline/layouts';
+import { isCaption, item as itemOf, sourceLength, span } from '../timeline/model';
+import { keyframesBlock, prop, rateOf, remapKeyframes, specOf, staticValue } from '../timeline/properties';
+import { MORE_DATA, shapeDetails } from '../timeline/shape-tools';
 import { captionDetails } from '../captions/details';
+import { itemFamily } from '../text/style';
+import { findTemplate } from '../templates/library';
+import { refKind } from '../templates/model';
 import { readBeats, snapCuts } from './helpers';
 import { SOURCE, currentAsset, importTranscript, placement, transcription } from './read';
-import type { AnalysisService, RhythmRow, TranscriptRow } from './service';
+import type { AnalysisRow, AnalysisService, RhythmRow, TranscriptRow } from './service';
 import type { Pair, Rhythm } from './types';
+import type { ThumbnailRow } from '../media/prepare';
 import type { ProjectStore } from '../store/database';
-import type { Asset, ProcessingStep, ProjectDocument, RecordData } from '../store/model';
+import type { Asset, ProcessingStep, ProjectDocument, ProjectRecord, RecordData } from '../store/model';
 
 type Result = { success: boolean; [k: string]: unknown };
 type Reason = { success: false; code: string; error: string };
@@ -27,15 +33,30 @@ export type DetailsContext = {
   agentId: (assetId: string) => string | undefined;
   store: Pick<ProjectStore, 'row' | 'putRow' | 'media'>;
   service: Pick<AnalysisService, 'rhythm'>;
+  /** The open project, for its bound template's media (BEATS_TEMPLATE_AUDIO). Absent = no template media. */
+  projectId?: string;
 };
-export const DETAILS_OWNER = 'T18';
 /** Xapp's code-less messages (Cutframe adds INVALID_TOOL_INPUT); `strength` is Cutframe wording. */
 export const MESSAGES = {
   noIds: 'Provide itemId/itemIds or assetId/assetIds',
   range: 'beatsFrom and beatsTo must define a finite, increasing time range.',
   subdivisions: 'subdivisionsPerBeat must be 2, 3, or 4.',
   strength: 'minStrength must be a number from 0 to 1.',
+  paging: 'Invalid page or limit',
+  pageNeedsLimit: 'page requires limit',
 };
+/** Fixed hints (Cutframe wording; Xapp's sentences are not stored). Shapes keep T06's MORE_DATA. */
+export const HINTS = {
+  moreData: 'More data: include "analysis", "transcript", "keyframes", "masks", "effects" or "beats".',
+  previewNote: 'These are frames of the source file: timeline masks, overlays and effects are not in them. captureFrame shows the composed picture.',
+  late: (n: number) => `${n} source images were not ready in time; inspect those entries again for images.`,
+  noAnalysis: (type: string) => `There is no AI analysis for ${type} items.`,
+  noPreview: 'No stored source frame for this moment.',
+};
+/** Entries per page (default and cap) and source images per call across a batch (results §2 viewItemDetails §4). */
+export const ENTRY_LIMIT = 10, IMAGE_BUDGET = 10;
+/** The stored source-preview frames' long side (media/work THUMB_MAX). */
+export const PREVIEW_SIZE = 320;
 const an = (word: string) => `${/^[aeiou]/i.test(word) ? 'an' : 'a'} ${word}`;
 export const BEATS = {
   notAudioItem: (x: string, type: string) => `'${x}' is ${an(type)} item. Beat data exists only for music audio.`,
@@ -44,14 +65,15 @@ export const BEATS = {
   processing: (x: string) => `'${x}' is still being analyzed. Beat data for music appears when processing finishes; check again shortly.`,
   failed: (x: string) => `Beat analysis failed for '${x}'. Its other analysis is unaffected; place cuts from its waveform timing or choose another music track.`,
   remap: 'Timeline rhythm is unavailable for a time-remapped clip; inspect its source asset for source-clock rhythm.',
+  template: (x: string) => `'${x}' is template audio, and its template did not include beat analysis, so no beat data is available for it.`,
 };
 export const sourceUnavailable = (x: string) => `The exact source for '${x}' is unavailable in this project.`;
 /** Xapp's text up to "call context()"; the rest (stored as "…") and the asset-id sentence are Cutframe wording. */
 export const notFound = (x: string) => `'${x}' is not a current timeline item or project asset. Timeline item IDs change when clips are deleted, split or replaced; call context() to get the current IDs.`
   + (/^(video|audio|image)_\d+$/.test(x) ? ` '${x}' looks like a project asset ID; the client probably removed it from the project.` : '');
 export const templateMissing = (x: string) => `'${x}' is a template asset that is not in this project. Add it with addAssetToProject, then inspect the agent ID it returns.`;
-const stillAdding = (x: string) => `'${x}' is still being added, so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes.`;
-const processingNote = (x: string) => `'${x}' is still being processed; its analysis and transcript appear when processing finishes.`;
+export const stillAdding = (x: string) => `'${x}' is still being added, so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes.`;
+export const processingNote = (x: string) => `'${x}' is still being processed; its analysis and transcript appear when processing finishes.`;
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
@@ -61,7 +83,6 @@ const words = (v: unknown) => (Array.isArray(v) ? v : typeof v === 'string' ? v.
 const list = (one: unknown, many: unknown): string[] => Array.isArray(many) ? many.map(String) : typeof one === 'string' && one ? [one] : [];
 const itemType = (i: RecordData): string => isCaption(i) ? 'caption' : String(i.type);
 const busy = (a: Asset) => a.processing_status === 'uploading' || a.processing_status === 'processing';
-const SERVED = new Set(['transcript', 'keyframes', 'masks']), OWNED = new Set(['general', 'analysis', 'effects']);
 
 type Target = { id: string; item?: RecordData; asset?: Asset };
 /** A timeline item first, then a project asset (agent or stored id with a live link), with the asset's current row. */
@@ -87,7 +108,7 @@ function flags(ctx: DetailsContext, { id, item, asset }: Target): Record<string,
 /** `capabilities` per step, only when one is not ready. `unavailable` (no local models, C12) is Cutframe's. A step that
  *  never ran on an asset prepared before T19 is `never` (`pending` while the asset is still being prepared). */
 const STATE: Record<ProcessingStep, string> = { complete: 'ready', skipped: 'never', pending: 'pending', processing: 'pending', failed: 'failed', unavailable: 'unavailable' };
-function capabilities(asset?: Asset): Record<string, unknown> {
+export function capabilities(asset?: Asset): Record<string, unknown> {
   if (!asset) return {};
   const steps = asset.processing_steps ?? {}, state = (s?: ProcessingStep) => s ? STATE[s] : busy(asset) ? 'pending' : 'never';
   const search = [state(steps.embeddings_description), state(steps.embeddings_transcript)];
@@ -95,7 +116,18 @@ function capabilities(asset?: Asset): Record<string, unknown> {
   return Object.values(c).every(v => v === 'ready') ? {} : { capabilities: c };
 }
 
-async function details(ctx: DetailsContext, t: Target, include: Set<string>, keyframesRead: string[], masksRead: string[], general: boolean) {
+type Rec = Record<string, unknown>;
+type Block = { type: 'text'; text: string } | { type: 'image'; mimeType: string; base64: string };
+/** Paging, timestamps and previews of the entry block; one image budget for the whole call. */
+type Options = { page: number; limit: number; timestamps?: number[]; previews: boolean; budget: { left: number; late: number } };
+/** Each target's entries (in order) with their preview images, for the `content` blocks. */
+type Shown = { agentId: string; entries: { entry: Rec; image?: Block }[] };
+type Reads = { keyframes: string[]; masks: string[]; effects: string[] };
+const isMedia = (t: Target) => !!t.asset && (!t.item || ['video', 'audio', 'image'].includes(t.item.type));
+const visual = (t: Target) => isMedia(t) && (t.item ? t.item.type : t.asset!.type) !== 'audio';
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+async function details(ctx: DetailsContext, t: Target, include: Set<string>, reads: Reads, o: Options, shown: Shown[]) {
   const { id, item, asset } = t, length = r3((asset?.durationMs ?? 0) / 1000);
   const d: Record<string, unknown> = item
     ? { id, type: itemType(item), startTime: r3(item.display.from / 1000), endTime: r3(item.display.to / 1000), duration: r3(span(item) / 1000), layer: item.trackId,
@@ -103,7 +135,11 @@ async function details(ctx: DetailsContext, t: Target, include: Set<string>, key
     : { id, type: asset!.type, startTime: 0, endTime: length, duration: length, layer: `${asset!.type}_track_available`, hasKeyframes: false, hasMasks: false, hasEffects: false };
   if (asset?.recorded_at) d.recordedAt = asset.recorded_at;
   Object.assign(d, flags(ctx, t), capabilities(asset));
-  if (general && item) Object.assign(d, item.type === 'shape' ? shapeDetails(ctx.doc, item) : captionDetails(ctx.doc, item));
+  const analysisRow = visual(t) ? await ctx.store.row<AnalysisRow>('analyses', asset!.id) : undefined;
+  if (include.has('general')) Object.assign(d, await general(ctx, t, analysisRow));
+  // The entry block: video / image with general or analysis (§4); other types get the short analysis object with analysis.
+  if (visual(t) && (include.has('general') || include.has('analysis'))) d.analysis = await entryBlock(ctx, t, analysisRow, o, shown);
+  else if (include.has('analysis')) d.analysis = shortAnalysis(t);
   if (include.has('transcript') && asset && asset.type !== 'image' && (!item || item.type === 'video' || item.type === 'audio')) {
     const transcript = importTranscript((await ctx.store.row<TranscriptRow>('transcripts', asset.id))?.transcript);
     // Item: item start + source − trim start, playback rate not applied (results §2).
@@ -112,13 +148,143 @@ async function details(ctx: DetailsContext, t: Target, include: Set<string>, key
   }
   if (include.has('keyframes')) {
     Object.assign(d, item ? keyframesBlock(item) : { keyframes: null, keyframesNote: 'No keyframes on this item' });
-    if (item) keyframesRead.push(id);
+    if (item) reads.keyframes.push(id);
   }
   if (include.has('masks')) {
     Object.assign(d, item ? masksBlock(ctx.doc, item) : { masks: null, masksNote: 'No masks on this item' });
-    if (item) masksRead.push(id);
+    if (item) reads.masks.push(id);
+  }
+  if (include.has('effects')) {
+    Object.assign(d, item ? effectsBlock(item) : { effects: null, effectsNote: 'No effects on this item' });
+    if (item) reads.effects.push(id);
   }
   return d;
+}
+
+// ---- include=general (results §2 viewItemDetails table "include=general")
+async function general(ctx: DetailsContext, t: Target, analysisRow: AnalysisRow | undefined): Promise<Rec> {
+  const { item, asset } = t;
+  if (item?.type === 'shape') return shapeDetails(ctx.doc, item);
+  const out: Rec = { source: isMedia(t) ? sourceOf(asset!, analysisRow) : {} };
+  if (item?.trim && !isCaption(item)) out.trim = { start: r3(item.trim.from / 1000), end: r3(item.trim.to / 1000) };
+  if (isMedia(t) && asset!.type === 'audio') {
+    const r = (await ctx.store.row<RhythmRow>('rhythms', asset!.id))?.analysis?.stored; // stored beats only: general never computes them
+    if (r) out.rhythm = !item ? readBeats(r) : remapKeyframes(item).length ? { bpm: null, firstDownbeat: null } : itemBeats(item, r, { divisions: 4 });
+  }
+  const authored = typeof item?.metadata?.summary === 'string' && item.metadata.summary ? item.metadata.summary as string : undefined;
+  if (analysisRow?.analysis.summary) out.summary = analysisRow.analysis.summary;
+  else if (authored) Object.assign(out, { summary: authored, ...(item!.type !== 'motionGraphic' ? { summarySource: 'authored' } : {}) });
+  out.moreDataAvailable = HINTS.moreData;
+  if (!item) return out;
+  const original = sourceLength(item) ?? asset?.durationMs ?? span(item);
+  out.timelineMetadata = { metadata: item.metadata ?? {}, isMain: false, playbackRate: rateOf(item), display: { from: r3(item.display.from / 1000), to: r3(item.display.to / 1000) }, originalDuration: r3(original / 1000) };
+  out.properties = properties(item);
+  out.fullDetails = item.type === 'text' && !isCaption(item) ? { text: String(item.details?.text ?? ''), fontFamily: itemFamily(item) } : {};
+  if (item.type === 'layout') Object.assign(out, { layoutType: item.details?.layoutType, cells: cellsOf(item).map((c, index) => {
+    const a = c.source?.assetId, agent = a ? ctx.agentId(a) ?? a : undefined;
+    return { index, id: c.id, bounds: c.bounds, hasContent: !!c.source?.url, ...(c.source ? { sourceType: c.source.type } : {}), ...(agent ? { assetId: agent } : {}),
+      ...(c.source ? { url: a ? ctx.asset(a)?.name ?? a : c.source.url } : {}), fillMode: c.fillMode, panX: c.panX, panY: c.panY, zoom: c.zoom,
+      ...(c.source?.type === 'video' ? { volume: c.volume } : {}), ...(c.source?.trim ? { trim: { from: r3(c.source.trim.from / 1000), to: r3(c.source.trim.to / 1000) } } : {}) };
+  }) });
+  if (item.details?.element) out.element = item.details.element;
+  return { ...out, ...captionDetails(ctx.doc, item) };
+}
+/** `source`: file name, length in **ms** (results §2, stored 45000) and the picture size. */
+/** Resolution from the probed media, else the analysis' frame size, else the proxy. */
+function sourceOf(a: Asset, row?: AnalysisRow): Rec {
+  const v = a.media?.video, im = a.media?.image, an = row?.analysis;
+  const resolution = v ? { width: v.displayWidth, height: v.displayHeight } : im ? { width: im.width, height: im.height }
+    : an?.width && an.height ? { width: an.width, height: an.height } : a.proxy ? { width: a.proxy.width, height: a.proxy.height } : undefined;
+  return { filename: a.name, duration: a.durationMs ?? 0, ...(resolution && a.type !== 'audio' ? { resolution } : {}) };
+}
+/** Non-default values only (results §2 `properties`); names as Xapp's (rotation → rotate). */
+const PROPERTY_NAMES: [string, string][] = [['opacity', 'opacity'], ['rotation', 'rotate'], ['flipX', 'flipX'], ['flipY', 'flipY'], ['volume', 'volume'], ['blur', 'blur'],
+  ['brightness', 'brightness'], ['borderColor', 'borderColor'], ['borderWidth', 'borderWidth'], ['borderRadius', 'borderRadius'], ['boxShadow', 'boxShadow']];
+function properties(i: RecordData): Rec {
+  const type = String(i.type), v = (k: string) => staticValue(i, k), props: Rec = {};
+  const x = Number(v('positionX') ?? 0), y = Number(v('positionY') ?? 0), scale = Number(v('scale') ?? 1);
+  if (specOf(type, 'positionX') && (x !== 0 || y !== 0)) props.position = { x, y };
+  if (specOf(type, 'width') && (Number(v('width')) || Number(v('height')))) props.size = { width: r3(Number(v('width')) * scale), height: r3(Number(v('height')) * scale) };
+  if (specOf(type, 'scale') && scale !== 1) props.scale = scale;
+  for (const [k, name] of PROPERTY_NAMES) if (specOf(type, k) && !same(v(k), specOf(type, k)!.default)) props[name] = v(k);
+  if (rateOf(i) !== 1) props.playbackRate = rateOf(i);
+  if (i.crop) props.crop = i.crop;
+  if (type === 'text' && !isCaption(i)) {
+    const s = (k: string) => prop(i, k)?.defaultValue ?? i.details?.[k], display = i.details?.fontFamilyDisplay, face = i.details?.fontFamily;
+    Object.assign(props, { content: String(i.details?.text ?? ''), font: { family: display || face || '', ...(display && face && display !== face ? { face } : {}), size: s('fontSize'), weight: String(s('fontWeight') ?? 'normal') } });
+    if (s('color') !== undefined) props.color = s('color');
+    if (i.details?.look) props.look = i.details.look;
+  }
+  return props;
+}
+
+// ---- include=analysis
+/** Audio and other types (results §2 "Audio and other types"). Cutframe analyses pictures only, so audio has at most the
+ *  user's own summary. */
+function shortAnalysis({ item, asset }: Target): Rec {
+  const type = item ? itemType(item) : asset!.type, authored = typeof item?.metadata?.summary === 'string' && item.metadata.summary ? item.metadata.summary : undefined;
+  return authored ? { summary: authored, type, ...(item!.type !== 'motionGraphic' ? { summarySource: 'authored' } : {}) } : { type, note: HINTS.noAnalysis(type) };
+}
+function options(input: Rec): Omit<Options, 'budget'> | Reason {
+  const int = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1;
+  if ((input.page !== undefined && !int(input.page)) || (input.limit !== undefined && !int(input.limit))) return invalid(MESSAGES.paging);
+  const page = (input.page as number | undefined) ?? 1;
+  if (page > 1 && input.limit === undefined) return invalid(MESSAGES.pageNeedsLimit);
+  const timestamps = Array.isArray(input.timestamps) ? input.timestamps.filter((s): s is number => typeof s === 'number' && Number.isFinite(s)).slice(0, 10) : undefined;
+  return { page, limit: Math.min(ENTRY_LIMIT, (input.limit as number | undefined) ?? ENTRY_LIMIT), timestamps, previews: input.previews !== false };
+}
+/** The §4 entry block (source seconds) and its preview images. For an item, only the visible source part: entries outside
+ *  it are dropped, a thumbnail moves to the nearest visible moment (`selection: "timeline"`) and gets `timeline_s`. */
+async function entryBlock(ctx: DetailsContext, t: Target, row: AnalysisRow | undefined, o: Options, shown: Shown[]): Promise<Rec> {
+  const { item, asset } = t, a = asset!, duration = (a.durationMs ?? 0) / 1000, c = item ? clock(item) : undefined;
+  const lo = c?.lo ?? 0, hi = c?.hi ?? (a.type === 'image' ? Infinity : duration);
+  const at = (s: number, selection: string) => c ? { timestamp_s: r3(Math.min(Math.max(s, lo), Math.max(lo, hi - 0.001))), selection: 'timeline' } : { timestamp_s: r3(s), selection };
+  const placed = (e: Rec, thumb: { timestamp_s: number; selection: string }) => ({ ...e, thumbnail: thumb, ...(c && a.type !== 'image' ? { timeline_s: r3(c.tl(thumb.timestamp_s)) } : {}) });
+  const segments = row?.analysis.segments ?? [];
+  let all: Rec[];
+  if (o.timestamps?.length) all = o.timestamps.filter(s => s >= 0 && s <= duration && (!c || (s >= lo - 0.05 && s < hi + 0.05)))
+    .map((s, index) => placed({ kind: 'timestamp', index, ...(segments.find(g => s >= g.start && s < g.end) ? { description: segments.find(g => s >= g.start && s < g.end)!.description } : {}) }, c ? at(s, 'requested') : { timestamp_s: r3(s), selection: 'requested' }));
+  else if (segments.length) all = segments.map((g, index) => ({ g, index })).filter(({ g }) => g.start < hi && g.end > lo)
+    .map(({ g, index }) => placed({ kind: 'segments', index, start_time: r3(g.start), end_time: r3(g.end), description: g.description }, at((g.start + g.end) / 2, 'midpoint')));
+  else {
+    const thumbs = a.type === 'image' ? undefined : await ctx.store.row<ThumbnailRow>('thumbnails', a.id);
+    const times = a.type === 'image' ? [0] : (thumbs?.frames ?? []).map(f => f.t).filter(s => s >= lo && s < hi);
+    all = times.map((s, index) => placed({ kind: 'thumbnails', index }, a.type === 'image' ? { timestamp_s: 0, selection: 'image' } : at(s, 'fallback')));
+  }
+  const from = (o.page - 1) * o.limit, entries = all.slice(from, from + o.limit), more = from + o.limit < all.length;
+  const block: Rec = { ...(row?.analysis.summary ? { summary: row.analysis.summary } : {}), timeCoordinates: 'source_seconds', page: o.page, limit: o.limit, total: all.length, count: entries.length,
+    hasMore: more, nextPage: more ? o.page + 1 : null, entries };
+  const out: Shown = { agentId: ctx.agentId(a.id) ?? a.id, entries: [] };
+  const thumbs = o.previews && entries.length ? await ctx.store.row<ThumbnailRow>('thumbnails', a.id) : undefined;
+  const frames = thumbs ? thumbs.frames.length ? thumbs.frames : [{ t: 0, blob: thumbs.poster }] : [];
+  for (const e of entries) {
+    const want = (e.thumbnail as { timestamp_s: number }).timestamp_s;
+    if (!o.previews) { e.previewStatus = 'disabled'; out.entries.push({ entry: e }); continue; }
+    const frame = frames.reduce<typeof frames[number] | undefined>((best, f) => !best || Math.abs(f.t - want) < Math.abs(best.t - want) ? f : best, undefined);
+    if (!frame) { Object.assign(e, { previewStatus: 'unavailable', previewCode: 'PREVIEW_UNAVAILABLE', previewReason: HINTS.noPreview }); out.entries.push({ entry: e }); continue; }
+    if (o.budget.left <= 0) { e.previewStatus = 'omitted_batch_budget'; out.entries.push({ entry: e }); continue; }
+    o.budget.left--;
+    // The stored frames are a fixed set (media/prepare): the nearest one is shown, and its time is given when it differs.
+    Object.assign(e, { previewStatus: 'ready', ...(Math.abs(frame.t - want) > 0.05 ? { previewTimestamp_s: r3(frame.t) } : {}) });
+    out.entries.push({ entry: e, image: { type: 'image', mimeType: frame.blob.type || 'image/jpeg', base64: await base64(frame.blob) } });
+  }
+  shown.push(out);
+  return block;
+}
+async function base64(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+/** The `_orderedContent` form (results §2 viewItemDetails §4) as MCP `content` blocks: the result JSON without `entries`
+ *  plus the preview fields, then per entry its JSON (with the source asset id) and its image. Exported for other tools
+ *  that return source previews. */
+export function orderedContent(result: Rec, shown: Shown[], late = 0): Block[] {
+  const strip = (v: unknown): unknown => Array.isArray(v) ? v.map(strip) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === 'entries' && Array.isArray(x))).map(([k, x]) => [k, strip(x)])) : v;
+  const head = { ...(strip(result) as Rec), previewKind: 'source', previewSize: PREVIEW_SIZE, note: HINTS.previewNote, ...(late ? { previewNote: HINTS.late(late) } : {}) };
+  return [{ type: 'text', text: JSON.stringify(head) }, ...shown.flatMap(s => s.entries.flatMap(({ entry, image }) => [{ type: 'text' as const, text: JSON.stringify({ ...entry, assetId: s.agentId }) }, ...(image ? [image] : [])]))];
 }
 
 type BeatOptions = { window?: [number, number]; minStrength?: number; divisions: 2 | 3 | 4 };
@@ -170,8 +336,18 @@ async function rhythmOf(ctx: DetailsContext, { id, item, asset }: Target): Promi
     if (err?.code === 'WORKSPACE_FILE_MISSING' || err?.code === 'OBJECT_MISSING') return hard('SOURCE_ASSET_UNAVAILABLE', sourceUnavailable(id));
     return hard('BEATS_FAILED', BEATS.failed(id));
   }
-  return row.analysis ? { rhythm: row.analysis.stored } : soft('BEATS_NOT_MUSIC', BEATS.notMusic(id));
+  return row.analysis ? { rhythm: row.analysis.stored } : (await isTemplateMedia(ctx, asset)) ? soft('BEATS_TEMPLATE_AUDIO', BEATS.template(id)) : soft('BEATS_NOT_MUSIC', BEATS.notMusic(id));
 }
+/** Template-origin media (lane G on error codes l.282: media that came from a creative template): the library asset ids
+ *  of the project's bound template's `asset:` refs (examples, audio, images), the media viewProjectAssets offers as
+ *  `tpl_` ids. A catalogue `sound:` not reached through a template is ordinary audio. Shared with viewProjectAssets. */
+export async function templateAssetIds(store: Pick<ProjectStore, 'row'>, projectId: string | undefined): Promise<Set<string>> {
+  const record = projectId ? await store.row<ProjectRecord>('projects', projectId) : undefined;
+  const template = record?.template_id ? await findTemplate(store as ProjectStore, record.template_id) : undefined;
+  if (!template) return new Set();
+  return new Set([...template.examples, ...template.assets.audio, ...template.assets.images].filter(r => refKind(r.ref) === 'asset').map(r => r.ref.slice(6)));
+}
+const isTemplateMedia = async (ctx: DetailsContext, a: Asset) => (await templateAssetIds(ctx.store, ctx.projectId)).has(a.id);
 async function beatsOf(ctx: DetailsContext, t: Target, o: BeatOptions): Promise<BeatsOutcome> {
   const found = await rhythmOf(ctx, t);
   if (!('rhythm' in found)) return found;
@@ -218,26 +394,26 @@ async function beats(ctx: DetailsContext, ids: string[], input: Record<string, u
   return { success: true, data: { beatsBySource, ...(Object.keys(unavailable).length ? { unavailable } : {}) } };
 }
 
-function notImplemented(asked: string[]): Result {
-  const what = asked.map(w => `"${w}"`).join(', ');
-  return { success: false, code: 'NOT_IMPLEMENTED', owner: DETAILS_OWNER, error: `viewItemDetails include ${what} is not implemented yet`,
-    message: `This version serves include "transcript", "keyframes" and "beats"; ${what} arrives with ${DETAILS_OWNER}. Pass include with those values only.` };
-}
-
-/** viewItemDetails. `onKeyframesRead` / `onMasksRead` are called for each returned item whose keyframes / masks were included (T18a R3). */
-export async function viewItemDetails(ctx: DetailsContext, input: Record<string, unknown> = {}, onKeyframesRead: (itemId: string) => void = () => {}, onMasksRead: (itemId: string) => void = () => {}): Promise<Result> {
+const KNOWN = new Set(['general', 'analysis', 'transcript', 'keyframes', 'masks', 'effects']);
+/** viewItemDetails. `onKeyframesRead` / `onMasksRead` / `onEffectsRead` are called for each returned target whose
+ *  `keyframes` / `masks` / `effects` block was included (T18a R3). Source previews go out as the result's `content`. */
+export async function viewItemDetails(ctx: DetailsContext, input: Record<string, unknown> = {}, onKeyframesRead: (itemId: string) => void = () => {},
+  onMasksRead: (itemId: string) => void = () => {}, onEffectsRead: (itemId: string) => void = () => {}): Promise<Result> {
   const ids = [...new Set([...list(input.itemId, input.itemIds), ...list(input.assetId, input.assetIds)])];
   if (!ids.length) return invalid(MESSAGES.noIds);
   const include = new Set(words(input.include));
   if (include.has('beats')) return beats(ctx, ids, input); // beats-only; other include values are ignored
-  const known = [...include].filter(w => SERVED.has(w) || OWNED.has(w)), unserved = known.length ? known.filter(w => OWNED.has(w)) : ['general'];
-  // T06 / T09: `general` is served when every target is a shape or a caption item; any other target keeps the call-level refusal (T18).
-  const general = unserved.length > 0 && unserved.every(w => w === 'general') && ids.every(id => { const ty = itemOf(ctx.doc, id)?.type; return ty === 'shape' || ty === 'caption'; });
-  if (unserved.length && !general) return notImplemented(unserved);
-  const results: Result[] = [], keyframesRead: string[] = [], masksRead: string[] = [];
-  for (const id of ids) { const t = await resolve(ctx, id); results.push(isReason(t) ? { id, ...t } : { id, success: true, data: await details(ctx, t, include, keyframesRead, masksRead, general) }); }
-  keyframesRead.forEach(onKeyframesRead);
-  masksRead.forEach(onMasksRead);
-  if (ids.length === 1) { const { id: _, ...only } = results[0]; return only.success ? { success: true, data: only.data } : only as Result; }
-  return { success: true, message: `Batch: ${results.filter(r => r.success).length}/${ids.length} items`, data: { results } };
+  if (![...include].some(w => KNOWN.has(w))) include.add('general');
+  const opts = options(input);
+  if ('success' in opts) return opts;
+  const o: Options = { ...opts, budget: { left: IMAGE_BUDGET, late: 0 } }, reads: Reads = { keyframes: [], masks: [], effects: [] }, shown: Shown[] = [], results: Result[] = [];
+  for (const id of ids) { const t = await resolve(ctx, id); results.push(isReason(t) ? { id, ...t } : { id, success: true, data: await details(ctx, t, include, reads, o, shown) }); }
+  reads.keyframes.forEach(onKeyframesRead);
+  reads.masks.forEach(onMasksRead);
+  reads.effects.forEach(onEffectsRead);
+  let out: Result;
+  if (ids.length === 1) { const { id: _, ...only } = results[0]; out = only.success ? { success: true, data: only.data } : only as Result; }
+  else out = { success: true, message: `Batch: ${results.filter(r => r.success).length}/${ids.length} items`, data: { results } };
+  if (out.success && shown.some(s => s.entries.some(e => e.image))) { out._completeSourcePreviewContent = true; out.content = orderedContent(out, shown, o.budget.late); }
+  return out;
 }

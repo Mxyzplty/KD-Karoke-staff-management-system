@@ -18,7 +18,8 @@ import { projectLearning } from '../templates/binding';
 import { projectTemplate } from '../templates/library';
 import { snapshot } from '../timeline/bus';
 import type { HistoryEntry } from '../timeline/bus';
-import { fingerprint, historyKey } from '../timeline/runtime';
+import { activeRuntime, fingerprint, historyKey } from '../timeline/runtime';
+import { restoring } from '../agent/watch';
 
 export type Mode = 'parity' | 'default';
 export const RECOVERY_LABEL = 'Automatic recovery before large deletion';
@@ -96,16 +97,24 @@ export async function saveCheckpoint(session: AutosaveSession, store: Pick<Proje
 type Reopen = (job: () => Promise<void>) => void;
 /** Restore (§45.7, W3-RT-07): flush, then write the checkpoint's document as the new stored document with the conditional
  *  write (rev + 1; no command runs, so no journal record), then reopen the editor. `job` runs after the old editor is torn
- *  down and before the project is opened again; it leaves the history empty (parity) or one restore step (default). */
+ *  down and before the project is opened again; it leaves the history empty (parity) or one restore step (default).
+ *  Agent calls see no project from the flush until the reopen (T17 review note 5, `restoring`). */
 export async function restoreCheckpoint(session: AutosaveSession, store: Pick<ProjectStore, 'save' | 'putRow' | 'deleteRow'>, checkpoint: Checkpoint, mode: Mode, reopen: Reopen, clock = () => Date.now()): Promise<ProjectDocument> {
-  await session.flush();
-  if (session.state === 'conflict' || session.state === 'blocked' || session.state === 'error') throw session.error ?? new StoreError('CONFLICT', 'Another tab changed this project.');
-  const before = structuredClone(session.document), projectId = session.projectId;
-  const restored = await store.save(projectId, checkpoint.editorState, before.rev);
+  restoring.runtime = activeRuntime;
+  let before: ProjectDocument, restored: ProjectDocument;
+  const projectId = session.projectId;
+  try {
+    await session.flush();
+    if (session.state === 'conflict' || session.state === 'blocked' || session.state === 'error') throw session.error ?? new StoreError('CONFLICT', 'Another tab changed this project.');
+    before = structuredClone(session.document);
+    restored = await store.save(projectId, checkpoint.editorState, before.rev);
+  } catch (e) { restoring.runtime = undefined; throw e; }
   reopen(async () => {
-    if (mode === 'parity') { await store.deleteRow('settings', historyKey(projectId)); return; }
-    const step: HistoryEntry = { label: RESTORE_LABEL, source: 'user', before: snapshot(before), after: snapshot(restored), timestamp: clock() };
-    await store.putRow('settings', { id: historyKey(projectId), at: fingerprint(restored), undo: [step], redo: [] });
+    try {
+      if (mode === 'parity') { await store.deleteRow('settings', historyKey(projectId)); return; }
+      const step: HistoryEntry = { label: RESTORE_LABEL, source: 'user', before: snapshot(before), after: snapshot(restored), timestamp: clock() };
+      await store.putRow('settings', { id: historyKey(projectId), at: fingerprint(restored), undo: [step], redo: [] });
+    } finally { restoring.runtime = undefined; }
   });
   return restored;
 }

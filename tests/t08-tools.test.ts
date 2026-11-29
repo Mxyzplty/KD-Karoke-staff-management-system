@@ -809,7 +809,7 @@ describe('callMotionGraphicTool (the async path: checks, then the dry run, then 
 });
 
 describe('executor (T18a path with an injected dry run)', () => {
-  const NEVER_READ = "You haven't read the timeline in this session. The current state is attached and the timeline now counts as fresh; retry the call.";
+  const NEVER_READ = "Operation not applied — you haven't read this scope this session. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info."; // T18 (C8 assertion-only edit): RC 8.1 H6
   const fakeStorage = () => { const data = new Map<string, string>(); return { data, getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }; };
   let seq = 0;
   const callOf = (toolName: string, input: Record<string, unknown> = {}, extra: Partial<Call> = {}): Call => ({ type: 'call', callId: `m${++seq}`, executionKey: `mcp:conn:m${seq}`, toolName, input, ...extra });

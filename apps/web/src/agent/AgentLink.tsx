@@ -5,12 +5,24 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { agentLink, LABELS, MOVED_TEXT, MOVED_TITLE } from './link';
 import { DEFAULT_PORT } from './protocol';
+import { agentStatus } from './tools/reads';
 
 const PROJECT = /^\/project\/([^/]+)$/;
 const panel: CSSProperties = { display: 'grid', gap: '.5rem', fontSize: '.8rem' };
 const row: CSSProperties = { display: 'flex', gap: '.4rem', flexWrap: 'wrap', alignItems: 'center' };
 
 export const useLink = () => useSyncExternalStore(l => agentLink.subscribe(l), () => agentLink.state);
+export const useAgentStatus = () => useSyncExternalStore(l => agentStatus.subscribe(l), () => agentStatus.state);
+/** T18 setStatus: the agent's one status line (label, quieter detail), shown beside the badge and atop the panel. */
+export function AgentStatusLine({ testId = 'agent-status' }: { testId?: string }) {
+  const status = useAgentStatus();
+  if (!status) return null;
+  // aria-live, not role=status: the save state is the page's one status role (specs use getByRole('status')).
+  return <p aria-live="polite" data-testid={testId} data-done={status.done || undefined} style={{ margin: 0, display: 'grid', fontSize: '.75rem', lineHeight: 1.3, opacity: status.done ? .7 : 1 }}>
+    <span data-testid={`${testId}-label`}>{status.label}</span>
+    {status.detail && <span data-testid={`${testId}-detail`} style={{ color: 'var(--muted)' }}>{status.detail}</span>}
+  </p>;
+}
 /** W3-ED-25: the time since this tab connected. */
 export function connectedAge(at: number, now = Date.now()) {
   const s = Math.max(0, Math.round((now - at) / 1000));
@@ -18,7 +30,8 @@ export function connectedAge(at: number, now = Date.now()) {
 }
 export function AgentLink({ path }: { path: string }) {
   const projectId = PROJECT.exec(path)?.[1] ?? null;
-  useEffect(() => { agentLink.setProject(projectId); }, [projectId]);
+  // The status line belongs to the work on one project: a project change clears it.
+  useEffect(() => { agentLink.setProject(projectId); agentStatus.set(null); }, [projectId]);
   return null;
 }
 export function AgentPanel() {
@@ -29,6 +42,7 @@ export function AgentPanel() {
   useEffect(() => { agentLink.refreshClients(); }, [s]);
   const portNumber = () => { const n = Number(port); return Number.isInteger(n) && n > 0 && n <= 65535 ? n : undefined; };
   return <section style={panel} aria-label="Agent link" data-testid="agent-link-panel">
+    <AgentStatusLine testId="agent-panel-status" />
     {(s === 'idle' || s === 'lost') && <>
       <p style={{ margin: 0 }}>{s === 'lost' ? 'The connection to the helper was lost.' : 'Let an MCP client (Claude Code, Codex, …) edit this project through the local helper.'}</p>
       <p style={{ margin: 0, color: 'var(--muted)' }} data-testid="agent-link-helper">{state.probing ? 'Looking for the helper…' : state.helper ? `Helper ${state.helper.version} found on port ${state.helper.port}.` : state.helper === null ? 'No helper is running. Start it with npx cutframe-connect.' : ''}</p>

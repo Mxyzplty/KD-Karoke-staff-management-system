@@ -317,7 +317,7 @@ describe('masks stale-read gate (results gate table l.24-43)', () => {
   it('include=masks marks the scope read; the refusal carries currentState (the MaskView)', async () => {
     const { ex } = rig();
     const refusal: any = await ex.execute(call('editMaskProperties', { itemId: 'vid', maskIndex: 0, properties: { feather: 5 } }));
-    expect(refusal.currentState.masks.items).toHaveLength(1);
+    expect(refusal.currentState.data.masks.items).toHaveLength(1); // T18 (C8 assertion-only edit): RC 8.1 H6: under .data
     expect(await ex.execute(call('viewItemDetails', { itemId: 'vid', include: 'masks' }))).toMatchObject({ success: true });
     expect(await ex.execute(call('editMaskProperties', { itemId: 'vid', maskIndex: 0, properties: { feather: 5 } }))).toMatchObject({ success: true });
   });

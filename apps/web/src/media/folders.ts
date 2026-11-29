@@ -89,7 +89,11 @@ export async function importFromAllowedDir(store: ProjectStore, projectId: strin
     if (!resolved.segments.length) { failed.push({ path, error: 'path_not_a_file', message: `'${path}' is a directory, not a file.` }); continue; }
     let dir = resolved.dir;
     try {
-      for (const segment of resolved.segments.slice(0, -1)) dir = await dir.getDirectoryHandle(segment);
+      for (const [i, segment] of resolved.segments.slice(0, -1).entries()) dir = await dir.getDirectoryHandle(segment).catch(e => {
+        // A file where a folder is expected is path_traversal_blocked on import (error codes §11, a Xapp quirk).
+        if ((e as DOMException).name === 'TypeMismatchError') throw Object.assign(new Error('file'), { code: 'path_traversal_blocked', shown: [resolved.folder, ...resolved.segments.slice(0, i + 1)].join('/') });
+        throw e;
+      });
       const name = resolved.segments.at(-1)!;
       const handle = await dir.getFileHandle(name).catch(async e => {
         if ((e as DOMException).name === 'TypeMismatchError') throw Object.assign(new Error('dir'), { code: 'path_not_a_file' });
@@ -99,8 +103,9 @@ export async function importFromAllowedDir(store: ProjectStore, projectId: strin
       if (kindOf(file.name, file.type) === 'other') { failed.push({ path, error: 'unsupported_type', message: `Cutframe only imports video, image, and audio files (got ${file.type || file.name.split('.').pop()}).` }); continue; }
       files.push({ path, file });
     } catch (e) {
-      const err = e as DOMException & { code?: string };
+      const err = e as DOMException & { code?: string; shown?: string };
       if (err.code === 'path_not_a_file') failed.push({ path, error: 'path_not_a_file', message: `'${path}' is a directory, not a file.` });
+      else if (err.code === 'path_traversal_blocked') failed.push({ path, error: 'path_traversal_blocked', message: `'${err.shown}' is a file, not a directory.` });
       else if (err.name === 'NotFoundError' || err.name === 'TypeMismatchError') failed.push({ path, error: 'file_not_found', message: `File '${path}' not found.` });
       else failed.push({ path, error: 'file_read_failed', message: 'Failed to read file from allowed directory.' });
     }

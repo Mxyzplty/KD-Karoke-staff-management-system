@@ -89,7 +89,8 @@ describe('T19 D addMedia transcriptRange: placement', () => {
     expect(r.onTrack('V2')[0].trim).toEqual({ from: 3000, to: 6000 });
   });
   it('args without a range never touch the analysis dependencies and add as before', async () => {
-    const r = rig(); await r.read();
+    // T18 (C8 assertion-only edit): the setup context call now reads asset / analysis rows (layout L label, rhythm: results l.458–461); only addMedia is measured.
+    const r = rig(); await r.read(); r.analysis.mockClear(); r.store.row.mockClear();
     const res = await r.add({ trackId: 'V2', timelineStart: 0, assetId: 'video_2', trimStart: 1, trimEnd: 4 });
     expect(res.success).toBe(true); expect(res.data).not.toHaveProperty('resolvedTranscriptRanges');
     expect(r.analysis).not.toHaveBeenCalled();
@@ -117,11 +118,12 @@ describe('T19 D addMedia transcriptRange: the timeline gate', () => {
     expect(await r.add({ trackId: 'V2', timelineStart: 0, assetId: 'video_1', transcriptRange: { text: 'gamma' } })).toMatchObject({ success: true });
   });
   it('a user change after the read refuses again, with the attached current state, before any transcript is read', async () => {
-    const r = rig(); await r.read();
+    // T18 (C8 assertion-only edit): the setup context call now reads asset / analysis rows (layout L label, rhythm: results l.458–461); only addMedia is measured.
+    const r = rig(); await r.read(); r.analysis.mockClear(); r.store.row.mockClear();
     expect(r.editor.intent({ type: 'addMarker', timeMs: 500 })).toEqual({ ok: true });
     const res = await r.add({ trackId: 'V2', timelineStart: 0, assetId: 'video_1', transcriptRange: { text: 'gamma' } });
     expect(res).toMatchObject({ success: false, code: 'STALE_READ_REFRESHED', scope: 'timeline' });
-    expect(res.message).toMatch(/^The user modified the timeline at /);
+    expect(res.message).toMatch(/^Operation not applied — the user modified state at /); // T18 (C8 assertion-only edit): RC 8.1 H6
     expect(res.currentState.data.markers).toEqual([{ time: 0.5 }]);
     expect(r.store.row).not.toHaveBeenCalled(); expect(r.onTrack('V2')).toHaveLength(0);
   });

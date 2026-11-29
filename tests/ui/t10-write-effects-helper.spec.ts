@@ -56,7 +56,7 @@ test('writeEffects through the helper: a valid add reaches the tab, answers the 
   expect((await call('context')).body.success).toBe(true); // a read first: the timeline gate
   const r = await call('writeEffects', { itemId: 'clipA', add: [{ effectId: 'grayscale', initialParameters: { amount: 40 } }] });
   expect(r.isError, JSON.stringify(r.body).slice(0, 300)).toBeUndefined();
-  expect(r.body).toMatchObject({ success: true, message: "Effects written on 'clipA' atomically.", data: { itemIds: ['clipA'], items: [{ itemId: 'clipA', added: ['grayscale_1'] }] } });
+  expect(r.body).toMatchObject({ success: true, message: 'writeEffects: grayscale_1 add', /* T18 (C8 assertion-only edit): RC 9.2 (G-07) */ data: { itemIds: ['clipA'], items: [{ itemId: 'clipA', added: ['grayscale_1'] }] } });
   expect(r.body.data.items[0].effects).toEqual([{ effectId: 'grayscale_1', effectType: 'grayscale', name: expect.any(String), enabled: true, order: 0, parameters: { amount: { value: 40 } } }]);
   await expect.poll(async () => (await liveDoc(page)).items.find((i: { id: string }) => i.id === 'clipA')?.effects?.length).toBe(1);
   const stored = (await liveDoc(page)).items.find((i: { id: string }) => i.id === 'clipA').effects[0];

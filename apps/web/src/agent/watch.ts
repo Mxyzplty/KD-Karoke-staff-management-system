@@ -12,6 +12,10 @@ export type Change = { parts: string[]; user: boolean; at: number };
  *  first runtime it finds becomes the baseline: a user edit made before then would never be reported. */
 export const RUNTIME_POLL_MS = 50;
 
+/** T17 review note 5: the runtime a checkpoint restore is replacing, from its flush until the editor reopens. An agent
+ *  edit on it would reach a session being thrown away and be dropped, so the executor treats it as no project. */
+export const restoring: { runtime?: Runtime } = {};
+
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 export class Watcher {

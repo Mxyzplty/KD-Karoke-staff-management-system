@@ -12,8 +12,8 @@ import { startHelper } from '../../apps/helper/src/helper';
 import { createProject, guard, richDoc, skipTour } from './t02-support';
 
 test.use({ viewport: { width: 1400, height: 900 } });
-const NEVER_READ = "You haven't read the timeline in this session. The current state is attached and the timeline now counts as fresh; retry the call.";
-const modifiedAt = (iso: string) => `The user modified the timeline at ${iso} after your last read. The current state is attached and the timeline now counts as fresh; retry the call.`;
+const NEVER_READ = "Operation not applied — you haven't read this scope this session. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info."; // T18 (C8 assertion-only edit): RC 8.1 H6
+const modifiedAt = (iso: string) => `Operation not applied — the user modified state at ${iso} after your last read. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info.`;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const cleanups: (() => unknown | Promise<unknown>)[] = [];

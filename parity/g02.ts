@@ -8,8 +8,11 @@
 // frames/F1-<t>.jpg / F2-<t>.jpg; the export frames and the export's ffprobe facts are T16's and not compared.
 // Run by Author on D2 only; implementers test it on synthetic folders (parity/g02-synthetic.ts). For writeKeyframes steps,
 // ops and resolvedKeyframes are compared at the top level and either one in `data` is a call diff (Xapp's result is flat,
-// lane R raw read, 26 Nov (D127)); every other call field is compared wherever each result carries it. Provisional choices,
-// not Xapp parity: the `--item` track, schema refusals reported as deferred (T18), and that position-agnostic compare.
+// lane R raw read, 26 Nov (D127)); every other call field is compared wherever each result carries it. Each call meets the
+// helper's schema check first, as the served path runs it (apps/helper/src/schemas.ts validate, as G-08): a stored
+// INVALID_TOOL_INPUT compares success, error, code and details.errors[].path / code (its reason text is the validator's
+// wording, lane R G5 pending); a step is deferred only when the helper has no schema for its tool. Provisional choices,
+// not Xapp parity: the `--item` track and that position-agnostic compare.
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, inside, resolvedDestination } from './runner';
@@ -19,6 +22,7 @@ import { createEditor } from '../apps/web/src/timeline/harness';
 import { item, setIdSource } from '../apps/web/src/timeline/model';
 import { keyframesBlock, remapKeyframes } from '../apps/web/src/timeline/properties';
 import { TOOLS } from '../apps/web/src/timeline/tools';
+import { TOOLS as HELPER_TOOLS, validate } from '../apps/helper/src/schemas';
 import type { ProjectDocument, RecordData } from '../apps/web/src/store/model';
 
 type Rec = { [key: string]: Json };
@@ -74,7 +78,8 @@ function compareCall(v: Rec, o: Rec, tool: string): Diff[] {
   if ('error' in v || 'error' in o) check('error', v.error, o.error);
   // As G-01: Cutframe adds a code to Xapp's code-less failures, so `code` and `message` are compared where Xapp has them.
   if ('code' in v) check('code', v.code, o.code);
-  if ('message' in v) check('message', v.message, o.message);
+  // A schema refusal's reason text is the validator's wording (lane R G5 pending): its path and code are compared instead.
+  if ('message' in v && v.code !== 'INVALID_TOOL_INPUT') check('message', v.message, o.message);
   // A warning Cutframe adds is a difference too; the other fields are compared where Xapp's result carries them.
   for (const f of FIELDS) {
     if (tool === 'writeKeyframes' && TOP.has(f)) {
@@ -92,6 +97,8 @@ function compareCall(v: Rec, o: Rec, tool: string): Diff[] {
 
 // ---- Replay.
 const READS = new Set(['context', 'viewItemDetails']);
+/** The tools the helper serves a schema for (apps/helper/src/schemas.ts TOOLS). */
+const SCHEMAS = new Set(HELPER_TOOLS.map(t => t.name));
 /** Stored G-02 tools the direct-call harness does not run, with the ticket that compares them. */
 const OWNERS: Record<string, string> = { captureFrame: 'T15', exportProject: 'T16', getExportStatus: 'T16' };
 export async function runG02(referenceDir: string, o: G02Options) {
@@ -136,15 +143,15 @@ export async function runG02(referenceDir: string, o: G02Options) {
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
         if (!read) {
-          const ours = e.call(tool, map.input(input) as RecordData) as unknown as Rec, vCall = own ? callResult(own) : undefined;
+          const args = map.input(input) as RecordData, ours = (validate(tool, args) ?? e.call(tool, args)) as unknown as Rec, vCall = own ? callResult(own) : undefined;
           remember();
           if (vCall) {
             learnCall(map, vCall, ours, known);
             const diffs = compareCall(map.translate(vCall) as Rec, ours, tool);
             report.compared.push('call');
-            // Results §4 rule 1: INVALID_TOOL_INPUT is the schema validator's (T18); the direct-call handler refuses with its own code.
-            if (vCall.code === 'INVALID_TOOL_INPUT' && ours.success === false && ours.code !== 'INVALID_TOOL_INPUT') {
-              deferred = diffs; report.note = `schema refusal: Xapp INVALID_TOOL_INPUT, the direct-call handler ${String(ours.code ?? 'refused')} (T18 owns schema validation)`;
+            // Results §4 rule 1: a tool the helper has no schema for yet cannot be checked against Xapp's schema refusal.
+            if (vCall.code === 'INVALID_TOOL_INPUT' && !SCHEMAS.has(tool) && ours.success === false && ours.code !== 'INVALID_TOOL_INPUT') {
+              deferred = diffs; report.note = `schema refusal: Xapp INVALID_TOOL_INPUT, but the helper serves no schema for '${tool}' yet (T18); the direct-call handler ${String(ours.code ?? 'refused')}`;
             } else report.diffs.push(...diffs);
           }
         }
@@ -175,7 +182,7 @@ export async function runG02(referenceDir: string, o: G02Options) {
   const passed = count('passed'), failed = count('failed'), deferred = count('deferred'), uncompared = count('uncompared');
   const status = failed ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
   const report = { version: 1, golden: 'G-02', status, blockBase: stored.blockBase, steps: all.length, passed, failed, deferred, uncompared,
-    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (T18 schema validation), ${uncompared} uncompared (${frames === undefined ? 'T15 / T16 frames and export' : 'T16 export'}, or the tool's owning ticket)`,
+    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (${frames === undefined ? 'T15 / T16 frames and export' : 'T16 export'}, or the tool's owning ticket)`,
     notCompared: `${frames === undefined ? 'the preview frames frames/F1-<t>.jpg and frames/F2-<t>.jpg (T15, --frames), ' : ''}the export frames exports/frames/E-<t>.png and exports/ffprobe.json (T16), and everything in a stored read except its keyframes object (results §6)`,
     ...(frames === undefined ? {} : { frames }), parts };
   await atomicJson(out, 'report.json', report);

@@ -108,12 +108,13 @@ const extensionFor = (type: string, url: string) => (url.match(/\.(jpe?g|png|web
 /**
  * Add to project (§32): download into the library with attribution and licence, link to the project. An item already
  * linked to the project ("already in project", Xapp's 409) adds no new asset and returns the existing one.
+ * `description` (T18 addExternalToProject) is stored on a new asset's source as its searchable summary.
  */
-export function addStockToProject(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions = {}): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
+export function addStockToProject(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions = {}, description?: string): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
   // Lookup, download and insert are serialized per provider item (review F6): a double click or a second tab reuses it.
-  return withLock(lockNames.identity(`stock:${item.provider}:${item.type}:${item.provider_id}`), () => addUnderLock(store, projectId, item, options));
+  return withLock(lockNames.identity(`stock:${item.provider}:${item.type}:${item.provider_id}`), () => addUnderLock(store, projectId, item, options, description));
 }
-async function addUnderLock(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
+async function addUnderLock(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions, description?: string): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
   const links = await store.projectAssets(projectId), library = (await store.library()).assets;
   const existing = library.find(a => a.source?.kind === 'stock' && a.source.provider === item.provider && a.source.providerId === item.provider_id && a.type === item.type);
   if (existing && links.some(l => l.assetId === existing.id)) return { asset: existing, alreadyInProject: true, preparing: [] };
@@ -127,7 +128,7 @@ async function addUnderLock(store: ProjectStore, projectId: string, item: StockI
     if (item.tracking_url) { const key = (await readKeys(store)).unsplash; if (key) void fetch(item.tracking_url, { headers: { Authorization: `Client-ID ${key}` } }).catch(() => {}); }
   } catch (e) { if ((e as { code?: string }).code) throw e; throw mediaError('UPLOAD_NETWORK_ERROR', undefined, { provider: item.provider }); }
   const file = new File([blob], `${item.provider}-${item.provider_id}.${extensionFor(item.type, item.download_url)}`, { type: blob.type });
-  const result = await uploadToProject(store, projectId, [file], { ...options, source: { kind: 'stock', provider: item.provider, providerId: item.provider_id, attribution: item.attribution, licence: item.licence, pageUrl: item.page_url, author: item.author } });
+  const result = await uploadToProject(store, projectId, [file], { ...options, source: { kind: 'stock', provider: item.provider, providerId: item.provider_id, attribution: item.attribution, licence: item.licence, pageUrl: item.page_url, author: item.author, ...(description?.trim() ? { description: description.trim() } : {}) } });
   if (result.failed.length) throw result.failed[0].error;
   return { asset: result.assets[0], alreadyInProject: false, preparing: result.preparing };
 }

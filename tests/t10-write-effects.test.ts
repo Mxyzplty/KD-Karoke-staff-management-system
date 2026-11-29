@@ -238,7 +238,7 @@ describe('T10 Wave-3 instance: grayscale added through writeEffects equals the U
 
 describe('T10 helper schema (writeEffects is the 24th served tool since the rebase onto c26dd28: T08 and T19 add four)', () => {
   it('is served, and the schema accepts every documented shape and leaves values to the handler', () => {
-    expect(TOOLS).toHaveLength(49); expect(TOOLS.map(t => t.name)).toContain('writeEffects'); // T06 (C8 assertion-only edit): + addShape, writeShapePoints; T07 (C8): + addLayout, editLayout; T11 (C8): + applyTransition; T05: + addText; T12 (C8): + createMask, editMaskProperties, removeMask, writeMaskPoints, viewMaskFrame, previewSmartMask, trackSmartMask, removeBackground; T21: + getHelpSection, searchHelpDocs; T09 (C8 assertion-only edit): + addCaptions, editAllCaptionStyles, listCaptionTemplates = 43; T22 (C8 assertion-only edit): + applyPreset, browsePresets, fonts; T23 (C8 assertion-only edit): + getAgentOverview, loadSkill, workspace
+    expect(TOOLS).toHaveLength(63); expect(TOOLS.map(t => t.name)).toContain('writeEffects'); // T06 (C8 assertion-only edit): + addShape, writeShapePoints; T07 (C8): + addLayout, editLayout; T11 (C8): + applyTransition; T05: + addText; T12 (C8): + createMask, editMaskProperties, removeMask, writeMaskPoints, viewMaskFrame, previewSmartMask, trackSmartMask, removeBackground; T21: + getHelpSection, searchHelpDocs; T09 (C8 assertion-only edit): + addCaptions, editAllCaptionStyles, listCaptionTemplates = 43; T22 (C8 assertion-only edit): + applyPreset, browsePresets, fonts; T23 (C8 assertion-only edit): + getAgentOverview, loadSkill, workspace; T18 (C8 assertion-only edit): + listEffects, getEffectDetails, captureFrame, setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia, addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject; served 63 = 46 + 3 T23 + 14 T18
     for (const input of [
       { itemId: 'v1', add: [{ effectId: 'grayscale' }] }, { itemId: 'v1', add: [{ effectId: 'lut', initialParameters: { lutData: 'TITLE "x"\nLUT_3D_SIZE 2' } }] },
       { itemIds: ['v1', 'v2'], effects: { grayscale_1: { params: { amount: 5 }, enabled: false } } }, { itemId: 'v1', effects: { vignette_2: { remove: true } } },
@@ -281,8 +281,8 @@ describe('T10 effects stale-read scope (A0.2 item 3)', () => {
   it('writeEffects with an `effects` entry is refused STALE_READ_REFRESHED on the first call: scope effects, agentId, the item\'s effects block; nothing applied; the retry passes', async () => {
     const { e, ex } = setup(); const block = effectsBlock(itemOf(e.doc, 'v1')), before = json(e.doc);
     const refused = await ex.execute(call('writeEffects', { itemId: 'v1', effects: { vignette_2: { enabled: false } } }));
-    expect(refused).toEqual({ success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', message: NEVER('v1'), scope: 'effects', agentId: 'v1', currentState: block });
-    expect(NEVER('v1')).toBe("You haven't read the effects of item 'v1' in this session. The current state is attached and they now count as fresh; retry the call.");
+    expect(refused).toEqual({ success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', message: NEVER('v1'), scope: 'effects', agentId: 'v1', currentState: { success: true, data: block } }); // T18 (C8 assertion-only edit): RC 8.1 H6: item-scope state is wrapped
+    expect(NEVER('v1')).toBe("Operation not applied — you haven't read this scope this session. Current 'effects' state attached below; the scope is now marked fresh, so retry your operation with the new info."); // T18 (C8 assertion-only edit): RC 8.1 H6
     expect(json(e.doc)).toBe(before);
     expect(await ex.execute(call('writeEffects', { itemId: 'v1', effects: { vignette_2: { enabled: false } } }))).toMatchObject({ success: true });
     expect(stack(e)[1].enabled).toBe(false);
@@ -291,15 +291,15 @@ describe('T10 effects stale-read scope (A0.2 item 3)', () => {
   it('the effects block carries agent ids and only non-default or keyframed parameters, never a LUT', async () => {
     const { ex } = setup();
     const r = await ex.execute(call('writeEffects', { itemId: 'v1', effects: { vignette_2: { enabled: false } } })) as any;
-    expect(r.currentState.effects.map((x: any) => x.effectId)).toEqual(['grayscale_1', 'vignette_2']);
-    expect(r.currentState.effects[0].parameters.amount).toBeDefined(); expect(r.currentState.effects[1]).not.toHaveProperty('parameters');
+    expect(r.currentState.data.effects.map((x: any) => x.effectId)).toEqual(['grayscale_1', 'vignette_2']); // T18 (C8 assertion-only edit): RC 8.1 H6: under .data
+    expect(r.currentState.data.effects[0].parameters.amount).toBeDefined(); expect(r.currentState.data.effects[1]).not.toHaveProperty('parameters');
   });
   it('an add-only call is not gated (no existing effects are edited); an item with no effects reads as effects null', async () => {
     const { e, ex } = setup();
     expect(await ex.execute(call('writeEffects', { itemId: 'v1', add: [{ effectId: 'sepia' }] }))).toMatchObject({ success: true });
     expect(await ex.execute(call('writeEffects', { itemId: 'v1', add: [{ effectId: 'sepia' }], effects: {} }))).toMatchObject({ success: true });
     const refused = await ex.execute(call('writeEffects', { itemId: 'a1', effects: { sepia_1: { enabled: false } } }, 'fresh')) as any;
-    expect(refused).toMatchObject({ code: 'STALE_READ_REFRESHED', scope: 'effects', agentId: 'a1', currentState: { effects: null, effectsNote: 'No effects on this item' } });
+    expect(refused).toMatchObject({ code: 'STALE_READ_REFRESHED', scope: 'effects', agentId: 'a1', currentState: { success: true, data: { effects: null, effectsNote: 'No effects on this item' } } }); // T18 (C8 assertion-only edit): RC 8.1 H6
     expect(e.doc.items.length).toBeGreaterThan(0);
   });
   it('itemIds: every target with an `effects` entry is gated, in call order; the first stale one refuses the whole call', async () => {
@@ -318,8 +318,8 @@ describe('T10 effects stale-read scope (A0.2 item 3)', () => {
     ex.watcher.sync();
     const refused = await run() as any;
     expect(refused).toMatchObject({ success: false, code: 'STALE_READ_REFRESHED', scope: 'effects', agentId: 'v1', message: modifiedAt('2026-11-02T08:00:09.500Z', 'effects', 'v1') });
-    expect(refused.message).toBe("The user modified the effects of item 'v1' at 2026-11-02T08:00:09.500Z after your last read. The current state is attached and they now count as fresh; retry the call.");
-    expect(refused.currentState.effects[0].enabled).toBe(false);
+    expect(refused.message).toBe("Operation not applied — the user modified state at 2026-11-02T08:00:09.500Z after your last read. Current 'effects' state attached below; the scope is now marked fresh, so retry your operation with the new info."); // T18 (C8 assertion-only edit): RC 8.1 H6
+    expect(refused.currentState.data.effects[0].enabled).toBe(false);
     expect(await run()).toMatchObject({ success: true });
   });
   it('user changes that leave the item\'s effects block alone (a marker, another item\'s effects) keep the read current; a change to its keyframes does not', async () => {
@@ -342,7 +342,7 @@ describe('T10 effects stale-read scope (A0.2 item 3)', () => {
     expect(await ex.execute(call('writeKeyframes', onVignette))).toMatchObject({ success: true }); // no keyframes there yet
     const onGray = { itemId: 'v1', effectId: 'grayscale_1', payload: { amount: { add: [{ time: 1, value: 40 }] } } };
     const refused = await ex.execute(call('writeKeyframes', onGray)) as any;
-    expect(refused).toEqual({ success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', message: NEVER('v1'), scope: 'effects', agentId: 'v1', currentState: effectsBlock(itemOf(e.doc, 'v1')) });
+    expect(refused).toEqual({ success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', message: NEVER('v1'), scope: 'effects', agentId: 'v1', currentState: { success: true, data: effectsBlock(itemOf(e.doc, 'v1')) } }); // T18 (C8 assertion-only edit): RC 8.1 H6
     expect(stack(e)[0].parameters.amount.keyframes).toHaveLength(2);
     expect(await ex.execute(call('writeKeyframes', onGray))).toMatchObject({ success: true });
     expect(stack(e)[0].parameters.amount.keyframes).toHaveLength(3);

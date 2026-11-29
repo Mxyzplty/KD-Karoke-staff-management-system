@@ -88,7 +88,7 @@ test('viewMaskFrame → previewSmartMask → trackSmartMask, removeBackground, t
 
   // #34: createMask through the same helper. timelineSeconds is required, the text prompt is retired, the layer has its path keyframe, and creating marks the scope read (results §2).
   const box = { itemId: 'c', shape: 'rectangle', bounds: { width: 400, height: 200 } };
-  expect(body(await call('createMask', box))).toMatchObject({ success: false, code: 'MISSING_TIMELINE_SECONDS' });
+  expect(body(await call('createMask', box))).toMatchObject({ success: false, code: 'INVALID_TOOL_INPUT', details: { errors: [{ path: '$.timelineSeconds', code: 'INVALID_COMBINATION', message: 'timelineSeconds is required for shape and custom-point masks' }] } }); // T18 (C8 assertion-only edit): RC 8.1 G10 (K03), the schema refuses first
   expect(body(await call('createMask', { ...box, timelineSeconds: 0.5, textPrompt: 'the man' }))).toMatchObject({ success: false, code: 'VISUAL_SELECTION_REQUIRED' });
   const made = body(await call('createMask', { ...box, timelineSeconds: 0.5, mode: 'subtract', feather: 2 }));
   expect(made).toMatchObject({ success: true, data: { itemId: 'c', maskIndex: 1, maskName: 'Rectangle Mask', hasPathKeyframes: true, totalMasks: 2, properties: { mode: 'subtract', feather: 2 } } });

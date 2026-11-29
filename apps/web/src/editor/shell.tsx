@@ -9,7 +9,7 @@ import type { Asset, ProjectRecord } from '../store/model';
 import type { AutosaveSession } from '../store/autosave';
 import { uploadToProject } from '../media/ingest';
 import { folders } from '../media/folders';
-import { AgentPanel, connectedAge, useLink } from '../agent/AgentLink';
+import { AgentPanel, AgentStatusLine, connectedAge, useLink } from '../agent/AgentLink';
 import { LABELS } from '../agent/link';
 import { backupAssets, canBackup, readBackup, turnBackup } from '../settings/backup';
 import type { Backup, BackupState } from '../settings/backup';
@@ -17,7 +17,7 @@ import { HELP_LINKS, openHelpLink } from '../settings/help-links';
 import { acceptAttribute } from '../media/files';
 import { reportIngest } from '../library';
 import { reportError } from '../ui';
-import { dispatch, history } from './commands';
+import { dispatch, history, historyTitle } from './commands';
 import { carriesPayload, readPayload } from './dnd';
 import { handleKey } from './actions';
 import { MenuButton, Popover } from './controls';
@@ -122,11 +122,12 @@ function TopBar({ session, record, assets, navigate, checkpoints }: { session: A
       <BackupToggle assets={assets} navigate={navigate} />
       <MenuButton label="Help" items={[...HELP_LINKS.map(link => ({ label: link.label, onSelect: () => openHelpLink(link, navigate) })), { label: 'Keyboard shortcuts', onSelect: () => setView({ shortcuts: true }) }]}>Help</MenuButton>
       <AgentBadge navigate={navigate} />
+      <AgentStatusLine />
       <button className="primary" onClick={() => dispatch({ type: 'feature', owner: 'T16', label: 'Export' })}>Export</button>
     </div>
     <div className="top-row second">
-      <button aria-label="Undo" disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>
-      <button aria-label="Redo" disabled={!history.canRedo()} onClick={() => dispatch({ type: 'redo' })}>↷</button>
+      <button aria-label="Undo" title={historyTitle('undo')} disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>
+      <button aria-label="Redo" title={historyTitle('redo')} disabled={!history.canRedo()} onClick={() => dispatch({ type: 'redo' })}>↷</button>
       <MenuButton label="Resize" items={ASPECTS.map(a => ({ label: a.label, checked: d.size.width === a.size[0] && d.size.height === a.size[1], onSelect: () => dispatch({ type: 'resizeCanvas', aspectRatio: a.ratio }) }))}>Resize</MenuButton>
       <span className="split-button"><button onClick={() => dispatch({ type: 'saveCheckpoint' })}>Save</button><CheckpointMenu checkpoints={checkpoints} /></span>
       <SaveState session={session} record={record} binding={binding} navigate={navigate} />

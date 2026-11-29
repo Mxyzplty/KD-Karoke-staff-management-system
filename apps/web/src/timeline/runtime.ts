@@ -48,6 +48,8 @@ export type RuntimeOptions = BusOptions & {
   /** T22: imports a built-in element or sound (`element:<id>` / `sound:<slug>`) into the project and resolves to its asset
    *  and an undo that takes back the project link this call made. */
   addCatalogue?: (id: string) => Promise<{ asset: Asset; undo: () => Promise<void> }>;
+  /** The stored project this runtime edits (T18: the agent's asset tools import into it). */
+  projectId?: string;
 };
 const FLAG_ACTION = { hidden: 'hide', muted: 'mute', solo: 'solo', locked: 'lock' } as const;
 
@@ -294,7 +296,9 @@ export function createRuntime(host: Host, options: RuntimeOptions = {}) {
     assets.set(a.id, a); assets.set(id, a);
     return async () => { for (const key of added) assets.delete(key); await undo(); };
   };
-  return { bus, assets, setAssets, handle, call, tools, setSetting, addCatalogue, idle: () => pending };
+  /** T18: reloads the asset index now, so assets an agent tool just linked resolve by agent id in the next call. */
+  const reloadAssets = async () => { if (options.loadAssets) { const r = await options.loadAssets(); setAssets(r.assets, r.links); } };
+  return { bus, assets, setAssets, reloadAssets, projectId: options.projectId, handle, call, tools, setSetting, addCatalogue, idle: () => pending };
 }
 
 // ---- Persistence (settings rows of the T01 store).
@@ -320,7 +324,7 @@ export function installRuntime(session: AutosaveSession, store: Store, projectId
   // History: restored only onto the exact state it ends at; a reload / keep-mine that replaces the document clears it.
   let known = session.document, knownAt = fingerprint(known), timer: ReturnType<typeof setTimeout> | undefined, alive = true, setting = false;
   const host: Host = { get: () => session.document, set: d => { setting = true; try { session.update(d); } finally { setting = false; } known = session.document; knownAt = fingerprint(known); } };
-  const runtime = createRuntime(host, { ...options, journal: r => journal.record(r), loadAssets });
+  const runtime = createRuntime(host, { ...options, journal: r => journal.record(r), loadAssets, projectId });
   activeRuntime = runtime;
   void loadAssets().then(r => { runtime.setAssets(r.assets, r.links); if (alive) options.onAssets?.(runtime.tools); }).catch(() => {});
   const save = () => { clearTimeout(timer); timer = undefined; const row: HistoryRow = { id: historyKey(projectId), at: fingerprint(session.document), undo: runtime.bus.undoStack, redo: runtime.bus.redoStack }; return store.putRow('settings', row).catch(() => {}); };
@@ -334,14 +338,15 @@ export function installRuntime(session: AutosaveSession, store: Store, projectId
     if (at !== knownAt) { knownAt = at; runtime.bus.clear(); }
   });
   const uninstallHandler = installIntentHandler(runtime.handle);
-  const seam = { canUndo: history.canUndo, canRedo: history.canRedo };
+  const seam = { canUndo: history.canUndo, canRedo: history.canRedo, next: history.next };
   history.canUndo = () => runtime.bus.canUndo(); history.canRedo = () => runtime.bus.canRedo();
+  history.next = kind => { const e = (kind === 'undo' ? runtime.bus.undoStack : runtime.bus.redoStack).at(-1); return e && { label: e.label, source: e.source }; };
   const unbindJournal = journal.bindLifecycle();
   const hide = () => { if (document.visibilityState === 'hidden' && timer !== undefined) void save(); };
   document.addEventListener('visibilitychange', hide);
   return () => {
     alive = false; uninstallHandler(); offBus(); offSession(); unbindJournal(); document.removeEventListener('visibilitychange', hide);
-    history.canUndo = seam.canUndo; history.canRedo = seam.canRedo;
+    history.canUndo = seam.canUndo; history.canRedo = seam.canRedo; history.next = seam.next;
     if (timer !== undefined) void save();
     void journal.flush();
     if (activeRuntime === runtime) activeRuntime = undefined;

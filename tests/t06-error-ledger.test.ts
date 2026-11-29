@@ -215,17 +215,14 @@ describe('T06 error ledger: INVALID_TOOL_INPUT at the helper schema, and what th
   });
 });
 
-describe('T06 error ledger: viewItemDetails include=general is served for shape items only; any other target is NOT_IMPLEMENTED (owner T18)', () => {
+// T18 (C8 assertion-only edit): include=general is served for every target now (results l.1322–1336), so the non-shape row asserts success.
+describe('T06 error ledger: viewItemDetails include=general is served for shape items and, since T18, every other target', () => {
   const ctx = (doc: ProjectDocument) => ({ doc, asset: () => undefined, agentId: () => undefined, store: { row: async () => undefined, putRow: async () => {}, media: {} }, service: { rhythm: async () => undefined } }) as unknown as DetailsContext;
-  it('a non-shape target (and a mixed batch) is refused whole with the owner; a shape alone is served', async () => {
+  it('a non-shape target (and a mixed batch) is served; a shape alone is served', async () => {
     const { e, sa } = world(), doc = e.doc;
-    const refusal = {
-      success: false, code: 'NOT_IMPLEMENTED', owner: 'T18', error: 'viewItemDetails include "general" is not implemented yet',
-      message: 'This version serves include "transcript", "keyframes" and "beats"; "general" arrives with T18. Pass include with those values only.',
-    };
-    expect(await viewItemDetails(ctx(doc), { itemId: 'v1' })).toStrictEqual(refusal);
-    expect(await viewItemDetails(ctx(doc), { itemId: 'v1', include: ['general'] })).toStrictEqual(refusal);
-    expect(await viewItemDetails(ctx(doc), { itemIds: [sa, 'v1'] })).toStrictEqual(refusal);
+    expect(await viewItemDetails(ctx(doc), { itemId: 'v1' })).toMatchObject({ success: true, data: { id: 'v1' } });
+    expect(await viewItemDetails(ctx(doc), { itemId: 'v1', include: ['general'] })).toMatchObject({ success: true, data: { id: 'v1' } });
+    expect(await viewItemDetails(ctx(doc), { itemIds: [sa, 'v1'] })).toMatchObject({ success: true, message: 'Batch: 2/2 items' });
     expect(await viewItemDetails(ctx(doc), { itemId: sa })).toMatchObject({ success: true });
   });
 });

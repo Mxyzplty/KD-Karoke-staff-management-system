@@ -35,7 +35,7 @@ export const QUEUE_SLACK_MS = 30_000;
  *  in a queue cap: the 30 min ceiling of preparationBudgetMs (prepare.ts:42), lane A 27 Nov 06:30. */
 export const UNTIMED_AHEAD_MS = 1_800_000;
 
-export const assetInput = (asset: Asset, projectIds?: string[]): AssetInput => ({ id: asset.id, filename: asset.name, type: asset.type, duration: (asset.durationMs ?? 0) / 1000, ...(projectIds ? { projectIds } : {}) });
+export const assetInput = (asset: Asset, projectIds?: string[]): AssetInput => ({ id: asset.id, filename: asset.name, type: asset.type, duration: (asset.durationMs ?? 0) / 1000, ...(projectIds ? { projectIds } : {}), ...(asset.source?.description ? { description: asset.source.description } : {}) });
 export class AnalysisService {
   private current?: Current;
   private availability?: Promise<Availability>;

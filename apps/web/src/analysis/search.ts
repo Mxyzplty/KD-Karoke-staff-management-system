@@ -32,6 +32,8 @@ export class FootageIndex {
     };
     push('tags', asset.filename.replace(/[^\p{L}\p{N}]+/gu, ' '));
     if (analysis) { push('tags', analysis.tags.join(', ')); push('summary', analysis.summary); }
+    // T18 addExternalToProject: the agent's one-line description is a summary chunk of its own, beside the analysis one.
+    if (asset.description) push('summary', asset.description);
     // D24 (Q11): spoken text is its own channel; visual description segments keep theirs. Both row
     // shapes are unchanged and both carry their neighbouring context.
     // Description contexts come first, one per analysis segment, so index i is that segment's frame vector.

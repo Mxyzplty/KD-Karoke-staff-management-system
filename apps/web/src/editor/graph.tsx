@@ -13,7 +13,7 @@ import { controlPoints, evaluate, KEYFRAME_PROPERTIES, prop, remapKeyframes, sor
 import type { Easing, Keyframe, KeyframePatch } from '../timeline/properties';
 import { activeRuntime } from '../timeline/runtime';
 import { Dialog } from '../ui';
-import { dispatch, history } from './commands';
+import { dispatch, history, historyTitle } from './commands';
 import { MenuButton } from './controls';
 import { rowSpec } from './inspector';
 import { closeGraph, openGraph, selectKeyframe, useView, view } from './view';
@@ -42,8 +42,8 @@ export function GraphEditor({ doc }: { doc: ProjectDocument }) {
   return <Dialog title={spec ? `${spec.label} Graph Editor` : 'Keyframe Graph'} close={closeGraph}>
     <div className="graph-editor">
       <div className="graph-toolbar">
-        <button aria-label="Undo" disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>
-        <button aria-label="Redo" disabled={!history.canRedo()} onClick={() => dispatch({ type: 'redo' })}>↷</button>
+        <button aria-label="Undo" title={historyTitle('undo')} disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>
+        <button aria-label="Redo" title={historyTitle('redo')} disabled={!history.canRedo()} onClick={() => dispatch({ type: 'redo' })}>↷</button>
       </div>
       {key && spec ? <Graph doc={doc} item={item} curveKey={key} curves={curves} /> : <p className="graph-empty">No keyframes yet. Add keyframes to a property, mask or effect.</p>}
     </div>

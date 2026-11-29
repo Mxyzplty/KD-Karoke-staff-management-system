@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The helper's own JSON Schemas for the 49 served tools (T18a ledger row 6, T21 help tools, T08, T19 D, T10 writeEffects, T06 shapes, T07 layouts, T11 applyTransition, T05 addText, T12 masks and smart masks, T09 captions, T22 applyPreset / browsePresets / fonts, T23 getAgentOverview / loadSkill / workspace; agent tool results §4 rule 1). Every call is
+// The helper's own JSON Schemas for the 63 served tools (T18a ledger row 6, T21 help tools, T08, T19 D, T10 writeEffects, T06 shapes, T07 layouts, T11 applyTransition, T05 addText, T12 masks and smart masks, T09 captions, T22 applyPreset / browsePresets / fonts, T23 getAgentOverview / loadSkill / workspace, T18 tool groups (schemas/*.ts); agent tool results §4 rule 1). Every call is
 // checked here before the tab sees it; a violation answers Xapp's server shape:
 // {success:false, code:"INVALID_TOOL_INPUT", error:"Invalid input for <tool>", message:"<path>: <reason>", details:{errors:[{path, code, message}]}}.
 // Paths use Xapp's stored form ("$.items.0.trackId"); detail codes are the upper-cased JSON Schema keyword (MAXIMUM, MINITEMS,
@@ -12,15 +12,15 @@ import Ajv from 'ajv';
 import type { ErrorObject, ValidateFunction } from 'ajv';
 import { EASING_NAMES, SERVED_TOOLS } from '../../web/src/agent/protocol';
 import { GUIDE_TOOL_LIST } from '../../web/src/agent/guides/schemas';
+import { bool, ids, num, obj, secs, str } from './schemas/kit';
+import type { Tool } from './schemas/kit';
+import { ASSET_TOOLS } from './schemas/assets';
+import { MEDIA_TOOLS } from './schemas/media';
+import { REFERENCE_TOOLS } from './schemas/references';
+import { READ_TOOLS } from './schemas/reads';
 
-type Schema = Record<string, unknown>;
-export type Tool = { name: string; description: string; inputSchema: Schema };
+export type { Tool };
 export type InputError = { path: string; code: string; message: string };
-
-const str = { type: 'string' }, num = { type: 'number' }, bool = { type: 'boolean' };
-const secs = (description: string) => ({ type: 'number', description });
-const ids = (description: string) => ({ type: 'array', items: str, minItems: 1, description });
-const obj = (properties: Record<string, unknown>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
 const media = {
   assetId: { type: 'string', description: 'Project asset id, e.g. video_1; or a built-in element (element:<id>) or sound effect (sound:<slug>)' },
   duration: secs('Length override in seconds'), trimStart: secs('Source in-point in seconds'), trimEnd: secs('Source out-point in seconds'),
@@ -139,6 +139,8 @@ const TOOL_LIST: Tool[] = [
   { name: 'editAllCaptionStyles', description: 'Restyle every caption on a caption track at once; style keys may be flat beside trackId or inside properties. Each caption box is re-measured when geometry changes.',
     inputSchema: obj({ trackId: { type: 'string', description: 'Caption track id from context' },
       ...Object.fromEntries(['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'color', 'backgroundColor', 'borderColor', 'borderWidth', 'textAlign', 'textDecoration', 'textTransform', 'lineHeight', 'letterSpacing', 'opacity', 'boxShadow', 'blendMode', 'textAnimation'].map(k => [k, (properties.properties as Record<string, unknown>)[k]])),
+      // Narrower than editProperties (contracts editAllCaptionStyles table; §3c item 12: no `justify`, style normal / italic only).
+      textAlign: { enum: ['left', 'center', 'right'] }, fontStyle: { enum: ['normal', 'italic'] },
       renderMode: { enum: ['default', 'highlight', 'word-by-word', 'slide-up', 'slide-left'] }, highlightColor: str,
       properties: { type: 'object', description: 'Style keys: font, fontSize, color, backgroundColor, borderColor, borderWidth, renderMode, highlightColor, textAlign, lineHeight, letterSpacing, boxShadow, blendMode, opacity' } }, ['trackId']) },
   // T07 (contracts editLayout). index ranges are the handler's (CELL_INDEX_OUT_OF_RANGE).
@@ -243,6 +245,8 @@ const TOOL_LIST: Tool[] = [
   { name: 'removeBackground', description: 'Automatic subject selection kept as a persistent binary smart mask on a video item, over the whole item (up to 5 minutes of source). Works well for people; for a specific object draw strokes instead. One job runs at a time, others wait. Waits for the finished mask.',
     inputSchema: obj({ itemId: str, name: str }, ['itemId']) },
   ...GUIDE_TOOL_LIST, // T23: getAgentOverview, loadSkill, workspace
+  // T18 tool groups (schemas/*.ts), declared after T12's blocks so the served order of the tools above is unchanged.
+  ...ASSET_TOOLS, ...MEDIA_TOOLS, ...REFERENCE_TOOLS, ...READ_TOOLS,
 ];
 export const TOOLS: Tool[] = TOOL_LIST.filter(t => (SERVED_TOOLS as readonly string[]).includes(t.name));
 
@@ -261,6 +265,15 @@ const EXCLUSIVE: Record<string, [string, string[]][]> = {
   reorderItems: [['beforeItemId', ['afterItemId']]],
 };
 
+/** Stored texts for clashes (RC 8.1 G5): the reason, and the message head, "$" although the detail path is the field. G-13 stored the
+ *  neither case only (part 2a); the both-given case keeps this refusal (D26 default). */
+const insertAfter = { head: '$', message: 'insertAfterItemId cannot be combined with trackId or timelineStart' };
+const STORED: Record<string, { head: string; message: string }> = {
+  'addLayout.insertAfterItemId': insertAfter, 'addMedia.insertAfterItemId': insertAfter, 'addText.insertAfterItemId': insertAfter,
+  'addShape.shape': { head: '$', message: 'provide exactly one of shape or points' },
+  'reorderItems.beforeItemId': { head: '$', message: 'provide exactly one of beforeItemId or afterItemId' },
+};
+
 const ajv = new Ajv({ allErrors: true, allowUnionTypes: true });
 const compiled = new Map<string, ValidateFunction>(TOOLS.map(t => [t.name, ajv.compile(t.inputSchema)]));
 const unescape = (s: string) => s.replace(/~1/g, '/').replace(/~0/g, '~');
@@ -276,19 +289,35 @@ export function validate(tool: string, input: unknown): Record<string, unknown> 
   const check = compiled.get(tool);
   if (!check) return null;
   const errors: InputError[] = check(input) ? [] : (check.errors ?? []).map(detail);
+  const heads = errors.map(e => e.path);
+  const combination = (path: string, message: string, head = path) => { errors.push({ path, code: 'INVALID_COMBINATION', message }); heads.push(head); };
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     const args = input as Record<string, unknown>;
     for (const [field, others] of EXCLUSIVE[tool] ?? []) {
       const clash = args[field] !== undefined ? others.filter(o => args[o] !== undefined) : [];
-      if (clash.length) errors.push({ path: `$.${field}`, code: 'INVALID_COMBINATION', message: `cannot be combined with ${clash.join(', ')}` });
+      const stored = STORED[`${tool}.${field}`];
+      if (clash.length) combination(`$.${field}`, stored?.message ?? `cannot be combined with ${clash.join(', ')}`, stored?.head);
     }
     // Stored server refusal (results §2 manageTrackGroup): distinct member ids, at least two when creating.
     if (tool === 'manageTrackGroup' && Array.isArray(args.trackIds)) {
       const distinct = new Set(args.trackIds).size;
       if (distinct !== args.trackIds.length || (args.action === 'create' && distinct < 2))
-        errors.push({ path: '$.trackIds', code: 'INVALID_COMBINATION', message: 'provide distinct member track IDs (at least two when creating)' });
+        combination('$.trackIds', 'provide distinct member track IDs (at least two when creating)');
     }
+    // RC 8.1 G10 (K03): a shape or custom-point mask needs timelineSeconds; masks/tools.ts's MISSING_TIMELINE_SECONDS stays as the backstop.
+    if (tool === 'createMask' && args.timelineSeconds === undefined && (args.shape !== undefined || args.points !== undefined))
+      combination('$.timelineSeconds', 'timelineSeconds is required for shape and custom-point masks');
+    // RC 8.1 G5, part 2a: the other stored combination rules (E08, E09, E18, F11, G09, G12, L16, L24).
+    const given = (k: string) => args[k] !== undefined;
+    if (tool === 'addShape' && !given('shape') && !given('points')) combination('$', 'provide exactly one of shape or points');
+    if (tool === 'addShape' && given('shape') && !given('points') && !given('bounds')) combination('$.bounds', 'bounds is required with a preset shape');
+    if (tool === 'addAssetToProject' && !given('assetId') && !given('assetIds')) combination('$', 'provide exactly one of assetId or assetIds');
+    if (tool === 'manageTrackGroup' && (args.action === 'hide' || args.action === 'lock') && !given('value')) combination('$.value', 'hiding or locking requires value');
+    if (tool === 'moveItem' && given('to') && Array.isArray(args.itemIds) && args.itemIds.length > 1) combination('$.to', 'absolute to is only valid for a single item');
+    if (tool === 'reorderItems' && !given('beforeItemId') && !given('afterItemId')) combination('$', 'provide exactly one of beforeItemId or afterItemId');
+    if (tool === 'addCaptions' && !given('trackId') && args.splitBySpeaker !== true) combination('$.trackId', 'trackId is required unless splitBySpeaker is true');
+    if (tool === 'syncAndSwap' && typeof args.from === 'number' && typeof args.to === 'number' && args.to <= args.from) combination('$.to', 'to must be greater than from');
   }
   if (!errors.length) return null;
-  return { success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors } };
+  return { success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map((e, i) => `${heads[i]}: ${e.message}`).join('; '), details: { errors } };
 }

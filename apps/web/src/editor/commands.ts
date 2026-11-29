@@ -5,6 +5,7 @@
 // nothing in the project changes. A stub never reports success.
 import type { RecordData } from '../store/model';
 import type { KeyframePatch, KeyframeRef } from '../timeline/properties';
+import type { Source } from '../timeline/bus';
 import type { GraphicPreset } from '../mg/presets';
 import type { StylePreset } from '../presets/model';
 import type { PathPoint, ShapePath } from '../timeline/shapes';
@@ -178,5 +179,13 @@ export function dispatch(intent: Intent): Outcome {
   for (const listener of listeners) listener(intent, outcome);
   return outcome;
 }
-/** History seam: T03 replaces it; with no history nothing can be undone, so Undo/Redo stay disabled. */
-export const history = { canUndo: () => false, canRedo: () => false };
+/** History seam: T03 replaces it; with no history nothing can be undone, so Undo/Redo stay disabled. `next` is the step
+ *  an Undo / Redo would take (T18: its label and user/agent source, for the buttons' tooltip). */
+export const history: { canUndo(): boolean; canRedo(): boolean; next(kind: 'undo' | 'redo'): { label: string; source: Source } | undefined } =
+  { canUndo: () => false, canRedo: () => false, next: () => undefined };
+/** T18 (tickets l.50, l.293; documented improvement): the Undo / Redo tooltip names the step and tags an agent's edit. */
+export const AGENT_EDIT_TAG = 'agent edit';
+export function historyTitle(kind: 'undo' | 'redo'): string | undefined {
+  const step = history.next(kind);
+  return step && `${kind === 'undo' ? 'Undo' : 'Redo'} ${step.label}${step.source === 'agent' ? ` (${AGENT_EDIT_TAG})` : ''}`;
+}

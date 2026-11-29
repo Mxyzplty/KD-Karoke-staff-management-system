@@ -6,7 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProjectDocument, RecordData, Asset } from '../store/model';
 import { Dialog, InlineName, notify } from '../ui';
-import { dispatch, history } from './commands';
+import { dispatch, history, historyTitle } from './commands';
 import { copySelection, deleteSelection, duplicateSelection, handleKey, splitSelection, zoomBy } from './actions';
 import { carriesPayload, readPayload } from './dnd';
 import { clipColour, clipMenu, contentWidth, displayRows, frameAt, hiddenTrackIds, MARKER_LANE_PX, nextGroupName, reconcileZoom, resizedHeight, RULER_PX, showTrimHandles, snap, snapTargets, tickInterval, tickLabel, ticks, timecode, toggleGroupCheck, trackGroups, trackHeight, trimHalo, WAVEFORM_LANE_PX, zoomToFit } from './geometry';
@@ -64,8 +64,8 @@ function Toolbar({ doc }: Ctx) {
     <button aria-label="Slip" aria-pressed={v.toolMode === 'slip'} onClick={() => toggleToolMode('slip')}>⇔</button>
     <button aria-label="Ripple" aria-pressed={ripple} onClick={() => toggleToolMode('ripple')}>⇤</button>
     <span className="divider" />
-    <button aria-label="Undo" disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>
-    <button aria-label="Redo" disabled={!history.canRedo()} onClick={() => dispatch({ type: 'redo' })}>↷</button>
+    <button aria-label="Undo" title={historyTitle('undo')} disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>
+    <button aria-label="Redo" title={historyTitle('redo')} disabled={!history.canRedo()} onClick={() => dispatch({ type: 'redo' })}>↷</button>
     <button aria-label={playing ? 'Pause' : 'Play'} onClick={() => dispatch({ type: 'togglePlayback' })}>{playing ? '⏸' : '▶'}</button>
     <span className="timecode" aria-label="Timecode">{timecode(v.playheadMs)} | {timecode(doc.duration)}</span>
     <span className="divider" />

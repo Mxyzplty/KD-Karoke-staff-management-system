@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T10: G-07 replay support (parity/g07.ts, CLI `parity --golden G-07`) against a SYNTHETIC stored reference from parity/g07-synthetic.ts.
 // This is NOT Xapp parity: no real stored reference is read. Written-spec oracle: agent tool results §9 (G-07), l.1350 (the effects block),
-// error codes §7. The expected counts are counted by hand from the step list: 18 steps = S00 S01 R00 E01–E12 R01 G00 C00; 15 compared and
-// equal (every S / R step and E01–E11), E12 a deferred schema refusal, G00 (getEffectDetails, T18) and C00 (captureFrame) uncompared; the four
+// error codes §7. The expected counts are counted by hand from the step list: 18 steps = S00 S01 R00 E01–E12 R01 G00 C00; 17 compared and
+// equal (every S / R step, E01–E12 and G00: G00 compares the call envelope only, its data waits on lane R C4), C00 (captureFrame) uncompared
+// (T18 (C8 assertion-only edit): E12's schema refusal and G00 are compared now); the four
 // documented steps are those that see the `.cube` text sent in E09 (E09, E10, E11 and R01, whose blocks are E11.vid's by @@SAME). Perturbations edit
 // the stored files by hand; each must fail the named step with the named diff.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -43,21 +44,21 @@ const editVid = (dir: string, id: string, change: (item: Rec) => void) => edit(d
 
 describe('G-07 replay support: counts and report (synthetic stored reference, written-spec oracle, not Xapp parity)', () => {
   for (const blockBase of [1, 0] as const) {
-    it(`1.${blockBase ? 'a' : 'b'} block base ${blockBase}: 18 steps, 15 passed, 0 failed, 1 deferred (E12), 2 uncompared (G00, C00), 4 documented; status "uncompared"; report.json written`, async () => {
+    it(`1.${blockBase ? 'a' : 'b'} block base ${blockBase}: 18 steps, 17 passed, 0 failed, 0 deferred, 1 uncompared (C00), 4 documented; status "uncompared"; report.json written`, async () => {
       const f = await folder({ blockBase }); const report = await run(f);
-      expect(report).toMatchObject({ golden: 'G-07', status: 'uncompared', blockBase, steps: 18, passed: 15, failed: 0, deferred: 1, uncompared: 2, documented: 4 });
+      expect(report).toMatchObject({ golden: 'G-07', status: 'uncompared', blockBase, steps: 18, passed: 17, failed: 0, deferred: 0, uncompared: 1, documented: 4 }); // T18 (C8 assertion-only edit): E12 and G00 → passed
       expect(steps(report).map(s => s.id)).toEqual(['S00', 'S01', 'R00', 'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E07', 'E08', 'E09', 'E10', 'E11', 'E12', 'R01', 'G00', 'C00']);
-      expect(idsWith(report, 'deferred')).toEqual(['E12']); expect(idsWith(report, 'uncompared')).toEqual(['G00', 'C00']);
+      expect(idsWith(report, 'deferred')).toEqual([]); expect(idsWith(report, 'uncompared')).toEqual(['C00']);
       for (const s of steps(report).filter(s => s.status === 'passed')) { expect(s.diffs, s.id).toEqual([]); expect(s.compared.length, s.id).toBeGreaterThan(0); }
-      expect(report.summary).toMatch(/15 passed, 0 failed, 1 deferred/); expect(report.summary).toMatch(/2 uncompared/); expect(report.summary).toMatch(/4 step\(s\) carry documented/);
+      expect(report.summary).toMatch(/17 passed, 0 failed, 0 deferred/); expect(report.summary).toMatch(/1 uncompared/); expect(report.summary).toMatch(/4 step\(s\) carry documented/);
       expect(JSON.parse(await readFile(path.join(f.out, 'report.json'), 'utf8'))).toEqual(JSON.parse(JSON.stringify(report)));
     });
   }
 
-  it('2. E12 is a deferred schema refusal naming INVALID_TOOL_INPUT with its deferred diffs; G00 and C00 carry notes; E01–E11 compare both the call and the read-back', async () => {
+  it('2. E12 is a schema refusal that passes; G00 passes on the call envelope and notes C4; C00 carries its note; E01–E11 compare both the call and the read-back', async () => { // T18 (C8 assertion-only edit): E12, G00 → passed
     const report = await run(await folder());
-    const e12 = step(report, 'E12'); expect(e12.status).toBe('deferred'); expect(e12.diffs).toEqual([]); expect(e12.note).toContain('INVALID_TOOL_INPUT'); expect(e12.deferredDiffs!.length).toBeGreaterThan(0);
-    expect(step(report, 'G00').note).toContain('T18'); expect(step(report, 'C00').note).toContain('preview frames');
+    const e12 = step(report, 'E12'); expect(e12.status).toBe('passed'); expect(e12.diffs).toEqual([]); expect(e12.note).toBeUndefined(); expect(e12.deferredDiffs).toBeUndefined();
+    const g00 = step(report, 'G00'); expect(g00.status).toBe('passed'); expect(g00.compared).toEqual(['call']); expect(g00.note).toContain('C4'); expect(step(report, 'C00').note).toContain('preview frames');
     for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) { const s = step(report, `E${String(n).padStart(2, '0')}`); expect(s.compared, s.id).toEqual(expect.arrayContaining(['call', 'vid'])); }
     expect(Object.keys(report.parts[0].ids)).toEqual(expect.arrayContaining(['track_a2f3', 'clip-1']));
   });
@@ -80,7 +81,7 @@ describe('G-07 replay support: the replay catches mismatches (perturbations edit
     const f = await folder(); await edit(f.dir, 'E04', j => { j.data.items[0].added = ['curves_1']; });
     const report = await run(f); expect(report.status).toBe('failed'); expect(failing(report)).toEqual(['E04']); expect(report.failed).toBe(1);
     expect(step(report, 'E04').diffs.map(d => d.path)).toContain('clip-1.added'); expect(step(report, 'E04').diffs.find(d => d.path === 'clip-1.added')).toMatchObject({ part: 'call', expected: ['curves_1'], actual: ['curves_2'] });
-    unchanged(report, ['E04']); expect(report).toMatchObject({ passed: 14, deferred: 1, uncompared: 2 });
+    unchanged(report, ['E04']); expect(report).toMatchObject({ passed: 16, deferred: 0, uncompared: 1 }); // T18 (C8 assertion-only edit): 14 → 16
   });
 
   it('4b. E11.vid grayscale `enabled` → true: E11 fails with a vid diff at clip-1.effects[0].enabled (R01 reads E11.vid\'s blocks by @@SAME, so it fails the same way)', async () => {
@@ -139,7 +140,7 @@ describe('G-07 replay support: CLI exit codes (npm run parity -- --golden G-07 �
 
   it('8a. exit 2 (uncompared) and the JSON report is printed', async () => {
     const f = await folder(); const r = cli(args(f));
-    expect(r.status).toBe(2); expect(JSON.parse(r.stdout)).toMatchObject({ golden: 'G-07', status: 'uncompared', steps: 18, passed: 15, failed: 0, deferred: 1, uncompared: 2, documented: 4 });
+    expect(r.status).toBe(2); expect(JSON.parse(r.stdout)).toMatchObject({ golden: 'G-07', status: 'uncompared', steps: 18, passed: 17, failed: 0, deferred: 0, uncompared: 1, documented: 4 }); // T18 (C8 assertion-only edit): 15 → 17
   });
   it('8b. --item with G-07 exits non-zero and says it is a G-02 option', async () => {
     const f = await folder(); const r = cli(args(f, ['--item', 'x']));

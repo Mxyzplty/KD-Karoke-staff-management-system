@@ -4,9 +4,7 @@
 // adds `timelineChanges`) or `context` → the MCP additions to `context`. Resource reads return the light `context` with no
 // additions and do not count as a read. viewItemDetails and syncAndSwap (T19) run async in analysis/details, analysis/multicam.
 import { viewItemDetails } from '../analysis/details';
-import type { DetailsContext } from '../analysis/details';
 import { syncAndSwap } from '../analysis/multicam';
-import type { SwapContext } from '../analysis/multicam';
 import { resolveTranscriptRanges, usesTranscriptRange } from '../analysis/ranges';
 import { view } from '../editor/view';
 import type { ProjectDocument, RecordData } from '../store/model';
@@ -23,27 +21,27 @@ import { effectsBlock, paramProp, resolveAgentId } from '../timeline/effects';
 import { item } from '../timeline/model';
 import { keyframesBlock } from '../timeline/properties';
 import type { Runtime } from '../timeline/runtime';
-import { readContext } from './context';
+import { contextTool, readContext } from './context';
 import { GUIDE_TOOLS } from './guides/tools';
 import { Ledger } from './ledger';
-import { HELP_TOOLS, READ_ONLY, TIMELINE_GATED } from './protocol';
+import { HELP_TOOLS, NO_PROJECT, readOnlyCall, TIMELINE_GATED } from './protocol';
 import type { HelperMessage, ToolResult } from './protocol';
-import { Watcher } from './watch';
+import { GROUP_HANDLERS, GROUP_NO_PROJECT } from './tools/index';
+import type { AnalysisDeps, ToolContext } from './tools/types';
+import { restoring, Watcher } from './watch';
 import type { Change } from './watch';
+export type { AnalysisDeps } from './tools/types';
 
-export type Call = Extract<HelperMessage, { type: 'call' }>;
-export const NO_PROJECT: ToolResult = { success: false, code: 'PROJECT_UNAVAILABLE', error: 'No project is open in the connected editor tab. Open a project, then retry.' };
+/** A tool call. `projectId` (the built-in chat's creative context, T20) turns on the project guard (A0.2 item 2); MCP calls have none. */
+export type Call = Extract<HelperMessage, { type: 'call' }> & { projectId?: string };
+export const PROJECT_CHANGED: ToolResult = { success: false, code: 'PROJECT_CHANGED', error: 'The open project changed. Return to the intended project before editing.' };
+export { NO_PROJECT };
 export const STALE_ERROR = 'Stale read — refreshed and not applied';
-// The two message forms (A0.2 item 3); Xapp's wording is ours. Item scopes name the item.
-const subject = (scope: string, id?: string) => scope === 'timeline' ? ['the timeline', 'the timeline now counts'] : [`the ${scope} of item '${id}'`, 'they now count'];
-export const neverRead = (scope = 'timeline', id?: string) => {
-  const [what, fresh] = subject(scope, id);
-  return `You haven't read ${what} in this session. The current state is attached and ${fresh} as fresh; retry the call.`;
-};
-export const modifiedAt = (iso: string, scope = 'timeline', id?: string) => {
-  const [what, fresh] = subject(scope, id);
-  return `The user modified ${what} at ${iso} after your last read. The current state is attached and ${fresh} as fresh; retry the call.`;
-};
+// The two message forms (A0.2 item 3), Xapp's exact text (RC 8.1 H6, K08 and E25). They name the scope, not the item;
+// `_id` stays so existing callers still compile.
+const retry = (scope: string) => `Current '${scope}' state attached below; the scope is now marked fresh, so retry your operation with the new info.`;
+export const neverRead = (scope = 'timeline', _id?: string) => `Operation not applied — you haven't read this scope this session. ${retry(scope)}`;
+export const modifiedAt = (iso: string, scope = 'timeline', _id?: string) => `Operation not applied — the user modified state at ${iso} after your last read. ${retry(scope)}`;
 export const NEVER_READ = neverRead();
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const scopeKey = (scope: string, id?: string) => id === undefined ? scope : `${scope}:${id}`;
@@ -104,16 +102,20 @@ export function effectWrites(doc: ProjectDocument, tool: string, input: Record<s
   try { if (!i) return []; e = resolveAgentId(i, input.effectId); } catch { return []; }
   return keys(input.payload).some(p => paramProp(e, p)?.keyframes?.length) ? [String(input.itemId)] : [];
 }
-/** The item a call edits in the masks scope (A0.2 item 3, T12): editMaskProperties and writeMaskPoints always; writeKeyframes on a
- *  mask when a written property already has keyframes. An id or index the handler will refuse is not gated. */
+/** The item a call edits in the masks scope (A0.2 item 3, T12): editMaskProperties and writeMaskPoints on any existing item,
+ *  masked or not (Xapp K08 refused one on an item with no mask; the retry then gave NO_MASKS, RC 8.1 H6); writeKeyframes on a
+ *  mask when a written property already has keyframes. An unknown item, or a mask index writeKeyframes will refuse, is not gated. */
 export function maskWrites(doc: ProjectDocument, tool: string, input: Record<string, unknown>): string | null {
   if (tool !== 'editMaskProperties' && tool !== 'writeMaskPoints' && !(tool === 'writeKeyframes' && input.maskIndex !== undefined && input.effectId === undefined)) return null;
-  const i = item(doc, String(input.itemId)), m = i && masksOf(i)[input.maskIndex as number];
+  const i = item(doc, String(input.itemId));
+  if (i && tool !== 'writeKeyframes') return i.id;
+  const m = i && masksOf(i)[input.maskIndex as number];
   if (!m) return null;
-  if (tool !== 'writeKeyframes') return i!.id;
   const written = input.payload && typeof input.payload === 'object' ? Object.keys(input.payload) : [];
   return written.some(p => (m.keyframes as RecordData | undefined)?.[p]?.keyframes?.length) ? i!.id : null;
 }
+/** A refusal's `currentState`: a fresh read of the scope as `{success, data}` (RC 8.1 H6). */
+const state = (data: unknown): Record<string, unknown> => data ? { success: true, data } : { success: false, error: 'Could not fetch current state' };
 const block = (doc: ProjectDocument, id: string) => { const i = item(doc, id); return i ? keyframesBlock(i) : null; };
 const fxBlock = (doc: ProjectDocument, id: string) => { const i = item(doc, id); return i ? effectsBlock(i) : null; };
 const maskBlock = (doc: ProjectDocument, id: string) => { const i = item(doc, id); return i ? masksBlock(doc, i) : null; };
@@ -139,7 +141,6 @@ const unavailable = (e: unknown): ToolResult => {
   const err = e as { code?: unknown; message?: unknown };
   return { success: false, code: typeof err?.code === 'string' && err.code ? err.code : 'PROJECT_UNAVAILABLE', error: typeof err?.message === 'string' && err.message ? err.message : 'Unable to verify the open project.', operationMayHaveRun: true };
 };
-type AnalysisDeps = Pick<DetailsContext, 'store' | 'service'> & Pick<SwapContext, 'store' | 'service'>;
 const analysisDeps = async (): Promise<AnalysisDeps> => {
   const [{ projectStore }, { analysisService }] = await Promise.all([import('../store/database'), import('../analysis/service')]);
   return { store: projectStore, service: analysisService };
@@ -175,27 +176,53 @@ export class Executor {
   execute(call: Call): Promise<ToolResult> {
     const session = call.session ?? 'default', input = call.input ?? {};
     if (call.resource) return Promise.resolve(this.light(true) as ToolResult);
-    // T23: getAgentOverview and loadSkill are read-only; workspace goes through the ledger (T23 notes "Boundaries").
-    if (GUIDE_TOOLS.has(call.toolName)) return import('./guides/tools').then(g => READ_ONLY.has(call.toolName) ? g.guideTool(call.toolName, input)
+    // T23: getAgentOverview and loadSkill are read-only; workspace reads (ls / view / cat / grep) skip the ledger per readOnlyCall, its writes go through it (T23 notes "Boundaries").
+    if (GUIDE_TOOLS.has(call.toolName)) return import('./guides/tools').then(g => readOnlyCall(call.toolName, input) ? g.guideTool(call.toolName, input)
       : this.ledger.run(call.executionKey, call.toolName, input, () => g.guideTool(call.toolName, input)));
     if (HELP_TOOLS.has(call.toolName)) return import('../settings/help').then(help => help.helpTool(call.toolName, input));
-    if (call.toolName === 'viewItemDetails') return this.details(input, session);
-    if (call.toolName === 'syncAndSwap') return this.ledger.run(call.executionKey, call.toolName, input, () => this.swap(input));
-    if (call.toolName === 'addMedia' && usesTranscriptRange(input)) return this.ledger.run(call.executionKey, call.toolName, input, () => this.addByWords(input, session));
-    if (SMART_TOOLS.has(call.toolName)) return READ_ONLY.has(call.toolName) ? this.smart(call.toolName, input) : this.ledger.run(call.executionKey, call.toolName, input, () => this.smart(call.toolName, input));
-    if (READ_ONLY.has(call.toolName)) return Promise.resolve(this.handle(call.toolName, input, session));
-    return this.ledger.run(call.executionKey, call.toolName, input, () => this.handle(call.toolName, input, session));
+    // Read-only per call (protocol readOnlyCall): no ledger entry.
+    const run = () => this.guard(call.projectId, () => this.route(call.toolName, input, session));
+    return readOnlyCall(call.toolName, input) ? run() : this.ledger.run(call.executionKey, call.toolName, input, run);
   }
+  private route(tool: string, input: Record<string, unknown>, session: string): ToolResult | Promise<ToolResult> {
+    if (tool === 'context') return this.context(input, session);
+    if (tool === 'viewItemDetails') return this.details(input, session);
+    if (tool === 'syncAndSwap') return this.swap(input);
+    if (tool === 'addMedia' && usesTranscriptRange(input)) return this.addByWords(input, session);
+    if (SMART_TOOLS.has(tool)) return this.smart(tool, input);
+    if (GROUP_HANDLERS.has(tool)) return this.grouped(tool, input, session);
+    return this.handle(tool, input, session);
+  }
+  /** The chat path's project guard (A0.2 item 2): the open project must be the call's before and after the run. */
+  private async guard(projectId: string | undefined, run: () => ToolResult | Promise<ToolResult>): Promise<ToolResult> {
+    if (projectId === undefined) return run();
+    if (this.live()?.projectId !== projectId) return PROJECT_CHANGED;
+    const result = await run();
+    return this.live()?.projectId === projectId ? result : { ...PROJECT_CHANGED, operationMayHaveRun: true };
+  }
+  /** A T18 tool group's handler (tools/index): the project check unless the tool is in its group's `noProject`, the
+   *  stale-read gate, then the handler with a context pinned to the runtime the call started on. */
+  private async grouped(tool: string, input: Record<string, unknown>, session: string): Promise<ToolResult> {
+    const start = this.live();
+    if (!start && !GROUP_NO_PROJECT.has(tool)) return NO_PROJECT;
+    const refusal = start && this.gated(start, tool, input, session);
+    if (refusal) return refusal;
+    const ctx: ToolContext = { session, runtime: () => { const now = this.live(); return now && now === start ? now : undefined; },
+      asAgent: fn => this.watcher.asAgent(fn), markRead: (scope, id) => this.gate.markRead(session, scope, id), analysis: this.analysis, dryRun: this.dryRun, ui: this.ui };
+    try { return await GROUP_HANDLERS.get(tool)!(input, ctx); } catch (e) { return unavailable(e); }
+  }
+  /** The open project's runtime, or none while a checkpoint restore replaces it (T17 review note 5). */
+  private live(): Runtime | undefined { const r = this.watcher.sync(); return r && r === restoring.runtime ? undefined : r; }
   /** The light `context` read (the gate's `currentState`, the resource read). */
   private light(resource = false): ToolResult | Record<string, unknown> {
-    const runtime = this.watcher.sync();
+    const runtime = this.live();
     if (!runtime) return resource ? NO_PROJECT : { error: 'Could not fetch current state', cause: NO_PROJECT.error };
     try { return readContext(runtime.bus.doc); } catch (e) {
       return resource ? { success: false, code: 'PROJECT_UNAVAILABLE', error: (e as Error)?.message || 'Unable to read the project.' } : { error: 'Could not fetch current state', cause: (e as Error)?.message ?? String(e) };
     }
   }
   private handle(tool: string, input: Record<string, unknown>, session: string): ToolResult | Promise<ToolResult> {
-    const runtime = this.watcher.sync();
+    const runtime = this.live();
     if (!runtime) return NO_PROJECT;
     const refusal = this.gated(runtime, tool, input, session);
     if (refusal) return refusal;
@@ -203,32 +230,27 @@ export class Executor {
     // the agent (the watcher attributes its change) only on the runtime it was checked on, after the gates pass again; on
     // another runtime, or none, it is handled again from the start.
     if (MOTION_GRAPHIC_TOOLS.has(tool))
-      return callMotionGraphicTool(runtime.tools, tool, input, { dryRun: this.dryRun, run: () => this.watcher.sync() !== runtime ? this.handle(tool, input, session)
+      return callMotionGraphicTool(runtime.tools, tool, input, { dryRun: this.dryRun, run: () => this.live() !== runtime ? this.handle(tool, input, session)
         : this.gated(runtime, tool, input, session) ?? this.watcher.asAgent(() => runtime.call(tool, input)) }).catch(unavailable);
     // Caption style drafts load all affected faces, including applyToAll, before the real edit commits.
     if (needsCaptionFontLoad(runtime.bus.doc, tool, input))
-      return callCaptionStyleTool(runtime.tools, tool, input, { run: () => this.watcher.sync() !== runtime ? this.handle(tool, input, session)
+      return callCaptionStyleTool(runtime.tools, tool, input, { run: () => this.live() !== runtime ? this.handle(tool, input, session)
         : this.gated(runtime, tool, input, session) ?? this.watcher.asAgent(() => runtime.call(tool, input)) }).catch(unavailable);
     // T05 (coordinator ruling Q5): the same for a call that loads a font face first (addText, a font key in editProperties).
     if (needsFontLoad(tool, input))
-      return callTextTool(runtime.tools, tool, input, { run: () => this.watcher.sync() !== runtime ? this.handle(tool, input, session)
+      return callTextTool(runtime.tools, tool, input, { run: () => this.live() !== runtime ? this.handle(tool, input, session)
         : this.gated(runtime, tool, input, session) ?? this.watcher.asAgent(() => runtime.call(tool, input)) }).catch(unavailable);
     // T22: addMedia with a built-in element or sound first imports its file into the project (async); a call that would be
     // refused imports nothing.
     if (usesCatalogue(tool, input))
-      return callCatalogueTool(runtime.tools, input, { ensure: id => runtime.addCatalogue(id), run: () => this.watcher.sync() !== runtime ? this.handle(tool, input, session)
+      return callCatalogueTool(runtime.tools, input, { ensure: id => runtime.addCatalogue(id), run: () => this.live() !== runtime ? this.handle(tool, input, session)
         : this.gated(runtime, tool, input, session) ?? this.watcher.asAgent(() => runtime.call(tool, input)) }).catch(unavailable);
     // T22: `fonts` first loads this browser's uploaded fonts (async), so they count and can be asked for by name.
-    if (tool === 'fonts') return loadUserFonts().then(() => this.watcher.sync() !== runtime ? this.handle(tool, input, session) : this.watcher.asAgent(() => runtime.call(tool, input))).catch(unavailable);
+    if (tool === 'fonts') return loadUserFonts().then(() => this.live() !== runtime ? this.handle(tool, input, session) : this.watcher.asAgent(() => runtime.call(tool, input))).catch(unavailable);
     // T09: addCaptions reads the sources' transcripts (async) and loads the caption faces before the synchronous add.
     if (needsCaptionPrep(tool)) return this.captions(runtime, tool, input, session);
     let result: ToolResult;
-    try { result = tool === 'context' ? readContext(runtime.bus.doc, input) : this.watcher.asAgent(() => runtime.call(tool, input)); } catch (e) { return unavailable(e); }
-    if (tool === 'context' && result.success) {
-      this.gate.markRead(session);
-      const ui = this.ui();
-      Object.assign(result.data as Record<string, unknown>, { selectedItems: [...(ui.selection ?? [])], ...(typeof ui.playheadMs === 'number' ? { playheadSeconds: r3(ui.playheadMs / 1000) } : {}) });
-    }
+    try { result = this.watcher.asAgent(() => runtime.call(tool, input)); } catch (e) { return unavailable(e); }
     if ((tool === 'createMask' || tool === 'removeMask') && result.success) this.gate.markRead(session, 'masks', String(input.itemId)); // results §2: both mark the scope read
     return result;
   }
@@ -236,7 +258,7 @@ export class Executor {
    *  (after the gates pass again on the runtime it was prepared on; on another runtime, or none, it is handled afresh). */
   private captions(runtime: Runtime, tool: string, input: Record<string, unknown>, session: string): Promise<ToolResult> {
     return this.analysis().then(({ store }) => callCaptionTool(runtime.tools, input, { store, asset: id => runtime.assets.get(id),
-      run: () => this.watcher.sync() !== runtime ? this.handle(tool, input, session)
+      run: () => this.live() !== runtime ? this.handle(tool, input, session)
         : this.gated(runtime, tool, input, session) ?? this.watcher.asAgent(() => runtime.call(tool, input)) })).catch(unavailable);
   }
   /** The stale-read gate's refusal (timeline scope, then the per-item keyframes, effects and masks scopes), or null. */
@@ -247,16 +269,16 @@ export class Executor {
       const current = block(runtime.bus.doc, id);
       if (!writes.some(p => current?.keyframes?.[p])) continue;
       const message = this.gate.check(session, 'keyframes', id);
-      if (message) return { success: false, code: 'STALE_READ_REFRESHED', error: STALE_ERROR, message, scope: 'keyframes', agentId: id, currentState: current };
+      if (message) return { success: false, code: 'STALE_READ_REFRESHED', error: STALE_ERROR, message, scope: 'keyframes', agentId: id, currentState: state(current) };
     }
     for (const id of effectWrites(runtime.bus.doc, tool, input)) {
       const message = this.gate.check(session, 'effects', id);
-      if (message) return { success: false, code: 'STALE_READ_REFRESHED', error: STALE_ERROR, message, scope: 'effects', agentId: id, currentState: fxBlock(runtime.bus.doc, id) };
+      if (message) return { success: false, code: 'STALE_READ_REFRESHED', error: STALE_ERROR, message, scope: 'effects', agentId: id, currentState: state(fxBlock(runtime.bus.doc, id)) };
     }
     const masked = maskWrites(runtime.bus.doc, tool, input);
     if (masked) {
       const message = this.gate.check(session, 'masks', masked);
-      if (message) return { success: false, code: 'STALE_READ_REFRESHED', error: STALE_ERROR, message, scope: 'masks', agentId: masked, currentState: maskBlock(runtime.bus.doc, masked) };
+      if (message) return { success: false, code: 'STALE_READ_REFRESHED', error: STALE_ERROR, message, scope: 'masks', agentId: masked, currentState: state(maskBlock(runtime.bus.doc, masked)) };
     }
     return null;
   }
@@ -268,7 +290,7 @@ export class Executor {
   /** addMedia with `transcriptRange` (T19 D): gate first, then the ranges are read from the stored transcripts (async) and
    *  turned into trims; the add itself is the normal synchronous handler (which checks the gate again). */
   private async addByWords(input: Record<string, unknown>, session: string): Promise<ToolResult> {
-    const runtime = this.watcher.sync();
+    const runtime = this.live();
     if (!runtime) return NO_PROJECT;
     const stale = this.stale(session);
     if (stale) return stale;
@@ -278,23 +300,44 @@ export class Executor {
       return { success: false, code: typeof err?.code === 'string' && err.code ? err.code : 'PROJECT_UNAVAILABLE', error: typeof err?.message === 'string' && err.message ? err.message : 'Unable to verify the open project.' };
     }
     if ('success' in ranges) return ranges as ToolResult;
-    if (this.watcher.sync() !== runtime) return NO_PROJECT;
+    if (this.live() !== runtime) return NO_PROJECT;
     const result = await this.handle('addMedia', ranges.args, session), data = result.data as { results?: Record<string, unknown>[] } | undefined;
     if (!result.success || !data?.results) return result;
     ranges.resolved.forEach((r, n) => { if (r && data.results![n]) data.results![n].resolvedTranscriptRange = r; });
     return { ...result, data: { ...data, resolvedTranscriptRanges: ranges.resolved.filter(Boolean) } };
   }
+  /** The `context` tool (layouts L, C, S; async: stored analysis, transcript and rhythm rows, loaded on first use; a store that
+   *  cannot be opened or read counts as no row, since those fields are optional). Success marks the
+   *  timeline read and each returned item's keyframes / effects / masks block (T18a R3), then adds the MCP live-UI fields. */
+  private async context(input: Record<string, unknown>, session: string): Promise<ToolResult> {
+    const runtime = this.live();
+    if (!runtime) return NO_PROJECT;
+    let agentIds: Map<string, string> | undefined;
+    const agentId = (id: string) => (agentIds ??= new Map([...runtime.assets ?? []].filter(([key, a]) => key !== a.id).map(([key, a]) => [a.id, key]))).get(id);
+    let result: ToolResult;
+    try {
+      result = await contextTool({ doc: runtime.bus.doc, asset: id => runtime.assets?.get(id), agentId,
+        store: { row: (...args: Parameters<AnalysisDeps['store']['row']>) => this.analysis().then(d => d.store.row(...args)).catch(() => undefined) } as AnalysisDeps['store'] },
+      input, (scope, id) => this.gate.markRead(session, scope, id));
+    } catch (e) { return unavailable(e); }
+    if (result.success) {
+      this.gate.markRead(session);
+      const ui = this.ui();
+      Object.assign(result.data as Record<string, unknown>, { selectedItems: [...(ui.selection ?? [])], ...(typeof ui.playheadMs === 'number' ? { playheadSeconds: r3(ui.playheadMs / 1000) } : {}) });
+    }
+    return result;
+  }
   /** viewItemDetails (T19 C4): read-only and async (beats are computed on first read). Success marks the timeline read,
-   *  and the keyframes / masks scope of each returned item whose keyframes / masks were included (results §2 viewItemDetails). */
+   *  and the keyframes / masks / effects scope of each returned item whose block was included (results §2 viewItemDetails). */
   private async details(input: Record<string, unknown>, session: string): Promise<ToolResult> {
-    const runtime = this.watcher.sync();
+    const runtime = this.live();
     if (!runtime) return NO_PROJECT;
     const agentIds = new Map<string, string>();
     for (const [key, asset] of runtime.assets) if (key !== asset.id) agentIds.set(asset.id, key);
     try {
       const deps = await this.analysis();
-      const result = await viewItemDetails({ doc: runtime.bus.doc, asset: id => runtime.assets.get(id), agentId: id => agentIds.get(id), ...deps }, input,
-        id => this.gate.markRead(session, 'keyframes', id), id => this.gate.markRead(session, 'masks', id));
+      const result = await viewItemDetails({ doc: runtime.bus.doc, asset: id => runtime.assets.get(id), agentId: id => agentIds.get(id), projectId: runtime.projectId, ...deps }, input,
+        id => this.gate.markRead(session, 'keyframes', id), id => this.gate.markRead(session, 'masks', id), id => this.gate.markRead(session, 'effects', id));
       if (result.success) this.gate.markRead(session);
       return result;
     } catch (e) {
@@ -305,19 +348,19 @@ export class Executor {
   /** T12's smart-mask tools: not gated (results §2), and asynchronous. A job's document write runs as the agent, on the runtime it
    *  started on; closing that project ends the job (masks/jobs.ts). */
   private async smart(tool: string, input: Record<string, unknown>): Promise<ToolResult> {
-    const runtime = this.watcher.sync();
+    const runtime = this.live();
     if (!runtime) return NO_PROJECT;
     try { return await callSmartTool({ ...runtime.tools, origin: 'agent', scoped: run => this.watcher.asAgent(run) }, tool, input); } catch (e) { return unavailable(e); }
   }
   /** syncAndSwap (T19 C10): not gated (results §2 syncAndSwap). The offset is computed async; the placement is one
    *  synchronous agent command, refused if another project was opened meanwhile. */
   private async swap(input: Record<string, unknown>): Promise<ToolResult> {
-    const runtime = this.watcher.sync();
+    const runtime = this.live();
     if (!runtime) return NO_PROJECT;
     try {
       const deps = await this.analysis();
       return await syncAndSwap({ doc: () => runtime.bus.doc, asset: id => runtime.assets.get(id), ...deps,
-        place: args => this.watcher.sync() === runtime ? this.watcher.asAgent(() => runtime.call('addMedia', args)) : NO_PROJECT }, input);
+        place: args => this.live() === runtime ? this.watcher.asAgent(() => runtime.call('addMedia', args)) : NO_PROJECT }, input);
     } catch (e) {
       const err = e as { code?: unknown; message?: unknown };
       return { success: false, code: typeof err?.code === 'string' && err.code ? err.code : 'PROJECT_UNAVAILABLE', error: typeof err?.message === 'string' && err.message ? err.message : 'syncAndSwap failed.' };

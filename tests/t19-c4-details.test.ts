@@ -85,20 +85,17 @@ describe('T19 C4 envelopes and include', () => {
     const { r } = await view({ itemIds: ['v1'], assetIds: ['video_1', 'v1'], include: T });
     expect(r.data.results.map((x: Rec) => x.id)).toEqual(['v1', 'video_1']);
   });
-  // T12 (C8 assertion-only edit): masks is served now, so it no longer appears among the NOT_IMPLEMENTED words.
-  it('include "", general, analysis, effects (alone or with others) → NOT_IMPLEMENTED owned by T18; masks is served', async () => {
-    for (const include of [undefined, '', 'general', 'analysis', 'effects', 'general,transcript', ['effects']]) {
-      const { r, service } = await view({ itemId: 'v1', include });
-      expect(r, JSON.stringify(include)).toMatchObject({ success: false, code: 'NOT_IMPLEMENTED', owner: 'T18' });
-      expect(typeof r.error).toBe('string'); expect(typeof r.message).toBe('string'); expect(service.rhythm).not.toHaveBeenCalled();
+  // T18 (C8 assertion-only edit): general, analysis and effects are served now (results l.1322–1360); their rows are tests/t18-details.test.ts.
+  it('include "", general, analysis, effects (alone or with others) are served; masks is served', async () => {
+    for (const include of [undefined, '', 'general', 'analysis', 'effects', 'general,transcript', ['effects'], 'masks,effects']) {
+      const { r } = await view({ itemId: 'v1', include });
+      expect(r, JSON.stringify(include)).toMatchObject({ success: true, data: { id: 'v1' } });
     }
-    const both = (await view({ itemId: 'v1', include: 'masks,effects' })).r;
-    expect(both.error).toContain('"effects"'); expect(both.error).not.toContain('masks'); expect(both.message).toContain('T18');
-    expect((await view({ itemId: 'v1', include: 'general' })).r.error).toContain('"general"');
   });
-  it('only unknown words → NOT_IMPLEMENTED (the default, general)', async () => {
+  // T18 (C8 assertion-only edit): unknown words fall back to the default, general, which is served now.
+  it('only unknown words → the default, general', async () => {
     const { r } = await view({ itemId: 'v1', include: 'bogus,whatever' });
-    expect(r).toMatchObject({ success: false, code: 'NOT_IMPLEMENTED', owner: 'T18' }); expect(r.error).toContain('"general"');
+    expect(r).toMatchObject({ success: true, data: { id: 'v1', moreDataAvailable: expect.any(String) } });
   });
   it('transcript, keyframes and "transcript,keyframes" are served; include as an array works; unknown words beside served ones are ignored', async () => {
     for (const include of ['transcript', 'keyframes', 'transcript,keyframes', ['transcript', 'keyframes'], 'transcript, bogus']) {

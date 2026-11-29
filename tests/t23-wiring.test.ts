@@ -47,11 +47,14 @@ describe('T23 wiring: the executor answers before the project check', () => {
     expect(await ex().execute(call('getAgentOverview', {}))).toEqual({ success: false, code: 'PROJECT_FORBIDDEN', error: 'Open a project owned by your signed-in account.' });
     expect(await ex().execute(call('loadSkill', { skillName: 'nope' }))).toMatchObject({ success: false, code: 'CREATIVE_SKILL_NOT_REGISTERED' });
   });
-  it('workspace answers with its own code, not PROJECT_UNAVAILABLE, and goes through the ledger', async () => {
+  // T18 (C8 assertion-only edit): a workspace read (ls / view / cat / grep) is read-only per call (protocol readOnlyCall,
+  // predicate pinned at t18-dispatch.test.ts:108), so it skips the ledger; writes go through it (R7f below).
+  it('workspace answers with its own code, not PROJECT_UNAVAILABLE; a read skips the ledger per readOnlyCall', async () => {
     const e = ex(), key = 'mcp:conn:t23-ws';
     const first = await e.execute(call('workspace', { command: 'ls' }, key));
     expect(first).toMatchObject({ success: false, code: 'WORKSPACE_UNAVAILABLE' });
     expect(await e.execute(call('workspace', { command: 'ls' }, key))).toEqual(first);
+    expect(await e.execute(call('workspace', { command: 'cat', path: 'memory/a.md' }, key))).toMatchObject({ success: false, code: 'WORKSPACE_UNAVAILABLE' }); // through the ledger this key would be TOOL_EXECUTION_KEY_COLLISION
   });
   it('R7f: replaying one executionKey after a successful write returns the stored result and the version stays', async () => {
     const store = new ProjectStore(crypto.randomUUID(), () => Date.now(), { write: async () => {}, read: async () => { throw new Error('unused'); }, remove: async () => {} });

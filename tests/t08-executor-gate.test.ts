@@ -20,7 +20,7 @@ const CODE = `export const Card = () => <AbsoluteFill style={{ backgroundColor: 
 const NEW = `export const N = () => <AbsoluteFill />;`;
 const BOX = { width: 540, height: 960, x: 10, y: 20 };
 const SUMMARY = 'A lower third.';
-const MODIFIED = /^The user modified the timeline at \d{4}-\d\d-\d\dT[\d:.]+Z after your last read\. The current state is attached and the timeline now counts as fresh; retry the call\.$/;
+const MODIFIED = /^Operation not applied — the user modified state at \d{4}-\d\d-\d\dT[\d:.]+Z after your last read\. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info\.$/; // T18 (C8 assertion-only edit): RC 8.1 H6
 const json = (d: unknown) => JSON.stringify(d);
 const fakeStorage = () => { const data = new Map<string, string>(); return { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }; };
 

@@ -4,12 +4,17 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListResourcesRequestSchema, ListToolsRequestSchema, McpError, ReadResourceRequestSchema, SubscribeRequestSchema,
   UnsubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import type { LoggingLevel } from '@modelcontextprotocol/sdk/types.js';
 import { RESOURCE_URI } from '../../web/src/agent/protocol';
 import type { ToolResult } from '../../web/src/agent/protocol';
 import { TOOLS } from './schemas';
 
 export type Link = { call(tool: string, input: unknown, session: string | undefined, opts?: { resource?: boolean }): Promise<ToolResult> };
-export type McpSession = { server: Server; subscribed(): boolean; changed(): void; client(): { name: string; version: string } | undefined };
+export type McpSession = { server: Server; subscribed(): boolean; changed(): void; client(): { name: string; version: string } | undefined;
+  /** The session id the helper passes with this session's calls ('stdio', or the HTTP session id). */
+  id(): string | undefined;
+  /** MCP `notifications/message` (contracts §3g item 39); dropped below the level the client set with logging/setLevel. */
+  notify(level: LoggingLevel, logger: string, data: unknown): void };
 
 const INSTRUCTIONS = 'Edits the timeline of the project open in the connected Cutframe editor tab. Call context first and again after the user edits; '
   + 'times are seconds. Every edit lands in the editor\'s undo history, so the user can undo it there.';
@@ -20,7 +25,7 @@ const blocks = (result: ToolResult) => Array.isArray(result.content) ? (result.c
 export const toContent = (result: ToolResult) => ({ content: blocks(result), ...(result.success === false ? { isError: true } : {}) });
 
 export function createMcpSession(link: Link, version: string, session: () => string | undefined): McpSession {
-  const server = new Server({ name: 'cutframe-helper', version }, { capabilities: { tools: {}, resources: { subscribe: true } }, instructions: INSTRUCTIONS });
+  const server = new Server({ name: 'cutframe-helper', version }, { capabilities: { tools: {}, resources: { subscribe: true }, logging: {} }, instructions: INSTRUCTIONS });
   let subscribed = false;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async req => toContent(await link.call(req.params.name, req.params.arguments ?? {}, session())));
@@ -33,5 +38,6 @@ export function createMcpSession(link: Link, version: string, session: () => str
   });
   server.setRequestHandler(SubscribeRequestSchema, async req => { if (req.params.uri === RESOURCE_URI) subscribed = true; return {}; });
   server.setRequestHandler(UnsubscribeRequestSchema, async req => { if (req.params.uri === RESOURCE_URI) subscribed = false; return {}; });
-  return { server, subscribed: () => subscribed, changed: () => { if (subscribed) server.sendResourceUpdated({ uri: RESOURCE_URI }).catch(() => {}); }, client: () => server.getClientVersion() };
+  return { server, subscribed: () => subscribed, changed: () => { if (subscribed) server.sendResourceUpdated({ uri: RESOURCE_URI }).catch(() => {}); }, client: () => server.getClientVersion(),
+    id: session, notify: (level, logger, data) => { server.sendLoggingMessage({ level, logger, data }, session()).catch(() => {}); } };
 }

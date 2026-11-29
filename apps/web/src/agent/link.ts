@@ -3,8 +3,8 @@
 // §10b.2). Nothing goes out until the user presses Connect tab or opens the panel, or a link stored by an earlier connect
 // exists: then opening a project, focusing the tab or showing it dials the stored port's /tab only (no port scan).
 import { Executor } from './executor';
-import { APP, CLOSE, DEFAULT_PORT, LINK_ERRORS, PING_MS, PORT_RANGE, PROTOCOL, RECONNECT_DELAYS, RECONNECT_MAX, RECONNECT_STABLE_MS, STALL_MS } from './protocol';
-import type { HelperMessage, TabMessage } from './protocol';
+import { APP, CLOSE, DEFAULT_PORT, LINK_ERRORS, NOTIFY_EVENT, PING_MS, PORT_RANGE, PROTOCOL, RECONNECT_DELAYS, RECONNECT_MAX, RECONNECT_STABLE_MS, STALL_MS } from './protocol';
+import type { HelperMessage, Json, Notice, TabMessage } from './protocol';
 
 export type Status = 'idle' | 'connecting' | 'pairing' | 'confirm' | 'connected' | 'reconnecting' | 'moved' | 'lost';
 /** Badge text by state (findings §10b.2); pairing and the takeover question are still "Connecting…". */
@@ -80,6 +80,8 @@ export class AgentLink {
   private bound = false;
   constructor() { this.executor = new Executor({ onState: parts => this.send({ type: 'event', name: 'stateChanged', data: { parts } }) }); }
 
+  /** Pushes an MCP `notifications/message` to the agent sessions it names (all when none); dropped while not connected. */
+  notify(notice: Notice) { this.send({ type: 'event', name: NOTIFY_EVENT, data: notice as unknown as Json }); }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   private set(patch: Partial<LinkState>) { this.state = { ...this.state, ...patch }; for (const l of this.listeners) l(); }
   private tab(): { tabId: string; connId?: string } {

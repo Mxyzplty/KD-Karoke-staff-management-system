@@ -115,27 +115,28 @@ describe('t18a context layout L (row 10)', () => {
     }
   });
 
-  it('row 10: layout C (content with types) → NOT_IMPLEMENTED naming owner T18', () => {
-    expect(readContext(fixture(), { include: 'content', types: 'video' })).toEqual({ success: false, code: 'NOT_IMPLEMENTED', owner: 'T18',
-      error: 'context layout C is not implemented yet',
-      message: 'This version reads only the light overview; item content (include "content" with types) arrives with T18. Call context without include, or with include "timing" or "markers".' });
+  // T18 (C8 assertion-only edit): layout C is served (results l.465–505); its rows are tests/t18-context.test.ts.
+  it('row 10: layout C (content with types) is served: success with the typed items', () => {
+    const r = readContext(fixture(), { include: 'content', types: 'video' }) as { success: boolean; data?: Record<string, any> };
+    expect(r.success).toBe(true);
+    expect(r.data!.tracks.V1.items.map((i: { id: string }) => i.id)).toEqual(['v1', 'v2', 'v3']);
   });
 
-  it('row 10: layout S (transcript / effects / keyframes / masks) → NOT_IMPLEMENTED naming the words asked', () => {
-    expect(readContext(fixture(), { include: 'effects,keyframes' })).toEqual({ success: false, code: 'NOT_IMPLEMENTED', owner: 'T18',
-      error: 'context layout S is not implemented yet',
-      message: 'This version reads only the light overview; effects, keyframes details arrives with T18. Call context without include, or with include "timing" or "markers".' });
-    for (const word of ['transcript', 'masks']) expect(readContext(fixture(), { include: [word] })).toMatchObject({ success: false, code: 'NOT_IMPLEMENTED', owner: 'T18', error: 'context layout S is not implemented yet' });
+  // T18 (C8 assertion-only edit): layout S is served (results l.506–540); its rows are tests/t18-context.test.ts.
+  it('row 10: layout S (transcript / effects / keyframes / masks) is served: success', () => {
+    expect(readContext(fixture(), { include: 'effects,keyframes' })).toMatchObject({ success: true });
+    for (const word of ['transcript', 'masks']) expect(readContext(fixture(), { include: [word] })).toMatchObject({ success: true });
     // transcript_words with a full window reaches layout S too
-    expect(readContext(fixture(), { include: 'transcript_words', startSeconds: 0, endSeconds: 2 })).toMatchObject({ success: false, code: 'NOT_IMPLEMENTED' });
+    expect(readContext(fixture(), { include: 'transcript_words', startSeconds: 0, endSeconds: 2 })).toMatchObject({ success: true });
   });
 
-  it('row 10: transcript_words without both bounds → the spec sentence; one bound alone is not a window', () => {
-    const expected = { success: false, code: 'INVALID_TOOL_INPUT', error: 'transcript_words requires startSeconds and endSeconds. Use include: "transcript" for sentence-level across the full timeline.' };
-    expect(WORDS_ERROR).toBe(expected.error);
-    expect(readContext(fixture(), { include: 'transcript_words' })).toEqual(expected);
-    expect(readContext(fixture(), { include: 'transcript_words', startSeconds: 1 })).toEqual(expected);
-    expect(readContext(fixture(), { include: 'transcript_words', endSeconds: 1 })).toEqual(expected);
+  // T18 (C8 assertion-only edit): lane G ruling: a handler failure with our code (code-less in Xapp, results §4 l.1610), exact text pending lane R F2.
+  it('row 10: transcript_words without both bounds → a handler failure; one bound alone is not a window', () => {
+    expect(typeof WORDS_ERROR).toBe('string');
+    for (const input of [{ include: 'transcript_words' }, { include: 'transcript_words', startSeconds: 1 }, { include: 'transcript_words', endSeconds: 1 }]) {
+      const r = readContext(fixture(), input) as { success: boolean; code?: string; error?: unknown };
+      expect(r.success).toBe(false); expect(['TIME_TARGET_REQUIRED', 'MISSING_PARAM']).toContain(r.code); expect(typeof r.error).toBe('string');
+    }
   });
 
   it('row 10: time window lists items overlapping it; touching an edge does not count; one bound alone is ignored', () => {

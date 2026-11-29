@@ -14,8 +14,8 @@ import { fixture, itemOf, mkTrack, build } from './t03-fixtures';
 
 const LEDGER_STORAGE_KEY = 'cutframe:tool-execution-ledger:v1';
 const NO_PROJECT = { success: false, code: 'PROJECT_UNAVAILABLE', error: 'No project is open in the connected editor tab. Open a project, then retry.' };
-const NEVER_READ = "You haven't read the timeline in this session. The current state is attached and the timeline now counts as fresh; retry the call.";
-const modifiedAt = (iso: string) => `The user modified the timeline at ${iso} after your last read. The current state is attached and the timeline now counts as fresh; retry the call.`;
+const NEVER_READ = "Operation not applied — you haven't read this scope this session. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info."; // T18 (C8 assertion-only edit): RC 8.1 H6
+const modifiedAt = (iso: string) => `Operation not applied — the user modified state at ${iso} after your last read. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info.`;
 
 const fakeStorage = () => { const data = new Map<string, string>(); return { data, getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }; };
 let seq = 0;
@@ -253,8 +253,8 @@ describe('t18a executor ledger and resource (rows 5, 8)', () => {
 });
 
 describe('t18a keyframes gate (row 7, A0.2 item 3 keyframes scope)', () => {
-  const KF_NEVER = (id: string) => `You haven't read the keyframes of item '${id}' in this session. The current state is attached and they now count as fresh; retry the call.`;
-  const KF_MODIFIED = (iso: string, id: string) => `The user modified the keyframes of item '${id}' at ${iso} after your last read. The current state is attached and they now count as fresh; retry the call.`;
+  const KF_NEVER = (_id: string) => "Operation not applied — you haven't read this scope this session. Current 'keyframes' state attached below; the scope is now marked fresh, so retry your operation with the new info."; // T18 (C8 assertion-only edit): RC 8.1 H6: the text names the scope, not the item
+  const KF_MODIFIED = (iso: string, _id: string) => `Operation not applied — the user modified state at ${iso} after your last read. Current 'keyframes' state attached below; the scope is now marked fresh, so retry your operation with the new info.`;
   /** v1 with opacity and positionX keyframed, set before the executor's first sync (so it is the baseline, not a user change). */
   function keyframed(onState?: (parts: string[]) => void) {
     const editor = createEditor(fixture());
@@ -269,7 +269,7 @@ describe('t18a keyframes gate (row 7, A0.2 item 3 keyframes scope)', () => {
     const before = kf(editor);
     expect(before.keyframes?.opacity).toMatchObject({ keyframeCount: 2 });
     expect(await ex.execute(call('editProperties', { itemId: 'v1', properties: { opacity: 0.8 } }, { session: 's' }))).toEqual({
-      success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', message: KF_NEVER('v1'), scope: 'keyframes', agentId: 'v1', currentState: before });
+      success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', message: KF_NEVER('v1'), scope: 'keyframes', agentId: 'v1', currentState: { success: true, data: before } }); // T18 (C8 assertion-only edit): RC 8.1 H6
     expect(kf(editor)).toEqual(before); // nothing applied
     expect(await ex.execute(call('editProperties', { itemId: 'v1', properties: { opacity: 0.8 } }, { session: 's' }))).toMatchObject({ success: true });
     expect(kf(editor).keyframes?.opacity).toMatchObject({ defaultValue: 0.8, keyframeCount: 2 });
@@ -331,7 +331,7 @@ describe('t18a keyframes gate (row 7, A0.2 item 3 keyframes scope)', () => {
     ex.watcher.sync();
     const refused = await edit() as any;
     expect(refused).toMatchObject({ code: 'STALE_READ_REFRESHED', scope: 'keyframes', agentId: 'v1', message: KF_MODIFIED('2026-11-01T10:00:09.500Z', 'v1') });
-    expect(refused.currentState.keyframes.opacity.keyframeCount).toBe(3);
+    expect(refused.currentState.data.keyframes.opacity.keyframeCount).toBe(3); // T18 (C8 assertion-only edit): RC 8.1 H6: under .data
     expect(await edit()).toMatchObject({ success: true });
   });
 });

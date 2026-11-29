@@ -90,17 +90,17 @@ async function mcpClient(helper: Helper) {
 }
 const textOf = (r: any) => JSON.parse(r.content[0].text);
 
-const invalid = (tool: string, errors: { path: string; code: string; message: string }[]) => ({
-  success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors },
+const invalid = (tool: string, errors: { path: string; code: string; message: string }[], head?: string) => ({ // T18 (C8 assertion-only edit): RC 8.1 l.146: some combination refusals head the top message with "$"
+  success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${head ?? e.path}: ${e.message}`).join('; '), details: { errors },
 });
 const REQUIRED = (name: string) => `must have required property '${name}'`;
 const ENUM_MSG = 'must be equal to one of the allowed values';
 
 describe('t18a schemas (row 6)', () => {
   // [tool, input, detail errors] — one refusal per served tool, in Xapp's INVALID_TOOL_INPUT shape.
-  const TABLE: [string, unknown, { path: string; code: string; message: string }[]][] = [
+  const TABLE: [string, unknown, { path: string; code: string; message: string }[], string?][] = [ // T18 (C8 assertion-only edit): RC 8.1: optional 4th = top-message head
     // T09 (C8 assertion-only edit): addCaptions, editAllCaptionStyles and listCaptionTemplates are served; their rows are schema refusals like the others, in SERVED_TOOLS order.
-    ['addCaptions', { maxWords: '5' }, [{ path: '$.maxWords', code: 'TYPE', message: 'must be number' }]],
+    ['addCaptions', { trackId: 'C1', maxWords: '5' }, [{ path: '$.maxWords', code: 'TYPE', message: 'must be number' }]], // T18 (C8 assertion-only edit): RC 8.2 L16: trackId is required unless splitBySpeaker is true
     ['addLayout', { layoutType: 'grid-3x3' }, [{ path: '$.layoutType', code: 'ENUM', message: ENUM_MSG }]], // T07 (C8)
     ['addMedia', { assetId: 5 }, [{ path: '$.assetId', code: 'TYPE', message: 'must be string' }]],
     ['addMotionGraphic', { width: 100, height: 100, x: 0, y: 0, animationDuration: '5' }, [{ path: '$.animationDuration', code: 'TYPE', message: 'must be number' }]],
@@ -134,7 +134,7 @@ describe('t18a schemas (row 6)', () => {
     ['manageTrackGroup', { action: 'create', trackIds: ['a'] }, [{ path: '$.trackIds', code: 'INVALID_COMBINATION', message: 'provide distinct member track IDs (at least two when creating)' }]],
     ['moveItem', { itemId: 'v1', itemIds: ['v2'] }, [{ path: '$.itemId', code: 'INVALID_COMBINATION', message: 'cannot be combined with itemIds' }]],
     ['removeMask', { itemId: 'v1' }, [{ path: '$.maskIndex', code: 'REQUIRED', message: REQUIRED('maskIndex') }]],
-    ['reorderItems', { itemIds: ['a'], beforeItemId: 'b', afterItemId: 'c' }, [{ path: '$.beforeItemId', code: 'INVALID_COMBINATION', message: 'cannot be combined with afterItemId' }]],
+    ['reorderItems', { itemIds: ['a'], beforeItemId: 'b', afterItemId: 'c' }, [{ path: '$.beforeItemId', code: 'INVALID_COMBINATION', message: 'provide exactly one of beforeItemId or afterItemId' }], '$'], // T18 (C8 assertion-only edit): RC 8.1 l.142 (G12/G13)
     ['resizeCanvas', { aspectRatio: '4:3' }, [{ path: '$.aspectRatio', code: 'ENUM', message: ENUM_MSG }]],
     ['searchHelpDocs', { query: 'how do I export', match_count: 9 }, [{ path: '$.match_count', code: 'MAXIMUM', message: 'must be <= 5' }]], // T21
     ['setTimeRemap', { itemId: 'v1', keyframes: [] }, [{ path: '$.keyframes', code: 'MINITEMS', message: 'must NOT have fewer than 1 items' }]],
@@ -158,9 +158,23 @@ describe('t18a schemas (row 6)', () => {
     ['getAgentOverview', { refresh: 'yes' }, [{ path: '$.refresh', code: 'TYPE', message: 'must be boolean' }]],
     ['loadSkill', {}, [{ path: '$.skillName', code: 'REQUIRED', message: REQUIRED('skillName') }]],
     ['workspace', { command: 'mv' }, [{ path: '$.command', code: 'ENUM', message: ENUM_MSG }]],
-  ];
+    // T18 (C8 assertion-only edit): the 14 T18 group tools are served (contracts §2 tables), in SERVED_TOOLS order.
+    ['listEffects', { itemType: 'audio' }, [{ path: '$.itemType', code: 'ENUM', message: ENUM_MSG }]],
+    ['getEffectDetails', { effectName: 1 }, [{ path: '$.effectName', code: 'TYPE', message: 'must be string' }]],
+    ['captureFrame', { quality: 'ultra' }, [{ path: '$.quality', code: 'ENUM', message: ENUM_MSG }]],
+    ['setStatus', {}, [{ path: '$.label', code: 'REQUIRED', message: REQUIRED('label') }]],
+    ['viewReferenceVideo', { start: '1' }, [{ path: '$.start', code: 'TYPE', message: 'must be number' }]],
+    ['viewReferenceFrame', {}, [{ path: '$.timestamps', code: 'REQUIRED', message: REQUIRED('timestamps') }]],
+    ['listAllowedDir', { filter: ['doc'] }, [{ path: '$.filter.0', code: 'ENUM', message: ENUM_MSG }]],
+    ['importFromAllowedDir', {}, [{ path: '$.paths', code: 'REQUIRED', message: REQUIRED('paths') }]],
+    ['searchExternalMedia', { query: 'a', type: 'gif' }, [{ path: '$.type', code: 'ENUM', message: ENUM_MSG }]],
+    ['addExternalToProject', { items: [{ candidateId: 'c' }] }, [{ path: '$.items.0.type', code: 'REQUIRED', message: REQUIRED('type') }]],
+    ['viewProjectAssets', { sortBy: 'name' }, [{ path: '$.sortBy', code: 'ENUM', message: ENUM_MSG }]],
+    ['searchProjectAssets', { limit: 51 }, [{ path: '$.limit', code: 'MAXIMUM', message: 'must be <= 50' }]],
+    ['searchUserLibrary', { showResults: true }, [{ path: '$.showResults', code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties' }]],
+    ['addAssetToProject', { assetId: 1 }, [{ path: '$.assetId', code: 'TYPE', message: 'must be string' }]],
 
-  it('row 6: the table covers exactly the 49 served tools', () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49
+  it('row 6: the table covers exactly the 63 served tools', () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; served 63 = 46 + 3 T23 + 14 T18
     expect(TABLE.map(r => r[0])).toEqual([...SERVED_TOOLS]);
   });
 
@@ -168,9 +182,9 @@ describe('t18a schemas (row 6)', () => {
     expect([...EASING_NAMES]).toEqual(EASINGS);
   });
 
-  it.each(TABLE)('row 6: %s refuses bad input with INVALID_TOOL_INPUT and the exact detail shape', async (tool, input, errors) => {
+  it.each(TABLE)('row 6: %s refuses bad input with INVALID_TOOL_INPUT and the exact detail shape', async (tool, input, errors, head) => {
     const { helper } = await start();
-    expect(await helper.call(tool, input, undefined)).toEqual(invalid(tool, errors));
+    expect(await helper.call(tool, input, undefined)).toEqual(invalid(tool, errors, head));
   });
 
   it('row 6: every tool\'s object is closed — an unknown field is ADDITIONALPROPERTIES on $.<field>', async () => {
@@ -227,8 +241,8 @@ describe('t18a schemas (row 6)', () => {
 
   it('row 6: INVALID_COMBINATION rules — addMedia, moveItem (all four pairs, clash list in field order), reorderItems, manageTrackGroup distinct ids', async () => {
     const { helper } = await start();
-    const comb = (tool: string, path: string, message: string) => invalid(tool, [{ path, code: 'INVALID_COMBINATION', message }]);
-    expect(await helper.call('addMedia', { assetId: 'a', insertAfterItemId: 'v1', trackId: 't', timelineStart: 1 }, undefined)).toEqual(comb('addMedia', '$.insertAfterItemId', 'cannot be combined with trackId, timelineStart'));
+    const comb = (tool: string, path: string, message: string, head?: string) => invalid(tool, [{ path, code: 'INVALID_COMBINATION', message }], head);
+    expect(await helper.call('addMedia', { assetId: 'a', insertAfterItemId: 'v1', trackId: 't', timelineStart: 1 }, undefined)).toEqual(comb('addMedia', '$.insertAfterItemId', 'insertAfterItemId cannot be combined with trackId or timelineStart', '$')); // T18 (C8 assertion-only edit): RC 8.1 l.135 (E02)
     expect(await helper.call('moveItem', { itemId: 'v1', beforeItemId: 'a', afterItemId: 'b' }, undefined)).toEqual(comb('moveItem', '$.beforeItemId', 'cannot be combined with afterItemId'));
     expect(await helper.call('moveItem', { groupId: 'g', by: 1, itemId: 'v1', to: 2, trackId: 't', beforeItemId: 'a' }, undefined)).toEqual(
       comb('moveItem', '$.groupId', 'cannot be combined with itemId, to, trackId, beforeItemId'));
@@ -241,7 +255,7 @@ describe('t18a schemas (row 6)', () => {
     expect(await helper.call('addMedia', { assetId: 'a', trackId: 't', timelineStart: 1 }, undefined)).toEqual(open);
   });
 
-  it('row 6: valid minimal input for all 49 tools passes the schema (and only then meets the tab)', async () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49
+  it('row 6: valid minimal input for all 63 tools passes the schema (and only then meets the tab)', async () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; served 63 = 46 + 3 T23 + 14 T18
     const { helper } = await start();
     const valid: Record<string, unknown> = {
       addCaptions: { trackId: 'C1' } /* T09 (C8) */, addLayout: { layoutType: 'grid-2x2' } /* T07 (C8) */, addMedia: { assetId: 'video_1' }, addMotionGraphic: { code: 'export const G = () => null;', summary: 'A graphic.', width: 100, height: 100, x: 0, y: 0, trackId: 't' },
@@ -251,7 +265,7 @@ describe('t18a schemas (row 6)', () => {
       applyTransition: { action: 'remove', atSeconds: 2 }, // T11 (C8)
       browsePresets: {}, // T22 (C8)
       changeTrack: { itemId: 'v1', trackId: 't' }, cloneItem: { itemId: 'v1', trackId: 't' }, consolidateTracks: {}, context: {},
-      createMask: { itemId: 'v1', shape: 'rectangle', bounds: { width: 10, height: 10 } }, // T12 (C8)
+      createMask: { itemId: 'v1', shape: 'rectangle', bounds: { width: 10, height: 10 }, timelineSeconds: 0 }, // T12 (C8); T18 (C8 assertion-only edit): RC 8.1 G10 (K03): a shape mask needs timelineSeconds
       deleteItems: { itemIds: ['v1'] }, editAllCaptionStyles: { trackId: 'C1' } /* T09 (C8) */, editLayout: { itemId: 'l1' } /* T07 (C8) */,
       editMaskProperties: { itemId: 'v1', maskIndex: 0, properties: { opacity: 50 } }, // T12 (C8)
       editMotionGraphic: { itemId: 'mg1' }, editProperties: { itemId: 'v1', properties: { opacity: 0.5 } }, fonts: {} /* T22 (C8) */, getHelpSection: { section_id: 'getting-started' } /* T21 */, listCaptionTemplates: {} /* T09 (C8) */, manageMarkers: { actions: [{ action: 'clear' }] }, manageTrack: { action: 'create' },
@@ -271,6 +285,10 @@ describe('t18a schemas (row 6)', () => {
       trackSmartMask: { selectionId: 's1', sourceStartSeconds: 0, sourceEndSeconds: 1 },
       removeBackground: { itemId: 'v1' },
       getAgentOverview: {}, loadSkill: { skillName: 'transitions' }, workspace: { command: 'ls' }, // T23 (C8)
+      // T18 (C8 assertion-only edit): the 14 T18 group tools, in SERVED_TOOLS order.
+      listEffects: {}, getEffectDetails: {}, captureFrame: {}, setStatus: { label: 'x' }, viewReferenceVideo: {}, viewReferenceFrame: { timestamps: [1] },
+      listAllowedDir: {}, importFromAllowedDir: { paths: ['Footage/a.mp4'] }, searchExternalMedia: { query: 'rain', type: 'audio' },
+      addExternalToProject: { items: [{ candidateId: 'c', type: 'video' }] }, viewProjectAssets: {}, searchProjectAssets: {}, searchUserLibrary: {}, addAssetToProject: { assetId: 'a1' },
     };
     expect(Object.keys(valid)).toEqual([...SERVED_TOOLS]);
     for (const tool of SERVED_TOOLS) expect(await helper.call(tool, valid[tool], undefined), tool).toEqual({ success: false, code: 'TAB_NOT_CONNECTED', error: NOT_CONNECTED_ERROR });
@@ -325,9 +343,9 @@ describe('t18a schemas (row 6)', () => {
     }
   });
 
-  it('row 6: UNKNOWN_TOOL for names the helper does not serve (including T18 tools), before any schema check', async () => {
+  it('row 6: UNKNOWN_TOOL for names the helper does not serve (including the chat-only pair), before any schema check', async () => {
     const { helper } = await start();
-    for (const name of ['searchProjectAssets', 'searchUserLibrary', 'captureFrame', 'bogus', '', 'MoveItem']) { // T09 (C8 assertion-only edit): addCaptions is now served, dropped from the unserved list; T22 (C8): fonts is served now
+    for (const name of ['getMotionGraphicCode', 'editMotionGraphicCode', 'bogus', '', 'MoveItem']) { // T18 (C8 assertion-only edit): the 14 group tools are served; the chat-only pair is not // T09 (C8 assertion-only edit): addCaptions is now served, dropped from the unserved list; T22 (C8): fonts is served now
       expect(await helper.call(name, { anything: true }, undefined), name).toEqual({ success: false, error: `Unknown tool '${name}'`, code: 'UNKNOWN_TOOL' });
     }
   });
@@ -348,8 +366,8 @@ describe('t18a schemas (row 6)', () => {
     const { client } = await mcpClient(helper);
     const bad = await client.callTool({ name: 'splitItem', arguments: { itemId: 'v1' } });
     expect(bad).toEqual({ content: [{ type: 'text', text: JSON.stringify(invalid('splitItem', [{ path: '$.timestampS', code: 'REQUIRED', message: REQUIRED('timestampS') }])) }], isError: true });
-    const unknown = await client.callTool({ name: 'searchProjectAssets', arguments: {} }); // T22 (C8 assertion-only edit): fonts is served now; searchProjectAssets is still unserved
-    expect(unknown).toEqual({ content: [{ type: 'text', text: JSON.stringify({ success: false, error: "Unknown tool 'searchProjectAssets'", code: 'UNKNOWN_TOOL' }) }], isError: true });
+    const unknown = await client.callTool({ name: 'getMotionGraphicCode', arguments: {} }); // T22 (C8 assertion-only edit): fonts is served now; T18 (C8 assertion-only edit): searchProjectAssets is served, getMotionGraphicCode is chat-only (contracts §4)
+    expect(unknown).toEqual({ content: [{ type: 'text', text: JSON.stringify({ success: false, error: "Unknown tool 'getMotionGraphicCode'", code: 'UNKNOWN_TOOL' }) }], isError: true });
   });
 
   it('row 6: a successful MCP result has no isError key', async () => {

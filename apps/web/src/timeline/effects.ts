@@ -246,12 +246,18 @@ export function writeEffects(doc: ProjectDocument, args: RecordData): RecordData
   return written(ids, plans);
 }
 function written(ids: unknown[], plans: Plan[]): RecordData {
+  const ops: string[] = []; // the one-item message's "<instanceId> <op>" entries, in the order they run
   const items = plans.map(({ i, edits, removes, adds }) => {
+    for (const { e } of edits) ops.push(`${agentIdOf(i, e.id)} update`);
+    for (const e of removes) ops.push(`${agentIdOf(i, e.id)} remove`);
     for (const { e, params, enabled } of edits) { setParams(e, params); if (enabled !== undefined && (e.enabled !== false) !== enabled) e.enabled = enabled; }
     if (removes.size) store(i, effectStack(i).filter(e => !removes.has(e)));
-    const added = adds.map(a => appendEffect(i, a.effectId, a.params).id);
-    return { itemId: i.id, added: added.map(id => agentIdOf(i, id)), ...effectsBlock(i) };
+    const added = adds.map(a => appendEffect(i, a.effectId, a.params).id).map(id => agentIdOf(i, id));
+    ops.push(...added.map(id => `${id} add`));
+    return { itemId: i.id, added, ...effectsBlock(i) };
   });
+  // Xapp's text (RC 9.2, G-07): "Applied effect patch to 3 items atomically"; one item, one add: "writeEffects: <id> add".
+  // Not stored: update and remove (named like writeKeyframes' "add/update"), several entries (joined with ", ").
   const n = items.length;
-  return { success: true, message: `Effects written on ${n === 1 ? `'${items[0].itemId}'` : `${n} items`} atomically.`, data: { itemIds: ids, items } };
+  return { success: true, message: n === 1 ? `writeEffects: ${ops.join(', ')}` : `Applied effect patch to ${n} items atomically`, data: { itemIds: ids, items } };
 }

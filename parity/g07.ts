@@ -6,8 +6,13 @@
 // `<id>.vid`) with Cutframe's block for the same item (results l.1350: agent id, effectType, name, enabled, order, and the
 // non-default parameters with keyframeCount / keyframeTimes). The inputs S3a / S3b / S3c are the fixture stills (fixture
 // manifest l.47). Not compared here: the preview frames frames/*.jpg (their naming and plan.json are not documented; T10
-// notes), the export (T16) and the registry reads listEffects / getEffectDetails (T18 wires them; T10a's inventory tests
-// check the registry). Run by Author on D2 only; implementers test it on synthetic folders (parity/g07-synthetic.ts).
+// notes), the export (T16), listEffects (T10a's inventory tests check the registry) and the payload of getEffectDetails.
+// getEffectDetails runs the served path (the helper's schema, then the T18 reads group's handler with no project open) and
+// compares the call envelope like any other step (success, error, code, details.errors); its data layout is not compared
+// until lane R's C4 (the several-name layout) is known. Each call meets the helper's schema check first (apps/helper/src/schemas.ts validate, as G-08): a
+// stored INVALID_TOOL_INPUT compares success, error, code and details.errors[].path / code, not its reason text (lane R G5
+// pending); a step is deferred only when the helper has no schema for its tool. Run by Author on D2 only; implementers test
+// it on synthetic folders (parity/g07-synthetic.ts).
 // Provisional choices, not Xapp parity: the stored calls (or inline setup steps in --calls) create the items; Xapp item ids
 // are learnt from call results, then from stored reads by span, then as the only unpaired item; diffs on a lut's lutData /
 // lutName after `.cube` text reached that item through writeEffects are reported as documented, not failed (results §9
@@ -21,6 +26,9 @@ import { createEditor } from '../apps/web/src/timeline/harness';
 import { item, setIdSource } from '../apps/web/src/timeline/model';
 import { effectsBlock } from '../apps/web/src/timeline/effects';
 import { TOOLS } from '../apps/web/src/timeline/tools';
+import { TOOLS as HELPER_TOOLS, validate } from '../apps/helper/src/schemas';
+import { group as reads } from '../apps/web/src/agent/tools/reads';
+import type { Handler, ToolContext } from '../apps/web/src/agent/tools/types';
 import type { Asset, AssetLink, RecordData } from '../apps/web/src/store/model';
 
 type Rec = { [key: string]: Json };
@@ -89,7 +97,8 @@ function compareCall(v: Rec, o: Rec): Diff[] {
   if ('error' in v || 'error' in o) check('error', v.error, o.error);
   // As G-01 / G-02: `code` and `message` are compared where Xapp's result has them.
   if ('code' in v) check('code', v.code, o.code);
-  if ('message' in v) check('message', v.message, o.message);
+  // A schema refusal's reason text is the validator's wording (lane R G5 pending): its path and code are compared instead.
+  if ('message' in v && v.code !== 'INVALID_TOOL_INPUT') check('message', v.message, o.message);
   const errors = schemaErrors(v), failures = failureCodes(v);
   if (errors) check('details.errors', errors, schemaErrors(o));
   if (failures) check('failures', failures, failureCodes(o));
@@ -103,10 +112,16 @@ const cubeTargets = (input: Json): string[] => {
 
 // ---- Replay.
 const READS = new Set(['context', 'viewItemDetails']);
+/** The tools the helper serves a schema for (apps/helper/src/schemas.ts TOOLS). */
+const SCHEMAS = new Set(HELPER_TOOLS.map(t => t.name));
 /** Stored G-07 tools the direct-call harness does not run, with what compares them. */
-const REGISTRY = 'T18 wires the registry reads; T10a checks the registry';
 const OWNERS: Record<string, string> = { captureFrame: 'this replay does not compare the preview frames (T10 notes)', exportProject: 'T16 compares it', getExportStatus: 'T16 compares it',
-  listEffects: REGISTRY, getEffectDetails: REGISTRY };
+  listEffects: 'T10a checks the registry' };
+/** Served tools outside the direct-call table, replayed through their T18 group handler (no project needed: the group's noProject). */
+const SERVED: Record<string, Handler> = { getEffectDetails: reads.handlers.getEffectDetails };
+const C4 = 'data layout not compared: lane R C4 (the several-name layout) pending';
+const noProject: ToolContext = { session: 'parity', runtime: () => undefined, asAgent: fn => fn(), markRead: () => {}, analysis: () => Promise.reject(Error('no project in this replay')),
+  dryRun: () => Promise.reject(Error('no sandbox in this replay')), ui: () => ({ selection: [], playheadMs: 0 }) };
 export async function runG07(referenceDir: string, o: G07Options) {
   if (!o.toolField || !o.inputField) throw Error('--tool-field and --input-field are required (the stored record schema is not documented)');
   const stored = await loadStored(referenceDir, o.blockBase);
@@ -150,26 +165,27 @@ export async function runG07(referenceDir: string, o: G07Options) {
         const report: StepReport = { id, tool, status: 'passed', compared: [], diffs: [] }, documented: Diff[] = [];
         steps.push(report);
         const read = READS.has(tool);
-        if (!read && !TOOLS[tool]) { report.status = 'uncompared'; report.note = `not replayed: '${tool}' is not a direct-call tool; ${OWNERS[tool] ?? 'its owning ticket compares it'}`; continue; }
+        if (!read && !TOOLS[tool] && !SERVED[tool]) { report.status = 'uncompared'; report.note = `not replayed: '${tool}' is not a direct-call tool; ${OWNERS[tool] ?? 'its owning ticket compares it'}`; continue; }
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
         if (!read) {
           if (tool === 'writeEffects') cubeTargets(input).forEach(t => cube.add(t));
-          const ours = e.call(tool, map.input(input) as RecordData) as unknown as Rec, vCall = own ? callResult(own) : undefined;
+          const args = map.input(input) as RecordData, ours = (validate(tool, args) ?? (SERVED[tool] ? await SERVED[tool](args, noProject) : e.call(tool, args))) as unknown as Rec, vCall = own ? callResult(own) : undefined;
           remember();
           if (vCall) {
             learnCall(map, vCall, ours, known);
             const diffs = compareCall(map.translate(vCall) as Rec, ours);
             // The per-item `added` ids and effects blocks of a writeEffects result.
-            const theirs = effectsOf([vCall]), mine = effectsOf([ours]);
+            const theirs = SERVED[tool] ? [] : effectsOf([vCall]), mine = effectsOf([ours]);
+            if (SERVED[tool]) report.note = C4;
             for (const h of theirs) if (h.added !== undefined) {
               const m = mine.find(x => x.id === (h.id ? map.to.get(h.id) : undefined));
               if (!same(h.added, m?.added)) diffs.push({ part: 'call', path: `${h.id ?? '?'}.added`, expected: h.added, actual: m?.added ?? null });
             }
             report.compared.push('call');
-            // Results §4 rule 1: INVALID_TOOL_INPUT is the schema validator's (T18); the direct-call handler refuses with its own code.
-            if (vCall.code === 'INVALID_TOOL_INPUT' && ours.success === false && ours.code !== 'INVALID_TOOL_INPUT') {
-              deferred = diffs; report.note = `schema refusal: Xapp INVALID_TOOL_INPUT, the direct-call handler ${String(ours.code ?? 'refused')} (T18 owns schema validation)`;
+            // Results §4 rule 1: a tool the helper has no schema for yet cannot be checked against Xapp's schema refusal.
+            if (vCall.code === 'INVALID_TOOL_INPUT' && !SCHEMAS.has(tool) && ours.success === false && ours.code !== 'INVALID_TOOL_INPUT') {
+              deferred = diffs; report.note = `schema refusal: Xapp INVALID_TOOL_INPUT, but the helper serves no schema for '${tool}' yet (T18); the direct-call handler ${String(ours.code ?? 'refused')}`;
             } else {
               report.diffs.push(...diffs);
               if (theirs.length) { compareHits(theirs, 'call', report, documented); report.compared.push('call.effects'); }
@@ -193,8 +209,8 @@ export async function runG07(referenceDir: string, o: G07Options) {
   const passed = count('passed'), failed = count('failed'), deferred = count('deferred'), uncompared = count('uncompared'), documented = all.filter(x => x.documentedDiffs).length;
   const status = failed ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
   const report = { version: 1, golden: 'G-07', status, blockBase: stored.blockBase, steps: all.length, passed, failed, deferred, uncompared, documented,
-    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (T18 schema validation), ${uncompared} uncompared (preview frames, T16 export, T18 registry reads, or no stored result); ${documented} step(s) carry documented-improvement differences`,
-    notCompared: 'the preview frames frames/*.jpg (not built in T10: their naming and plan.json are not documented), frames/export-cut/ and exports/ (T16), and everything in a stored read except its effects blocks',
+    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (preview frames, T16 export, listEffects, or no stored result); ${documented} step(s) carry documented-improvement differences`,
+    notCompared: 'the preview frames frames/*.jpg (not built in T10: their naming and plan.json are not documented), frames/export-cut/ and exports/ (T16), the getEffectDetails data (lane R C4 pending), and everything in a stored read except its effects blocks',
     parts };
   await atomicJson(out, 'report.json', report);
   return report;

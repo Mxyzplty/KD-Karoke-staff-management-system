@@ -96,6 +96,24 @@ async function main() {
     if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
     return;
   }
+  if (golden === 'G-13') {
+    // Author-run only (D2): replays the stored G-13 tool suite through the served path (parity/g13.ts, T18). The tab's
+    // dispatcher imports Vite-only modules (import.meta.glob, `?url`), so g13.ts is loaded through Vite's module runner.
+    const usage = 'Use --golden G-13 --xapp-ref <dir> [--assets <assets.json>] [--parallel <blocks.json>] [--output <dir>] (steps from <dir>/results.jsonl; --assets defaults to the RC 8.1 H3 uploads)';
+    const ref = option('--xapp-ref'), assets = option('--assets'), parallel = option('--parallel');
+    if (!ref) throw Error(usage);
+    const { createServer, createServerModuleRunner } = await import('vite');
+    const server = await createServer({ configFile: false, root: path.resolve(import.meta.dirname, '..'), logLevel: 'error', appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false } });
+    const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
+    try {
+      const { runG13 } = await runner.import<typeof import('./g13')>(path.join(import.meta.dirname, 'g13.ts'));
+      const report = await runG13(ref, { assets: assets === undefined ? undefined : JSON.parse(await readFile(assets, 'utf8')),
+        parallel: parallel === undefined ? undefined : JSON.parse(await readFile(parallel, 'utf8')), output: option('--output') });
+      console.log(JSON.stringify(report, null, 2));
+      if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
+    } finally { await runner.close(); await server.close(); }
+    return;
+  }
   if (golden !== undefined) {
     // Author-run only (D2): replays the stored G-01 / G-02 / G-04 / G-07 / G-08 sequence through the direct-call harness (parity/g01.ts, parity/g02.ts, parity/g04.ts, parity/g07.ts, parity/g08.ts).
     const usage = 'Use --golden G-01 --xapp-ref <dir> --calls <calls.json> --assets <assets.json> --tool-field <name> --input-field <name> [--block-base 0|1] [--output <dir>], or --golden G-02 with the same options and [--item <xapp-item-id>] [--frames --frame-time-unit ms|s|frame], or --golden G-07 with the G-01 options (--assets maps Xapp asset ids to S3a, S3b or S3c), or --golden G-04 with the G-01 options but no --assets (T06: shapes only), or --golden G-08 with the G-01 options (--assets maps Xapp asset ids to S1 or S2c) and [--export --frame-name <regex> --frame-time-unit ms|s|frame --windows <spec> [--media S1=<file>] [--media S2c=<file>] [--export-ffprobe <file>]]';
@@ -142,7 +160,7 @@ async function main() {
     return;
   }
   const sequence = option('--sequence');
-  if (!sequence) throw Error('Use --self-check, import-reference <capture-dir> <out-dir> …, --golden G-01|G-02|G-04|G-07|G-08|G-09|G-18 …, --ot6-fade <export file> [--output <dir>], or --sequence <scenario.json> [--adapter <module.ts>] [--no-provider] [--xapp-ref <explicit-directory>]');
+  if (!sequence) throw Error('Use --self-check, import-reference <capture-dir> <out-dir> …, --golden G-01|G-02|G-04|G-07|G-08|G-09|G-13|G-18 …, --ot6-fade <export file> [--output <dir>], or --sequence <scenario.json> [--adapter <module.ts>] [--no-provider] [--xapp-ref <explicit-directory>]');
   const scenario = JSON.parse(await readFile(sequence, 'utf8')) as Scenario;
   const module = option('--adapter');
   const adapter: ParityAdapter = module ? (await import(pathToFileURL(path.resolve(module)).href)).createAdapter() : new EditorAdapter();

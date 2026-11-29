@@ -20,25 +20,50 @@ export const RECONNECT_STABLE_MS = 5000;
 /** WebSocket close codes the helper uses (4000–4999 are application codes). */
 export const CLOSE = { superseded: 4409, unauthorized: 4401, replaced: 4410, protocol: 4400, shutdown: 4503 } as const;
 
-/** The 49 served tools: the 15 T03 tools, the 3 T04 tools (editProperties, setTimeRemap, writeKeyframes), the 2 T08 tools
+/** The 63 served tools: the 15 T03 tools, the 3 T04 tools (editProperties, setTimeRemap, writeKeyframes), the 2 T08 tools
  *  (addMotionGraphic, editMotionGraphic), T19's syncAndSwap and viewItemDetails (transcript, keyframes, beats), T10's
  *  writeEffects, T06's addShape and writeShapePoints, T07's addLayout and editLayout, T11's applyTransition, T05's addText,
  *  T21's getHelpSection and searchHelpDocs, T12's createMask, editMaskProperties, removeMask, writeMaskPoints, viewMaskFrame, previewSmartMask, trackSmartMask and
- *  removeBackground, T09's addCaptions, editAllCaptionStyles and listCaptionTemplates, T22's applyPreset, browsePresets and fonts, T23's getAgentOverview, loadSkill and workspace, and `context` (layout L). Every other T18 name stays unserved (searchProjectAssets / searchUserLibrary
- *  too: Q6). T22 serves applyPreset, browsePresets and `fonts`. */
+ *  removeBackground, T09's addCaptions, editAllCaptionStyles and listCaptionTemplates, T22's applyPreset, browsePresets and fonts, T23's getAgentOverview, loadSkill and workspace, and `context` (layout L). T22 serves applyPreset, browsePresets and `fonts`. T18 groups (agent/tools): listEffects, getEffectDetails, captureFrame,
+ *  setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia,
+ *  addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject; a group tool is listed here only once its handler is in.
+ *  Served 63 = 46 + 3 T23 + 14 T18. */
 export const SERVED_TOOLS = ['addCaptions', 'addLayout', 'addMedia', 'addMotionGraphic', 'addShape', 'addText', 'applyPreset', 'applyTransition', 'browsePresets', 'changeTrack', 'cloneItem', 'consolidateTracks', 'context', 'createMask', 'deleteItems', 'editAllCaptionStyles', 'editLayout', 'editMaskProperties', 'editMotionGraphic', 'editProperties', 'fonts', 'getHelpSection', 'listCaptionTemplates', 'manageMarkers', 'manageTrack',
   'manageTrackGroup', 'moveItem', 'removeMask', 'reorderItems', 'resizeCanvas', 'searchHelpDocs', 'setTimeRemap', 'slipItem', 'splitItem', 'syncAndSwap', 'transformItem', 'trimItem', 'viewItemDetails',
   'writeEffects', 'writeKeyframes', 'writeMaskPoints', 'writeShapePoints', 'viewMaskFrame', 'previewSmartMask', 'trackSmartMask', 'removeBackground',
-  'getAgentOverview', 'loadSkill', 'workspace'] as const; // T23
+  'getAgentOverview', 'loadSkill', 'workspace', // T23
+  'listEffects', 'getEffectDetails', 'captureFrame', 'setStatus', 'viewReferenceVideo', 'viewReferenceFrame',
+  'listAllowedDir', 'importFromAllowedDir', 'searchExternalMedia', 'addExternalToProject',
+  'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'addAssetToProject'] as const;
 /** Calls that wait for a mask job: they have no client time-out shorter than the job (T12) and do not hold up other mutating calls;
  *  the job queue runs them one at a time. */
-export const LONG_TOOLS = new Set(['trackSmartMask', 'removeBackground']);
+export const LONG_TOOLS = new Set(['trackSmartMask', 'removeBackground', 'importFromAllowedDir', 'addExternalToProject']); // T18: an ingest or a stock download has no upper bound
 /** The 15 easing preset names (timeline/properties `EASINGS`; the helper's schemas cannot import that module). */
 export const EASING_NAMES = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeInQuad', 'easeOutQuad', 'easeInOutQuad', 'easeInCubic', 'easeOutCubic', 'easeInOutCubic',
   'easeInBack', 'easeOutBack', 'easeInOutBack', 'easeOutElastic', 'easeOutBounce'] as const;
 /** Read-only set: skips the execution ledger and `timelineChanges` (agent tool results A0.2 item 1). */
 export const READ_ONLY = new Set(['viewItemDetails', 'context', 'fonts', 'browsePresets', 'listEffects', 'getEffectDetails', 'captureFrame', 'viewMaskFrame', 'previewSmartMask', 'listAllowedDir',
-  'listCaptionTemplates', 'getMotionGraphicCode', 'searchStockMedia', 'searchHelpDocs', 'getHelpSection', 'getAgentOverview', 'loadSkill']);
+  'listCaptionTemplates', 'getMotionGraphicCode', 'searchStockMedia', 'searchHelpDocs', 'getHelpSection', 'getAgentOverview', 'loadSkill',
+  'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'viewReferenceVideo', 'viewReferenceFrame', 'searchExternalMedia']); // T18: contracts §3a item 4
+/** Read-only per call (tickets T18; contracts §3a item 3): the READ_ONLY names, editMotionGraphic viewing its code
+ *  (`action` absent or "view"), workspace reading (ls / view / cat / grep). Such a call skips the ledger, the helper's
+ *  mutating queue, `timelineChanges`, history and the edit journal. */
+export function readOnlyCall(tool: string, input: unknown): boolean {
+  if (READ_ONLY.has(tool)) return true;
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  if (tool === 'editMotionGraphic') return i.action === undefined || i.action === 'view';
+  if (tool === 'workspace') return typeof i.command === 'string' && WORKSPACE_READS.has(i.command);
+  return false;
+}
+const WORKSPACE_READS = new Set(['ls', 'view', 'cat', 'grep']);
+/** Built-in chat only (T20): dispatched by the executor, never served over MCP. */
+export const CHAT_ONLY: ReadonlySet<string> = new Set(['getMotionGraphicCode', 'editMotionGraphicCode']);
+/** Tab → helper push for MCP `notifications/message` (contracts §3g item 39): `{type:'event', name: NOTIFY_EVENT, data:
+ *  {sessions?, level?, logger?, data}}`. `sessions` omitted = every MCP session. Defaults until lane R's G4 says Xapp's. */
+export const NOTIFY_EVENT = 'notify';
+export const NOTIFY_DEFAULTS = { level: 'info', logger: 'cutframe' } as const;
+export const NOTIFY_LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'] as const;
+export type Notice = { sessions?: string[]; level?: (typeof NOTIFY_LEVELS)[number]; logger?: string; data: Json };
 /** T21 (and T23's getAgentOverview, loadSkill): answered before the project check, because they need no project. */
 export const HELP_TOOLS: ReadonlySet<string> = new Set(['searchHelpDocs', 'getHelpSection', 'getAgentOverview', 'loadSkill']);
 /** Timeline-scope stale-read gate (agent tool results A0.2 item 3): always checked for these tools. */
@@ -47,6 +72,8 @@ export const TIMELINE_GATED = new Set(['addMedia', 'addText', 'addShape', 'addCa
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 export type ToolResult = { success: boolean; [k: string]: unknown };
+/** No project open in the tab (executor and tool groups). */
+export const NO_PROJECT: ToolResult = { success: false, code: 'PROJECT_UNAVAILABLE', error: 'No project is open in the connected editor tab. Open a project, then retry.' };
 
 /** Tab → helper. `hello` carries the pairing token once paired, the helper-issued `connId` to resume a link, and
  *  `takeover` (opening the editor / focus: true; the manual Connect button: false). */

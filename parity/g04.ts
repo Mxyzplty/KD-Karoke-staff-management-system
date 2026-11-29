@@ -7,8 +7,10 @@
 // the same item: shapeType, closed, the anchor count, which anchors carry handles, and the filled area: both point lists
 // rasterised by the formula oracle (parity/oracle/masks.ts buildPath + fillCoverage) must reach IoU ≥ 0.99 (tickets T06
 // Acceptance). Not compared here: G-04's mask steps (T12 compares them) and the captureFrame frames (their naming and
-// plan.json are not documented; as G-07). Run by Author on D2 only; implementers test it on synthetic folders
-// (parity/g04-synthetic.ts).
+// plan.json are not documented; as G-07). Each call meets the helper's schema check first (apps/helper/src/schemas.ts validate,
+// as G-08): a stored INVALID_TOOL_INPUT compares success, error, code and details.errors[].path / code, not its reason text
+// (lane R G5 pending); a step is deferred only when the helper has no schema for its tool. Run by Author on D2 only;
+// implementers test it on synthetic folders (parity/g04-synthetic.ts).
 // Provisional choices, not Xapp parity: the IoU is the soft IoU Σmin / Σmax of the two coverage planes over the box holding
 // both paths' anchors and handles; a stored item id not learnt from a call is paired by span, else as the only unpaired shape.
 import { mkdir, realpath } from 'node:fs/promises';
@@ -21,6 +23,7 @@ import { createEditor } from '../apps/web/src/timeline/harness';
 import { item, setIdSource } from '../apps/web/src/timeline/model';
 import { shapeDetails } from '../apps/web/src/timeline/shape-tools';
 import { TOOLS } from '../apps/web/src/timeline/tools';
+import { TOOLS as HELPER_TOOLS, validate } from '../apps/helper/src/schemas';
 import type { RecordData } from '../apps/web/src/store/model';
 
 type Rec = { [key: string]: Json };
@@ -79,7 +82,8 @@ function compareCall(v: Rec, o: Rec): Diff[] {
   check('success', v.success, o.success);
   if ('error' in v || 'error' in o) check('error', v.error, o.error);
   if ('code' in v) check('code', v.code, o.code);
-  if ('message' in v) check('message', v.message, o.message);
+  // A schema refusal's reason text is the validator's wording (lane R G5 pending): its path and code are compared instead.
+  if ('message' in v && v.code !== 'INVALID_TOOL_INPUT') check('message', v.message, o.message);
   const errors = schemaErrors(v);
   if (errors) check('details.errors', errors, schemaErrors(o));
   return diffs;
@@ -87,6 +91,8 @@ function compareCall(v: Rec, o: Rec): Diff[] {
 
 // ---- Replay.
 const READS = new Set(['context', 'viewItemDetails']);
+/** The tools the helper serves a schema for (apps/helper/src/schemas.ts TOOLS). */
+const SCHEMAS = new Set(HELPER_TOOLS.map(t => t.name));
 const MASKS = 'not replayed: G-04 mask steps are compared by T12';
 const OWNERS: Record<string, string> = { captureFrame: 'this replay does not compare the frames (their naming and plan.json are not documented)' };
 export async function runG04(referenceDir: string, o: G04Options) {
@@ -127,15 +133,15 @@ export async function runG04(referenceDir: string, o: G04Options) {
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
         if (!read) {
-          const ours = e.call(tool, map.input(input) as RecordData) as unknown as Rec, vCall = own ? callResult(own) : undefined;
+          const args = map.input(input) as RecordData, ours = (validate(tool, args) ?? e.call(tool, args)) as unknown as Rec, vCall = own ? callResult(own) : undefined;
           remember();
           if (vCall) {
             learnCall(map, vCall, ours, known);
             const diffs = compareCall(map.translate(vCall) as Rec, ours);
             report.compared.push('call');
-            // Results §4 rule 1: INVALID_TOOL_INPUT is the schema validator's (T18); the direct-call handler refuses with its own code.
-            if (vCall.code === 'INVALID_TOOL_INPUT' && ours.success === false && ours.code !== 'INVALID_TOOL_INPUT') {
-              deferred = diffs; report.note = `schema refusal: Xapp INVALID_TOOL_INPUT, the direct-call handler ${String(ours.code ?? 'refused')} (T18 owns schema validation)`;
+            // Results §4 rule 1: a tool the helper has no schema for yet cannot be checked against Xapp's schema refusal.
+            if (vCall.code === 'INVALID_TOOL_INPUT' && !SCHEMAS.has(tool) && ours.success === false && ours.code !== 'INVALID_TOOL_INPUT') {
+              deferred = diffs; report.note = `schema refusal: Xapp INVALID_TOOL_INPUT, but the helper serves no schema for '${tool}' yet (T18); the direct-call handler ${String(ours.code ?? 'refused')}`;
             } else report.diffs.push(...diffs);
           }
         }
@@ -161,7 +167,7 @@ export async function runG04(referenceDir: string, o: G04Options) {
   const ious = all.flatMap(s => Object.values(s.iou ?? {})), minIou = ious.length ? Math.min(...ious) : null;
   const status = failed ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
   const report = { version: 1, golden: 'G-04', status, blockBase: stored.blockBase, steps: all.length, passed, failed, deferred, uncompared, minIou, threshold: MIN_IOU,
-    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (T18 schema validation), ${uncompared} uncompared (T12 mask steps, frames, or no stored result); ${ious.length} shape block(s) compared, minimum IoU ${minIou ?? '-'}`,
+    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (T12 mask steps, frames, or no stored result); ${ious.length} shape block(s) compared, minimum IoU ${minIou ?? '-'}`,
     notCompared: 'the mask steps (T12), the frames of captureFrame (naming and plan.json not documented), and everything in a stored read except its shape blocks (shapeType, closed, anchors, handle layout, filled area)',
     parts };
   await atomicJson(out, 'report.json', report);

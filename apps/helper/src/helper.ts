@@ -14,8 +14,8 @@ import type { Duplex } from 'node:stream';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { WebSocket, WebSocketServer } from 'ws';
-import { APP, CLOSE, CODE_TTL_MS, DEFAULT_PORT, DISCONNECTED_ERROR, LINK_ERRORS, LONG_TOOLS, NOT_CONNECTED_ERROR, PING_MS, PORT_RANGE, PROTOCOL, READ_ONLY, RESOURCE_QUIET_MS,
-  SERVED_TOOLS, STALL_MS, TIMEOUT_ERROR } from '../../web/src/agent/protocol';
+import { APP, CLOSE, CODE_TTL_MS, DEFAULT_PORT, DISCONNECTED_ERROR, LINK_ERRORS, LONG_TOOLS, NOT_CONNECTED_ERROR, NOTIFY_DEFAULTS, NOTIFY_EVENT, NOTIFY_LEVELS, PING_MS, PORT_RANGE, PROTOCOL,
+  readOnlyCall, RESOURCE_QUIET_MS, SERVED_TOOLS, STALL_MS, TIMEOUT_ERROR } from '../../web/src/agent/protocol';
 import type { HelperMessage, LinkError, ToolResult } from '../../web/src/agent/protocol';
 import { createMcpSession } from './mcp';
 import type { Link, McpSession } from './mcp';
@@ -171,7 +171,7 @@ export class Helper implements Link {
     if (!SERVED.has(tool)) return { success: false, error: `Unknown tool '${tool}'`, code: 'UNKNOWN_TOOL' };
     const invalid = validate(tool, input ?? {});
     if (invalid) return invalid as ToolResult;
-    if (READ_ONLY.has(tool) || LONG_TOOLS.has(tool)) return this.dispatch(tool, input ?? {}, session, opts.resource);
+    if (readOnlyCall(tool, input) || LONG_TOOLS.has(tool)) return this.dispatch(tool, input ?? {}, session, opts.resource);
     const run = this.chain.then(() => this.dispatch(tool, input ?? {}, session));
     this.chain = run.catch(() => {});
     return run;
@@ -383,8 +383,9 @@ export class Helper implements Link {
     const code = typeof m.code === 'string' ? m.code : '';
     if (!/^\d{6}$/.test(code)) return this.send(tab, linkError('PAIRING_CODE_INVALID'));
     if (m.offer === true) {
+      const shown = !!tab.offer && tab.offer.expires > Date.now(); // one terminal line per tab while its offer lives (T18a review r2 b)
       tab.offer = { code, expires: Date.now() + (this.options.codeTtlMs ?? CODE_TTL_MS) };
-      return this.log('An editor tab is waiting to pair: type the 6-digit code the editor shows, then Enter.');
+      return shown ? undefined : this.log('An editor tab is waiting to pair: type the 6-digit code the editor shows, then Enter.');
     }
     if (this.locked) return this.lockOut(tab);
     const c = this.code;
@@ -392,6 +393,7 @@ export class Helper implements Link {
       this.code = undefined;
       return c.expires <= Date.now() ? this.send(tab, linkError('PAIRING_CODE_EXPIRED')) : this.issue(tab);
     }
+    if (!this.pairing) return this.send(tab, linkError('PAIRING_CODE_INVALID')); // a miss counts only while a code waits (T18a review r2 a)
     if (++this.misses < MAX_CODE_MISSES) return this.send(tab, linkError('PAIRING_CODE_INVALID'));
     this.code = undefined;
     this.log('Too many wrong pairing codes: the code was cancelled. Type `code` for a new one.');
@@ -413,12 +415,22 @@ export class Helper implements Link {
     this.send(tab, linkError('TOKEN_REVOKED'));
     tab.ws.close(CLOSE.unauthorized, 'revoked');
   }
-  /** Resource notifications: only the active tab's item / track / transition changes, after a quiet period (Contract A). */
+  /** Resource notifications: only the active tab's item / track / transition changes, after a quiet period (Contract A).
+   *  A `notify` event from the active tab becomes MCP `notifications/message` for the sessions it names (all when none). */
   private onEvent(tab: Tab, name: unknown, data: unknown) {
+    if (name === NOTIFY_EVENT) return tab === this.active ? this.notify(data) : undefined;
     const parts = (data as { parts?: unknown })?.parts;
     if (tab !== this.active || name !== 'stateChanged' || !Array.isArray(parts) || !parts.some(p => RESOURCE_PARTS.has(p))) return;
     clearTimeout(this.quiet);
     this.quiet = setTimeout(() => { this.quiet = undefined; for (const s of this.sessions) s.changed(); }, this.options.quietMs ?? RESOURCE_QUIET_MS);
+  }
+  private notify(notice: unknown) {
+    const n = (notice && typeof notice === 'object' ? notice : {}) as Msg;
+    if (!('data' in n)) return;
+    const level = (NOTIFY_LEVELS as readonly string[]).includes(n.level) ? n.level : NOTIFY_DEFAULTS.level;
+    const logger = typeof n.logger === 'string' && n.logger ? n.logger : NOTIFY_DEFAULTS.logger;
+    const to = Array.isArray(n.sessions) ? new Set(n.sessions.map(String)) : undefined;
+    for (const s of this.sessions) if (!to || to.has(s.id() ?? 'default')) s.notify(level, logger, n.data);
   }
   private tick() {
     const stall = this.options.stallMs ?? STALL_MS;

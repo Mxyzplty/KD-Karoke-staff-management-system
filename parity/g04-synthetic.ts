@@ -5,7 +5,7 @@
 // κ = 0.5522847498 handles, star regular with R = min(w, h) / 2 and inner ratio 0.4, first vertex up) and results l.1325–l.1327
 // (metadata.shapeType, fullDetails {points, closed} in canvas px), not produced by the Cutframe code.
 // Provisional choices, not Xapp parity (the spec gives no value): the addShape success envelope `data {itemId, trackId}`, the
-// viewItemDetails envelope `data.results[]`, the schema refusal's text (only its path and code are compared, deferred to T18),
+// viewItemDetails envelope `data.results[]`, the schema refusal's text (only its path and code are compared),
 // the star's points stored at 0.1 px (so the area check, not exact anchors, decides it).
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -61,7 +61,7 @@ export async function writeSyntheticG04(dir: string, o: { blockBase?: 0 | 1 } = 
   add('A03', 'shape_ell', 'ellipse', 10, { shape: 'ellipse', bounds: { x: 0, y: 0, width: 400, height: 200 } }, ellipse(0, 0, 400, 200));
   add('A04', 'shape_star', 'star', 15, { shape: 'star', bounds: { x: 1000, y: 100, width: 320, height: 240 } }, star(1000, 100, 320, 240));
   add('A05', 'shape_custom', 'custom', 20, { points: CUSTOM }, CUSTOM);
-  // `hexagon` is not a preset: the schema refuses it (tickets T06 runtime fixture 5); deferred to T18 here.
+  // `hexagon` is not a preset: the helper's schema refuses it (tickets T06 runtime fixture 5).
   store('A06', 'addShape', { trackId: TRACK, timelineStart: 25, shape: 'hexagon', bounds: { x: 0, y: 0, width: 100, height: 100 } },
     { success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for addShape', message: '$.shape: must be one of rectangle, ellipse, triangle, pentagon, star, heart', details: { errors: [{ path: '$.shape', code: 'ENUM', message: 'must be one of rectangle, ellipse, triangle, pentagon, star, heart' }] } });
   // Remove the custom path's last point: 5 anchors left.

@@ -6,7 +6,7 @@
 // Provisional choices, not Xapp parity (the spec gives no value): the writeEffects success envelope
 // `data.items[{itemId, added, effects, effectsNote}]`; Xapp's block for a lut that received `.cube` text through the agent
 // (no parameters listed: lutData treated as internal, no lutName derived, since Xapp stores the text verbatim); the `error`
-// string of EFFECT_NOT_FOUND; the schema refusal's reason text (only its path and code are compared, and it is deferred to T18).
+// string of EFFECT_NOT_FOUND; the schema refusal's reason text (only its path and code are compared).
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Json } from './normalise';
@@ -70,12 +70,12 @@ export async function writeSyntheticG07(dir: string, o: { blockBase?: 0 | 1 } = 
   // Toggle and edit in one entry (contracts #29).
   stack[0] = fx('grayscale', 'Grayscale', 0, { amount: { value: 20 } }, false);
   write('E11', { effects: { grayscale_1: { enabled: false, params: { amount: 20 } } } }, () => ok([])); vid('E11');
-  // A schema refusal: deferred to T18; the read after it proves nothing changed.
+  // A schema refusal, refused by the helper's schema; the read after it proves nothing changed.
   write('E12', { add: 'x' }, () => ({ success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for writeEffects', message: '$.add: must be array', details: { errors: [{ path: '$.add', code: 'TYPE', message: 'must be array' }] } }));
   // R01: the read after E12, stored as @@SAME references to E11.vid's blocks (nothing changed since E11).
   files.set('R01', { tool_name: 'viewItemDetails', tool_input: { itemIds: [ITEM], include: ['effects'] }, result_text: text([`@@SAME:E11.vid#${base}`, `@@SAME:E11.vid.json#${base + 1}`]), notes: '' }); steps.push('R01');
-  // Registry reads (T18) and frames (not compared by this replay).
-  store('G00', 'getEffectDetails', { effectId: 'grayscale' }, { success: true, data: { id: 'grayscale', name: 'Grayscale' } });
+  // A registry read through the served path (its data layout is not compared: C4) and frames (not compared by this replay).
+  store('G00', 'getEffectDetails', { effectName: 'grayscale' }, { success: true, data: { id: 'grayscale', name: 'Grayscale' } });
   store('C00', 'captureFrame', { timestamps: [1.0167], quality: 'high' }, { success: true, data: { frames: 1 } });
 
   const calls = [steps];

@@ -397,11 +397,11 @@ describe('writeKeyframes: remaining refusals (error codes §6; provisional where
   });
   it('CONFLICTING_KEYFRAME_VALUE_MODES: message with the entry path (error codes §6)', () => {
     const { e, before } = fresh(), r = wk(e, { opacity: { add: [{ time: 1, value: 0.5, delta: 0.1 }] } });
-    refused(e, before, r, 'CONFLICTING_KEYFRAME_VALUE_MODES'); expect(r.message).toBe('[opacity.add[0]] provide at most one of value, delta, or factor. Omit all three to capture the current interpolated value.');
+    refused(e, before, r, 'CONFLICTING_KEYFRAME_VALUE_MODES'); expect(r.message).toBe('[add/update] provide at most one of value, delta, or factor. Omit all three to capture the current interpolated value.'); // T18 (C8 assertion-only edit): RC 9.2 (X01, X02): add and update entries are labelled [add/update]
   });
   it.each([['value', 'INVALID_KEYFRAME_VALUE'], ['delta', 'INVALID_KEYFRAME_DELTA'], ['factor', 'INVALID_KEYFRAME_FACTOR']])('%s that is not a finite number → %s', (mode, code) => {
     const { e, before } = fresh(), r = wk(e, { opacity: { add: [{ time: 1, [mode]: 'x' }] } });
-    refused(e, before, r, code); expect(r.message).toContain('[opacity.add[0]]');
+    refused(e, before, r, code); expect(r.message).toContain('[add/update]'); // T18 (C8 assertion-only edit): RC 9.2
   });
   it.each([-1, 'x', null])('INVALID_KEYFRAME_TIME for time %j (add) and for a bad remove time', t => {
     const { e, before } = fresh();
@@ -410,7 +410,7 @@ describe('writeKeyframes: remaining refusals (error codes §6; provisional where
   });
   it('INVALID_EASING lists the options (entry path); INVALID_BEZIER_HANDLE on an update entry reads "[add/update]" (INFERRED for update, X01 stores add only; RC 9.2 l.2727)', () => {
     const { e, before } = fresh(), r = wk(e, { opacity: { add: [{ time: 1, value: 0.5, easing: 'wobble' }] } });
-    refused(e, before, r, 'INVALID_EASING'); expect(r.message).toMatch(/^\[opacity\.add\[0\]\] easing 'wobble' not valid\. Options: /);
+    refused(e, before, r, 'INVALID_EASING'); expect(r.message).toMatch(/^\[add\/update\] easing 'wobble' not valid\. Options: /); // T18 (C8 assertion-only edit): RC 9.2 (X01, X02)
     const h = wk(e, { opacity: { update: [{ time: 1, value: 0.5, outHandle: [2, 0] }] } });
     refused(e, before, h, 'INVALID_BEZIER_HANDLE'); expect(h.message, 'update entry: [add/update] is inferred for update (lane R via lane A 12:16)').toBe('[add/update] outHandle must be [x, y] with x from 0 to 1 and y from -100 to 100.');
   });

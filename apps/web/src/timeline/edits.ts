@@ -89,6 +89,7 @@ export function writeKeyframes(doc: ProjectDocument, args: RecordData): RecordDa
     if (!ops || typeof ops !== 'object' || !OPS.some(o => ops[o] !== undefined)) refuse('EMPTY_OPS', 'No ops provided', `No ops provided for '${p}'.`);
     for (const o of OPS) if (ops[o] !== undefined && !Array.isArray(ops[o]))
       fail('INVALID_TOOL_INPUT', 'Invalid input for writeKeyframes', { message: `$.payload.${p}.${o}: must be array`, data: { details: { errors: [{ path: `$.payload.${p}.${o}`, code: 'TYPE', message: 'must be array' }] } } });
+    // Xapp labels add and update entries "[add/update]" (RC 9.2, G-02 X01 and X02); replace keeps its path (not stored).
     for (const o of ['replace', 'add', 'update'] as const) (ops[o] ?? []).forEach((e: RecordData, n: number) => {
       // Xapp prefixes add and update refusals "[add/update]" (RC 9.2 l.2727–2728) and replace refusals "[replace]" (lane R raw
       // read, 26 Nov (D127)); effect and mask entries keep the entry path, their prefix is not recorded (open; lane A 12:37).

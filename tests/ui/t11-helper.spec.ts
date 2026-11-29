@@ -19,7 +19,7 @@ import { createProject, guard, richDoc, skipTour } from './t02-support';
 
 test.use({ viewport: { width: 1400, height: 900 } });
 const LINK_KEY = 'cutframe:agent-link:v1';
-const NEVER_READ = "You haven't read the timeline in this session. The current state is attached and the timeline now counts as fresh; retry the call.";
+const NEVER_READ = "Operation not applied — you haven't read this scope this session. Current 'timeline' state attached below; the scope is now marked fresh, so retry your operation with the new info."; // T18 (C8 assertion-only edit): RC 8.1 H6
 const ID = /^transition_[a-z0-9]{10}$/;
 const WRAP = { basis: 'observed_net_changes_during_call', timeUnit: 'seconds', detailsOmitted: true, readBack: 'Use context or viewItemDetails for changed fields not included in these summaries, or for truncated text.' };
 

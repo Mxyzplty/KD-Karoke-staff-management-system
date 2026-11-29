@@ -5,10 +5,10 @@
 // block of §2, error codes l.163–166 and tickets T04 (G-02 boundary outcomes), not produced by the Cutframe code.
 // writeKeyframes results are stored in Xapp's flat envelope, with no `data`: ops and resolvedKeyframes at the top level,
 // and `current` as the `source` of an entry with no value, delta or factor (lane R raw read, 26 Nov (D127)).
-// Provisional choices, not Xapp parity (the spec gives no value): the `source` labels value / delta / factor of
+// Provisional choices, not Xapp parity (the spec gives no value): the `source` labels value / delta / factor / hold of
 // resolvedKeyframes; the `error` strings of INVALID_BEZIER_HANDLE and TIME_OUT_OF_BOUNDS; a bezier easing
-// read back as the input object; the reason text of the schema refusals (only their path and code are compared, and
-// only on the emulated TYPE case; the others are deferred to T18). The `message` strings of K61 / K62 ("[add/update] …")
+// read back as the input object; the reason text of the schema refusals (the replay compares their path and code, through
+// the helper's schema check). The `message` strings of K61 / K62 ("[add/update] …")
 // and T05 ("Keyframe at <t>s is outside clip bounds …") are Xapp's forms (RC 9.2 l.2727–2729), no longer provisional.
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -88,10 +88,10 @@ export async function writeSyntheticG02(dir: string, o: { blockBase?: 0 | 1; set
   kfs.blur = curve(0, kf(0, 0, 'linear', { outHandle: [0.25, 0.1] }), kf(4, 10, 'linear', { inHandle: [0.25, 1] })); vid('K60');
   write('K61', { blur: { add: [{ time: 2, value: 5, outHandle: [1.5, 0] }] } }, { success: false, code: 'INVALID_BEZIER_HANDLE', error: 'Invalid bezier handle', message: '[add/update] outHandle must be [x, y] with x from 0 to 1 and y from -100 to 100.' }); vid('K61');
   write('K62', { blur: { add: [{ time: 12, value: 5 }] } }, { success: false, code: 'TIME_OUT_OF_BOUNDS', error: 'Keyframe time out of bounds', message: '[add/update] keyframe at 12s outside item bounds (0s - 10s).' }); vid('K62');
-  // A schema refusal (§6: an empty operation object is MINPROPERTIES): deferred to T18; the next read proves nothing changed.
+  // A schema refusal (§6: an empty operation object is MINPROPERTIES), refused by the helper's schema; the next read proves nothing changed.
   write('K70', { positionY: {} }, SCHEMA('writeKeyframes', '$.payload.positionY', 'MINPROPERTIES', 'must NOT have fewer than 1 properties'));
   store('R01', 'viewItemDetails', { itemIds: [ITEM] }, details(), 'blocks');
-  // The one schema refusal the handler emulates (a non-array operation, TYPE): compared in full.
+  // A schema refusal the handler also emulates (a non-array operation, TYPE); the helper's schema answers it first.
   write('K72', { positionY: { add: 'x' } }, SCHEMA('writeKeyframes', '$.payload.positionY.add', 'TYPE', 'must be array')); vid('K72');
   if (o.frames) store('C00', 'captureFrame', { timestamps: [0, 0.5], quality: 'high' }, { success: true, data: { frames: 2 } });
 
