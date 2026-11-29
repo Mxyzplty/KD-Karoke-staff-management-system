@@ -8,6 +8,8 @@ import type { Asset, RecordData } from '../apps/web/src/store/model';
 import type { Draw } from '../apps/web/src/render/model';
 import { mediaError } from '../apps/web/src/media/codes';
 import { clearSources, imageBitmap, picture, readyImage } from '../apps/web/src/render/sources';
+import { composite } from '../apps/web/src/render/compositor';
+import type { Source } from '../apps/web/src/render/compositor';
 
 const work = vi.hoisted(() => ({ softwareImage: vi.fn(), makeProxy: vi.fn(), makeThumbnails: vi.fn(), makeWaveform: vi.fn(), analysisFrames: vi.fn(), analysisPcm: vi.fn(), analysisAudio: vi.fn(), cutRange: vi.fn() }));
 vi.mock('../apps/web/src/media/work', () => ({ ...work, POSTER_QUALITY: 0.9, THUMB_MAX: 320, fitBox: vi.fn() }));
@@ -15,7 +17,7 @@ vi.mock('../apps/web/src/media/probe', () => ({ probeMedia: vi.fn() }));
 vi.mock('../apps/web/src/media/resolver', () => ({ resolveSource: vi.fn(), usesProxy: () => false }));
 vi.mock('../apps/web/src/mg/frames', () => ({ clearGraphics: vi.fn(), graphicPicture: vi.fn() }));
 vi.mock('../apps/web/src/render/decoder-pool', () => ({ decodeFrame: vi.fn(), transientDecodeError: () => false }));
-vi.mock('../apps/web/src/render/model', () => ({ isStackedAlpha: () => false }));
+vi.mock('../apps/web/src/render/model', async importOriginal => ({ ...await importOriginal<typeof import('../apps/web/src/render/model')>(), isStackedAlpha: () => false }));
 
 class FakeWorker {
   static made: FakeWorker[] = [];
@@ -37,6 +39,8 @@ const bitmapOf = (width: number, height: number) => ({ width, height, close: vi.
 
 let stored: Blob, read: ReturnType<typeof vi.fn>, readRow: ReturnType<typeof vi.fn>, store: ProjectStore, createBitmap: ReturnType<typeof vi.fn>;
 const canvas = { width: 64, height: 96 };
+/** The worker's `self`: media.worker.ts sets onmessage on it at its first import, so every test that runs the op shares it. */
+const self = { onmessage: null as ((e: { data: unknown }) => Promise<void>) | null, postMessage: vi.fn() };
 beforeEach(() => {
   FakeWorker.made = [];
   stored = new Blob(['tiled heic bytes']);
@@ -92,10 +96,62 @@ describe('T34 a worker failure is the failed image, with the same capture failur
     expect(await picture(store, draw, undefined)).toBe('failed');
     expect(FakeWorker.made).toHaveLength(1); expect(work.softwareImage).not.toHaveBeenCalled();
   });
+
+  // Lane A 20:27: every failure caught inside the worker gives the main-thread code (failure(), render/sources.ts l.109-110: a
+  // StoreError keeps its code, anything else is DECODE_ERROR with its message); a crash (onerror) has no main-thread counterpart
+  // and is EXTRACTION_FAILED (system_error, retry). Each row runs sources.ts -> worker-client.ts -> media.worker.ts, the fake
+  // Worker's job relayed to the real op; the expected failures are literals from the codes.ts rows.
+  /** Each fillRect composite() makes for one source, with the fillStyle in force (the recording ctx of t06-render-model.test.ts). */
+  function fills(source: Source) {
+    const state: Record<string | symbol, unknown> = {}, calls: { rect: unknown[]; style: unknown }[] = [];
+    const ctx = new Proxy({}, {
+      get: (_t, k) => k in state ? state[k] : (...a: unknown[]) => { if (k === 'fillRect') calls.push({ rect: a, style: state.fillStyle }); },
+      set: (_t, k, v) => { state[k] = v; return true; },
+    }) as unknown as CanvasRenderingContext2D;
+    const boxed = { ...draw, box: { W: 64, H: 96 }, alpha: 1, blend: 'source-over', matrix: [1, 0, 0, 1, 0, 0], radius: 0, effects: [] } as unknown as Draw;
+    composite(ctx, [boxed], [source], { width: 64, height: 96 }, 'clear');
+    return calls;
+  }
+  /** The failed decode's cache entry (T29: 'failed' kept per asset with its error, no second decode) and its draw: the preview
+   *  'failed' and the capture { failed } both fill the box with MISSING_MEDIA #374151 (compositor.ts content(), isFailed). */
+  async function settledFailure(pending: Promise<ImageBitmap | 'failed'>, worker: FakeWorker, want: ReturnType<typeof expected>) {
+    expect(await pending).toBe('failed'); expect(readyImage(item())).toBe('failed'); expect(worker.terminated).toBe(1);
+    const again = imageBitmap(store, { ...item(), id: 'image-two' });
+    expect(again).toBe(pending); expect(await again).toBe('failed');
+    const captured = await picture(store, draw, undefined, 'capture'), previewed = await picture(store, draw, undefined);
+    expect(captured).toEqual(want); expect(previewed).toBe('failed');
+    for (const source of [previewed, captured]) expect(fills(source)).toEqual([{ rect: [0, 0, 64, 96], style: '#374151' }]);
+    await flush(); expect(FakeWorker.made).toHaveLength(1); expect(read).toHaveBeenCalledTimes(1);
+  }
+  it.each([
+    { label: '(a) a MediaError', thrown: () => mediaError('CORRUPT_FILE', 'The HEIC grid is cut short.'), thrownCode: 'CORRUPT_FILE',
+      want: expected('CORRUPT_FILE', 'user_error', 'user_fixable', 'The HEIC grid is cut short.') },
+    { label: '(b) a DOMException with a numeric code', thrown: () => new DOMException('The canvas could not be made.', 'InvalidStateError'), thrownCode: 11,
+      want: expected('DECODE_ERROR', 'system_error', 'our_bug', 'The canvas could not be made.') },
+    { label: '(b) an error with an errno name', thrown: () => Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT', errno: -2 }), thrownCode: 'ENOENT',
+      want: expected('DECODE_ERROR', 'system_error', 'our_bug', 'ENOENT: no such file or directory') },
+  ])('$label thrown in the worker decode, end to end: failed, cached, the main-thread capture failure, the grey fill', async ({ thrown, thrownCode, want }) => {
+    const error = thrown();
+    expect((error as { code?: unknown }).code).toBe(thrownCode);
+    work.softwareImage.mockRejectedValue(error);
+    vi.stubGlobal('self', self); await import('../apps/web/src/media/media.worker');
+    const pending = imageBitmap(store, item()), worker = await job();
+    expect(worker?.sent).toHaveLength(1);
+    self.postMessage.mockReset().mockImplementation((m: unknown) => worker!.onmessage!({ data: m }));
+    await self.onmessage!({ data: worker!.sent[0] });
+    expect(work.softwareImage).toHaveBeenCalledExactlyOnceWith(stored, 6);
+    await settledFailure(pending, worker!, want);
+  });
+  it('(c) the worker crashes (onerror): EXTRACTION_FAILED (system_error, retry), failed, cached, the grey fill', async () => {
+    const pending = imageBitmap(store, item()), worker = await job();
+    expect(worker?.sent).toHaveLength(1);
+    worker!.onerror!({ message: 'Uncaught RangeError: Array buffer allocation failed' });
+    expect(work.softwareImage).not.toHaveBeenCalled();
+    await settledFailure(pending, worker!, expected('EXTRACTION_FAILED', 'system_error', 'retry', 'Uncaught RangeError: Array buffer allocation failed'));
+  });
 });
 
 describe('T34 the media worker op', () => {
-  const self = { onmessage: null as ((e: { data: unknown }) => Promise<void>) | null, postMessage: vi.fn() };
   beforeEach(() => { self.postMessage.mockReset(); vi.stubGlobal('self', self); });
   it('calls softwareImage(blob, orientation) once and posts the ImageBitmap in the transfer list', async () => {
     await import('../apps/web/src/media/media.worker');
