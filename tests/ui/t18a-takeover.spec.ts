@@ -21,10 +21,13 @@ const cleanups: (() => unknown | Promise<unknown>)[] = [];
 const leaks: { page: Page; list: string[] }[] = [];
 /** Every page this test opens gets the loopback-only request guard, checked in afterEach. */
 async function watch(page: Page) { leaks.push({ page, list: guard(page) }); await skipTour(page); return page; }
-test.beforeEach(async ({ page }) => { await watch(page); });
-test.afterEach(async () => {
+/** Contexts open before the test (the fixture's own among them); afterEach checks the test left no more behind. */
+let contextsBefore = 0;
+test.beforeEach(async ({ page, browser }) => { contextsBefore = browser.contexts().length; await watch(page); });
+test.afterEach(async ({ browser }) => {
   while (cleanups.length) await cleanups.pop()!();
   for (const { list } of leaks.splice(0)) expect(list, 'requests that left localhost').toEqual([]);
+  expect(browser.contexts().length, 'browser contexts the test opened and left open').toBe(contextsBefore);
 });
 
 async function helperUp(options: ConstructorParameters<typeof Helper>[0] = {}) {
