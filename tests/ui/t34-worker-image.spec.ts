@@ -43,8 +43,9 @@ for (const subject of SUBJECTS) test(`T34 AC2 ${subject.key}: imageBitmap() equa
     if (product.width !== main.width || product.height !== main.height) return { failed: false as const, product: size(product), main: size(main), differing: -1, first: -1 };
     const a = rgba(product), b = rgba(main); let differing = 0, first = -1;
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) { differing++; if (first < 0) first = i; }
+    const result = { failed: false as const, product: size(product), main: size(main), differing, first };
     main.close();
-    return { failed: false as const, product: size(product), main: size(main), differing, first };
+    return result;
   }, asset.id);
   console.log(`T34 ${subject.key}: ${JSON.stringify(r)}`);
   expect(r.failed, 'imageBitmap() decoded the good file').toBe(false);
