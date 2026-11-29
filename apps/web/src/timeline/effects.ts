@@ -246,18 +246,27 @@ export function writeEffects(doc: ProjectDocument, args: RecordData): RecordData
   return written(ids, plans);
 }
 function written(ids: unknown[], plans: Plan[]): RecordData {
-  const ops: string[] = []; // the one-item message's "<instanceId> <op>" entries, in the order they run
+  // Per item, in the order they run (RC 10.8): edits ("params", "enable" / "disable", joined with "+"), removes, adds.
+  // An edit that sets neither params nor enabled adds no op (D26 default).
+  const results: { itemId: string; ops: { effectId: string | undefined; op: string }[] }[] = [];
   const items = plans.map(({ i, edits, removes, adds }) => {
-    for (const { e } of edits) ops.push(`${agentIdOf(i, e.id)} update`);
-    for (const e of removes) ops.push(`${agentIdOf(i, e.id)} remove`);
+    const ops: { effectId: string | undefined; op: string }[] = [];
+    for (const { e, params, enabled } of edits) {
+      const op = [Object.keys(params).length ? 'params' : '', enabled === undefined ? '' : enabled ? 'enable' : 'disable'].filter(Boolean).join('+');
+      if (op) ops.push({ effectId: agentIdOf(i, e.id), op });
+    }
+    for (const e of removes) ops.push({ effectId: agentIdOf(i, e.id), op: 'remove' });
     for (const { e, params, enabled } of edits) { setParams(e, params); if (enabled !== undefined && (e.enabled !== false) !== enabled) e.enabled = enabled; }
     if (removes.size) store(i, effectStack(i).filter(e => !removes.has(e)));
     const added = adds.map(a => appendEffect(i, a.effectId, a.params).id).map(id => agentIdOf(i, id));
-    ops.push(...added.map(id => `${id} add`));
+    ops.push(...added.map(effectId => ({ effectId, op: 'add' })));
+    results.push({ itemId: i.id, ops });
     return { itemId: i.id, added, ...effectsBlock(i) };
   });
-  // Xapp's text (RC 9.2, G-07): "Applied effect patch to 3 items atomically"; one item, one add: "writeEffects: <id> add".
-  // Not stored: update and remove (named like writeKeyframes' "add/update"), several entries (joined with ", ").
-  const n = items.length;
-  return { success: true, message: n === 1 ? `writeEffects: ${ops.join(', ')}` : `Applied effect patch to ${n} items atomically`, data: { itemIds: ids, items } };
+  // Xapp's texts (RC 10.8, G-07 / G-13): one item, one op "writeEffects: <effectId> <op>"; one item, several ops
+  // "writeEffects: <n> ops on <itemId>"; several items "Applied effect patch to <n> items atomically", per-item ops under
+  // `data.results` (entry shape a D26 default).
+  const n = items.length, one = results[0]?.ops ?? [];
+  const message = n > 1 ? `Applied effect patch to ${n} items atomically` : one.length === 1 ? `writeEffects: ${one[0].effectId} ${one[0].op}` : `writeEffects: ${one.length} ops on ${results[0].itemId}`;
+  return { success: true, message, data: { itemIds: ids, items, ...(n > 1 ? { results } : {}) } };
 }

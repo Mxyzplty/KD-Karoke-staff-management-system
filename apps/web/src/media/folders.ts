@@ -29,13 +29,16 @@ export const folderPermission = async (h: FileSystemDirectoryHandle): Promise<Pe
 export const reconnectFolder = async (h: FileSystemDirectoryHandle) => { await (h as unknown as ReadPermission).requestPermission?.({ mode: 'read' }); };
 const granted = async (h: FileSystemDirectoryHandle) => await folderPermission(h) === 'granted';
 const kindOf = (name: string, type = ''): Kind => mediaKind(name, type) ?? 'other';
+// RC 10.3 B1/B2: an agent-tool file's kind is its MIME type prefix, else one of Xapp's extensions, else other.
+const EXT: Record<string, Kind> = Object.fromEntries([['video', 'mp4 mov avi webm mkv m4v'], ['image', 'png jpg jpeg gif webp heic'], ['audio', 'mp3 wav aac m4a ogg flac']].flatMap(([k, list]) => list.split(' ').map(e => [e, k as Kind])));
+export const fileKind = (file: { name: string; type: string }): Kind => { const t = file.type.split('/')[0]; return t === 'video' || t === 'image' || t === 'audio' ? t : EXT[file.name.split('.').pop()!.toLowerCase()] ?? 'other'; };
 async function resolveDir(store: ProjectStore, path: string, forImport: boolean): Promise<{ dir: FileSystemDirectoryHandle; segments: string[]; folder: string } | DirError> {
   const parsed = parseAllowedPath(path);
   if ('error' in parsed) return parsed;
   const all = await folders(store);
   if (!all.length) return { error: 'allowed_dir_not_configured', message: 'No allowed directory is configured on this device. The user can connect one in Settings → External Agent.' };
   const record = all.find(f => f.name === parsed.folder);
-  if (!record) return forImport ? { error: 'folder_not_found', message: `Path must start with one of the configured folder names (${all.map(f => f.name).join(', ')}).` }
+  if (!record) return forImport ? { error: 'folder_not_found', message: parsed.folder ? `No allowed folder named "${parsed.folder}". Configured: ${all.map(f => f.name).join(', ')}.` : `Path must start with one of the configured folder names (${all.map(f => f.name).join(', ')}).` }
     : { error: 'folder_not_found', message: `No allowed folder named "${parsed.folder}" on this device. Configured: ${all.map(f => f.name).join(', ')}.` };
   if (!await granted(record.handle)) return forImport ? { error: 'folder_permission_denied', message: `Permission to read "${record.name}" was revoked. User can reconnect in Settings.` }
     : { error: 'allowed_dir_permission_denied', message: `Permission to read "${record.name}" was revoked. The user can reconnect in Settings → External Agent.` };
@@ -79,19 +82,22 @@ export async function listAllowedDir(store: ProjectStore, path = '', filter: Kin
   return { success: true, path: base, entries, truncated };
 }
 /** Import files as project footage (always `footage`); per-path failures sit in `failed[]` of a successful result (shape RP). */
-export async function importFromAllowedDir(store: ProjectStore, projectId: string | null, paths: string[], options: IngestOptions = {}): Promise<{ success: true; imported: string[]; failed: { path: string; error: string; message: string }[] } | ({ success: false } & DirError)> {
+export async function importFromAllowedDir(store: ProjectStore, projectId: string | null, paths: string[], options: IngestOptions = {}): Promise<{ success: true; imported: { path: string; status: 'queued' }[]; failed: { path: string; error: string; message: string }[] } | ({ success: false } & DirError)> {
   if (!paths?.length) return { success: false, error: 'no_paths', message: 'No paths provided.' };
   if (!projectId) return { success: false, error: 'no_project', message: 'No project is open. Open a project in the editor first.' };
   const failed: { path: string; error: string; message: string }[] = [], files: { path: string; file: File }[] = [];
   for (const path of paths) {
     const resolved = await resolveDir(store, path, true);
     if ('error' in resolved) { failed.push({ path, ...resolved }); continue; }
-    if (!resolved.segments.length) { failed.push({ path, error: 'path_not_a_file', message: `'${path}' is a directory, not a file.` }); continue; }
+    if (!resolved.segments.length) { failed.push({ path, error: 'path_not_a_file', message: 'Empty path is not a file.' }); continue; }
+    // RC 11.5 Q3: a parent failure quotes the whole parent sub-path, a last-segment failure the whole file sub-path.
     let dir = resolved.dir;
+    const sub = resolved.segments.join('/'), parent = resolved.segments.slice(0, -1).join('/');
     try {
-      for (const [i, segment] of resolved.segments.slice(0, -1).entries()) dir = await dir.getDirectoryHandle(segment).catch(e => {
+      for (const segment of resolved.segments.slice(0, -1)) dir = await dir.getDirectoryHandle(segment).catch(e => {
         // A file where a folder is expected is path_traversal_blocked on import (error codes §11, a Xapp quirk).
-        if ((e as DOMException).name === 'TypeMismatchError') throw Object.assign(new Error('file'), { code: 'path_traversal_blocked', shown: [resolved.folder, ...resolved.segments.slice(0, i + 1)].join('/') });
+        if ((e as DOMException).name === 'TypeMismatchError') throw Object.assign(new Error('file'), { code: 'path_traversal_blocked' });
+        if ((e as DOMException).name === 'NotFoundError') throw Object.assign(new Error('missing'), { code: 'directory_missing' });
         throw e;
       });
       const name = resolved.segments.at(-1)!;
@@ -100,18 +106,20 @@ export async function importFromAllowedDir(store: ProjectStore, projectId: strin
         throw e;
       });
       const file = await handle.getFile();
-      if (kindOf(file.name, file.type) === 'other') { failed.push({ path, error: 'unsupported_type', message: `Cutframe only imports video, image, and audio files (got ${file.type || file.name.split('.').pop()}).` }); continue; }
+      if (fileKind(file) === 'other') { failed.push({ path, error: 'unsupported_type', message: `Cutframe only imports video, image, and audio files (got ${file.type || 'unknown type'}).` }); continue; }
       files.push({ path, file });
     } catch (e) {
-      const err = e as DOMException & { code?: string; shown?: string };
-      if (err.code === 'path_not_a_file') failed.push({ path, error: 'path_not_a_file', message: `'${path}' is a directory, not a file.` });
-      else if (err.code === 'path_traversal_blocked') failed.push({ path, error: 'path_traversal_blocked', message: `'${err.shown}' is a file, not a directory.` });
-      else if (err.name === 'NotFoundError' || err.name === 'TypeMismatchError') failed.push({ path, error: 'file_not_found', message: `File '${path}' not found.` });
-      else failed.push({ path, error: 'file_read_failed', message: 'Failed to read file from allowed directory.' });
+      const err = e as DOMException & { code?: string };
+      if (err.code === 'path_not_a_file') failed.push({ path, error: 'path_not_a_file', message: `'${sub}' is a directory, not a file.` });
+      else if (err.code === 'path_traversal_blocked') failed.push({ path, error: 'path_traversal_blocked', message: `'${parent}' is a file, not a directory.` });
+      else if (err.code === 'directory_missing') failed.push({ path, error: 'file_not_found', message: `Directory '${parent}' not found.` });
+      else if (err.name === 'NotFoundError') failed.push({ path, error: 'file_not_found', message: `File '${sub}' not found.` });
+      else failed.push({ path, error: 'file_read_failed', message: err.message || 'Failed to read file from allowed directory.' });
     }
   }
   if (!files.length) return { success: true, imported: [], failed };
   const result = await uploadToProject(store, projectId, files.map(f => f.file), { ...options, source: { kind: 'allowed-dir' } });
-  for (const f of result.failed) failed.push({ path: files.find(x => x.file === f.file)!.path, error: 'upload_rejected', message: `Upload rejected: ${f.error.message}` });
-  return { success: true, imported: result.assets.map(a => a.id), failed };
+  for (const f of result.failed) failed.push({ path: files.find(x => x.file === f.file)!.path, error: 'upload_rejected', message: 'Upload rejected (quota, tier limit, or duplicate). See app for details.' });
+  // RC 10.3 B2/B3: the handler answers with the queued paths, never asset ids.
+  return { success: true, imported: files.filter(x => !result.failed.some(f => f.file === x.file)).map(x => ({ path: x.path, status: 'queued' as const })), failed };
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T18 setStatus line and the shell agent badge in Chromium (test writer TB). Oracles: contracts §2 setStatus (one status line;
 // each call replaces it; `done` marks the work finished and the line clears soon after), §3h item 46, results §2 setStatus
-// (Cutframe shape {success, status:{label, detail?, done}}; UI state only), and the T18a request R1 (the shell's agent badge
+// (UI state only; RC 10.4 C3: Xapp's {success, ui:{event:'STATUS', payload:{source:'agent', label, detail|null, done}}}), and the
+// T18a request R1 (the shell's agent badge
 // wired to agent/link.ts: data-status follows the link). The clear delay is ours (reads.ts STATUS_DONE_MS, 4 s).
 // Pattern from tests/ui/t18a-tools.spec.ts: a real helper, a paired tab, a real MCP client.
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -62,7 +63,7 @@ test('setStatus draws the status line; each call replaces it (label and quieter 
   await expect(page.getByTestId('agent-status')).toHaveCount(0); // no line before the first call
 
   const first = await call('setStatus', { label: 'Cutting the intro', detail: 'step 2 of 5' });
-  expect(first.body).toEqual({ success: true, status: { label: 'Cutting the intro', detail: 'step 2 of 5', done: false } });
+  expect(first.body).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Cutting the intro', detail: 'step 2 of 5', done: false } } });
   const line = page.getByTestId('agent-status');
   await expect(line).toBeVisible();
   await expect(page.getByTestId('agent-status-label')).toHaveText('Cutting the intro');

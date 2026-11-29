@@ -40,10 +40,14 @@ export function renamedName(name: string, taken: Set<string>): string {
 }
 export type ParsedPath = { folder: string; segments: string[] };
 export type PathError = { error: 'path_traversal_blocked'; message: string };
-/** `<folder-name>/<sub/path>`: forward slashes only, relative, no `.` or `..` segment. Messages are §11's. */
+/**
+ * `<folder-name>/<sub/path>`, checked in Xapp's order (RC 10.3 B1): no leading `/` or `\`, then no `\` at all, then no
+ * `.` or `..` segment. No drive or scheme check: `C:/x` is folder "C:" and ends as folder_not_found, since every lookup
+ * goes through a granted directory handle. Messages are §11's.
+ */
 export function parseAllowedPath(path: string): ParsedPath | PathError {
+  if (path.startsWith('/') || path.startsWith('\\')) return { error: 'path_traversal_blocked', message: 'Path must be relative to the allowed directory.' };
   if (path.includes('\\')) return { error: 'path_traversal_blocked', message: 'Use forward slashes only.' };
-  if (path.startsWith('/') || /^[a-zA-Z]:/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path)) return { error: 'path_traversal_blocked', message: 'Path must be relative to the allowed directory.' };
   const parts = path.split('/');
   if (parts.some(p => p === '.' || p === '..')) return { error: 'path_traversal_blocked', message: 'Path cannot contain `..` or `.`.' };
   const clean = parts.filter(Boolean);

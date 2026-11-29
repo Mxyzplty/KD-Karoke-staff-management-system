@@ -98,7 +98,7 @@ describe('Lane A 02:49: tab schema failures return the helper INVALID_TOOL_INPUT
     let result: ToolResult | undefined;
     expect(() => { result = handler(w.ctx, args); }).not.toThrow();
     expect(result).toEqual({ success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: `${path}: ${reason}`,
-      details: { errors: [{ path, code, message: reason }] } });
+      details: { errors: [{ path, code, message: reason, ...(tool === 'browsePresets' ? { details: null } : {}) }] } }); // T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail (browsePresets only, not applyPreset)
     expect(JSON.stringify(w.doc)).toBe(before); expect(w.bus.undoStack).toHaveLength(0); expect(w.bus.redoStack).toHaveLength(0);
   });
   it('several errors are preserved and their sentences are joined with semicolon-space (no undocumented ordering pinned)', () => {

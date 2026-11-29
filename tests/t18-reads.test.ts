@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T18 reads group (apps/web/src/agent/tools/reads.ts), test writer TB. Oracles:
 // - agent tool results §2 listEffects (grouped ids, catalogue order, empty `data:{}` for an unsupported itemType), §2 setStatus
-//   (Cutframe shape `{success, status:{label, detail?, done}}`, missing/empty label → INVALID_TOOL_INPUT);
+//   (missing/empty label → INVALID_TOOL_INPUT); RC 10.4 C3: Xapp's result `{success, ui:{event:'STATUS', payload:{source:'agent',
+//   label, detail (null when not given), done}}}`;
 // - results §4 rule 2 (getEffectDetails without a name: Xapp's code-less "Missing effect name", our code added) and the §4 table
 //   (getEffectDetails unknown name → success; editMotionGraphic patchCode with no match → Cutframe fails), rule 6 (captureFrame
 //   answers content blocks);
 // - contracts §2 captureFrame (at most 5 timestamps, default the playhead, times inside the composition), §2 setStatus (value,
 //   not a log: each call replaces the line; done clears soon after), §3h item 46, §3b item 5 and §4 (getMotionGraphicCode =
 //   editMotionGraphic view, editMotionGraphicCode = patchCode);
-// - error codes TIME_OUT_OF_RANGE, STRING_NOT_FOUND (text "The text to replace was not found in the <part>. …"), PROJECT_UNAVAILABLE.
+// - error codes TIME_OUT_OF_RANGE, STRING_NOT_FOUND, PROJECT_UNAVAILABLE; RC 10.4 C2 (captureFrame: a failed frame becomes a
+//   trailing "Frame at <t>s failed: <msg>" block, all failing is CAPTURE_FAILED "All captures failed: …"); RC 10.6 / 11.6
+//   (editMotionGraphicCode: "<SECTION> updated successfully" + replacedCount, Xapp's "String not found" miss with details).
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Executor } from '../apps/web/src/agent/executor';
 import type { Call } from '../apps/web/src/agent/executor';
@@ -146,9 +149,34 @@ describe('t18 reads: captureFrame (contracts §2 captureFrame; results §4 rule 
     // Every out-of-range time is listed, joined with ", ".
     expect(await h('captureFrame', { timestamps: [-1, 2, 99] }, ctxOf(e.runtime))).toEqual({ success: false, code: 'TIME_OUT_OF_RANGE', error: 'Timestamps out of range (0–12.00s): -1, 99' });
   });
-  it('more than 5 timestamps is refused (G-02: at most 5)', async () => {
-    const e = empty();
-    expect(await h('captureFrame', { timestamps: [0, 0, 0, 0, 0, 0] }, ctxOf(e.runtime))).toMatchObject({ success: false, code: 'INVALID_TOOL_INPUT' });
+  /** Each frame draws one canvas and reads one blob; `fail[i]` makes the i-th read-back throw with that text. */
+  const failing = (fail: (string | undefined)[]) => {
+    let n = 0;
+    const ctx2d = new Proxy({}, { get: (_t, k) => k === 'canvas' ? {} : () => undefined, set: () => true });
+    vi.stubGlobal('OffscreenCanvas', class { constructor(public width: number, public height: number) {} getContext() { return ctx2d; }
+      async convertToBlob() { const m = fail[n++]; if (m) throw new Error(m); return new Blob([JPEG], { type: 'image/jpeg' }); } });
+  };
+  it('a frame that fails: success, the other frames kept, then "Frame at <t>s failed: <msg>" as a trailing block (RC 10.4 C2)', async () => {
+    failing([undefined, 'b']);
+    const r = await h('captureFrame', { timestamps: [0, 1] }, ctxOf(empty().runtime));
+    expect(r).toEqual({ success: true, content: [IMAGE, { type: 'text', text: 'Frame at 0s' }, { type: 'text', text: 'Frame at 1s failed: b' }] });
+  });
+  it('every frame failing: CAPTURE_FAILED "All captures failed: <warnings joined by ; >"', async () => {
+    failing(['a', 'b']);
+    expect(await h('captureFrame', { timestamps: [0, 1] }, ctxOf(empty().runtime))).toEqual({ success: false, code: 'CAPTURE_FAILED', error: 'All captures failed: Frame at 0s failed: a; Frame at 1s failed: b' });
+  });
+  it('capture.ts: no timestamps gives requestedCount 1 (the playhead)', async () => {
+    const e = empty(), { captureFrame } = await import('../apps/web/src/render/capture');
+    const r = await captureFrame({ store: { row: async () => undefined, media: async () => undefined } as Any, doc: e.runtime.bus.doc, asset: id => e.runtime.assets.get(id), playheadMs: 500 }, {});
+    expect(JSON.parse((r.content as Any)[0].text)).toMatchObject({ requestedCount: 1, capturedCount: 1, frames: [{ timestamp: 0.5 }] });
+  });
+  it('6 timestamps: the first 5 are captured, no refusal (RC 10.4 C2, RC 11.5 Q6: no maxItems)', async () => {
+    const e = empty(), frames = (t: number[]) => t.flatMap(x => [IMAGE, { type: 'text', text: `Frame at ${x}s` }]);
+    const r = await h('captureFrame', { timestamps: [0, 0.25, 0.5, 0.75, 1, 1.5] }, ctxOf(e.runtime));
+    expect(r).toEqual({ success: true, content: frames([0, 0.25, 0.5, 0.75, 1]) });
+    expect(r.content.filter((b: Any) => b.type === 'image')).toHaveLength(5);
+    // The cut comes before the range check: an out-of-range 6th time is dropped, not refused.
+    expect(await h('captureFrame', { timestamps: [0, 0.25, 0.5, 0.75, 1, 99] }, ctxOf(e.runtime))).toEqual({ success: true, content: frames([0, 0.25, 0.5, 0.75, 1]) });
   });
   it('no project: NO_PROJECT from the handler and from the executor', async () => {
     expect(await h('captureFrame', {}, ctxOf())).toEqual(NO_PROJECT);
@@ -165,10 +193,10 @@ describe('t18 reads: captureFrame (contracts §2 captureFrame; results §4 rule 
 });
 
 describe('t18 reads: setStatus (results §2 setStatus; contracts §2 setStatus, §3h item 46)', () => {
-  it('answers {success, status:{label, detail?, done}} and shows that line', async () => {
-    expect(await h('setStatus', { label: 'Cutting the intro', detail: 'step 2 of 5' }, ctxOf())).toEqual({ success: true, status: { label: 'Cutting the intro', detail: 'step 2 of 5', done: false } });
+  it('answers Xapp\'s ui STATUS event (RC 10.4 C3) and shows that line', async () => {
+    expect(await h('setStatus', { label: 'Cutting the intro', detail: 'step 2 of 5' }, ctxOf())).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Cutting the intro', detail: 'step 2 of 5', done: false } } });
     expect(agentStatus.state).toEqual({ label: 'Cutting the intro', detail: 'step 2 of 5', done: false });
-    expect(await h('setStatus', { label: 'Only a label' }, ctxOf())).toEqual({ success: true, status: { label: 'Only a label', done: false } });
+    expect(await h('setStatus', { label: 'Only a label' }, ctxOf())).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Only a label', detail: null, done: false } } });
   });
   it('replace-only: each call replaces the whole line (a new call without detail drops the old detail)', async () => {
     const seen: unknown[] = [];
@@ -208,7 +236,7 @@ describe('t18 reads: setStatus (results §2 setStatus; contracts §2 setStatus, 
     const e = createEditor(fixture()), before = JSON.stringify(e.doc);
     const ex = new Executor({ storage: fakeStorage(), current: () => e.runtime, ui: () => ({ selection: [], playheadMs: 0 }) });
     const r = await ex.execute(call('setStatus', { label: 'Working' }, { session: 's1' }));
-    expect(r).toEqual({ success: true, status: { label: 'Working', done: false } });
+    expect(r).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Working', detail: null, done: false } } });
     expect(r).not.toHaveProperty('timelineChanges');
     expect(JSON.stringify(e.doc)).toBe(before);
     expect(e.journal).toHaveLength(0);
@@ -222,7 +250,7 @@ describe('t18 reads: setStatus (results §2 setStatus; contracts §2 setStatus, 
   });
   it('answers with no project open', async () => {
     const ex = new Executor({ storage: fakeStorage(), current: () => undefined, ui: () => ({ selection: [], playheadMs: 0 }) });
-    expect(await ex.execute(call('setStatus', { label: 'No project yet' }))).toEqual({ success: true, status: { label: 'No project yet', done: false } });
+    expect(await ex.execute(call('setStatus', { label: 'No project yet' }))).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'No project yet', detail: null, done: false } } });
   });
 });
 
@@ -250,7 +278,7 @@ describe('t18 reads: getMotionGraphicCode / editMotionGraphicCode (contracts §3
   it('editMotionGraphicCode: the sandbox dry run sees the patched code first, then the patch is applied as the agent', async () => {
     const e = editor(), dryRun = vi.fn(async () => undefined), ctx = ctxOf(e.runtime, { dryRun });
     const r = await h('editMotionGraphicCode', { itemId: 'mg1', section: 'ignored', old_string: 'Hello', new_string: 'Hi there' }, ctx);
-    expect(r).toMatchObject({ success: true });
+    expect(r).toMatchObject({ success: true, message: 'IGNORED updated successfully', replacedCount: 1 });
     expect(dryRun).toHaveBeenCalledTimes(1);
     expect((dryRun.mock.calls[0] as unknown[])[0]).toContain('Hi there');
     expect(ctx.asAgent).toHaveBeenCalledTimes(1);
@@ -260,9 +288,19 @@ describe('t18 reads: getMotionGraphicCode / editMotionGraphicCode (contracts §3
   it('a patch whose old_string is not found fails STRING_NOT_FOUND (Cutframe improvement; Xapp answered success) and changes nothing', async () => {
     const e = editor(), before = JSON.stringify(e.doc), ctx = ctxOf(e.runtime);
     const r = await h('editMotionGraphicCode', { itemId: 'mg1', old_string: 'Not in the code', new_string: 'x' }, ctx);
-    expect(r).toMatchObject({ success: false, code: 'STRING_NOT_FOUND' });
-    expect(r.error).toMatch(/^The text to replace was not found in the .+\. Make sure old_string matches exactly \(character-for-character\)\.$/);
+    // RC 11.6: Xapp's miss, verbatim but for the section ("code" when not given); no `data`.
+    expect(r).toEqual({ success: false, error: 'String not found', message: 'The text to replace was not found in the code. Make sure old_string matches exactly (character-for-character).',
+      code: 'STRING_NOT_FOUND', details: { section: 'code', searchedFor: 'Not in the code' } });
     expect(JSON.stringify(e.doc)).toBe(before);
+  });
+  it('searchedFor: up to 100 characters as given, longer ones cut to 100 plus "..."; the section names the part', async () => {
+    const e = editor(), miss = (old_string: string, extra: Record<string, unknown> = {}) => h('editMotionGraphicCode', { itemId: 'mg1', old_string, new_string: 'x', ...extra }, ctxOf(e.runtime));
+    const at100 = 'q'.repeat(100), at101 = 'q'.repeat(101);
+    expect((await miss(at100)).details.searchedFor).toBe(at100);
+    expect((await miss(at101)).details.searchedFor).toBe(`${at100}...`);
+    const html = await miss('Not in the code', { section: 'html' });
+    expect(html.message).toBe('The text to replace was not found in the html. Make sure old_string matches exactly (character-for-character).');
+    expect(html.details).toEqual({ section: 'html', searchedFor: 'Not in the code' });
   });
   it('a dry run that throws a compile error refuses the edit; nothing is applied', async () => {
     const e = editor(), before = JSON.stringify(e.doc);

@@ -4,8 +4,9 @@
 // T19 notes Q6), addAssetToProject (contracts §3h item 52). Agent ids are the project links' `agent_id` (store/database
 // attach, `<type>_<n>`); template media not yet linked is `tpl_<library asset id>` (T22 notes, requests to T18).
 // Cutframe readings where the docs are silent are marked "reading".
-import { capabilities, templateAssetIds } from '../../analysis/details';
-import type { AnalysisRow, IndexRow } from '../../analysis/service';
+import { assetCapabilities, templateAssetIds } from '../../analysis/details';
+import { importTranscript } from '../../analysis/read';
+import type { AnalysisRow, IndexRow, TranscriptRow } from '../../analysis/service';
 import type { ProjectStore } from '../../store/database';
 import type { Asset, AssetLink, Folder, LibrarySnapshot } from '../../store/model';
 import type { ThumbnailRow } from '../../media/prepare';
@@ -25,14 +26,16 @@ export const MESSAGES = {
   noIds: 'Provide assetId or assetIds',
   pageNeedsLimit: 'page requires limit',
   badDate: (k: string) => `${k} must be an ISO date (YYYY-MM-DD)`,
-  notFound: (x: string) => `Asset '${x}' was not found in your library.`,
+  notFound: 'Asset not found or access denied',
+  already: (agentId: string) => `Asset already in project as ${agentId}`,
+  added: (agentId: string) => `Linked to the project as ${agentId}. Place it on the timeline with addMedia.`,
   unavailable: (x: string) => `The exact source for '${x}' is unavailable in this project.`,
   templateMissing: (x: string) => `'${x}' is not media of this project's template. Call viewProjectAssets for the template media you can add.`,
   folderUnknown: (x: string) => `No folder named '${x}' in your library.`,
   folderAmbiguous: (x: string) => `More than one folder is named '${x}'; give its full path.`,
 };
 
-const r3 = (n: number) => Math.round(n * 1000) / 1000;
+const r3 = (n: number) => Math.round(n * 1000) / 1000, r2 = (n: number) => Math.round(n * 100) / 100;
 const fail = (code: string, error: string, extra: Row = {}): ToolResult => ({ success: false, code, error, ...extra });
 const invalid = (error: string) => fail('INVALID_TOOL_INPUT', error);
 const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
@@ -49,21 +52,26 @@ async function base64(blob: Blob) {
 }
 
 // ---- Shared asset fields (results §2 viewProjectAssets, Asset table).
-const duration = (a: Asset) => a.durationMs === null ? null : `${r3(a.durationMs / 1000)}s`;
+/** An image has no duration (RC 10.2 A1). `durationMs` is the search hits' form (ms, RC 10.2 A3). */
+const durationMs = (a: Asset) => a.type === 'image' ? null : a.durationMs;
+const duration = (a: Asset) => { const ms = durationMs(a); return ms === null ? null : `${r3(ms / 1000)}s`; };
 function dimensions(a: Asset): string | null {
   const v = a.media?.video, i = a.media?.image;
   return a.type === 'audio' ? null : v ? `${v.displayWidth}x${v.displayHeight}` : i ? `${i.width}x${i.height}` : null;
 }
 const stock = (a: Asset) => a.source?.kind === 'stock';
 const uploadStatus = (a: Asset) => a.processing_status === 'uploading' ? 'uploading' : 'complete';
-async function summary(store: Store, a: Asset): Promise<string | undefined> {
-  return (await store.row<AnalysisRow>('analyses', a.id).catch(() => undefined))?.analysis.summary || undefined;
+/** Not ready yet (uploading or processing) is "pending" (RC 10.2 A1). */
+const ready = (a: Asset) => !a.processing_status || a.processing_status === 'ready';
+const processingStatus = (a: Asset) => ready(a) ? 'ready' : a.processing_status === 'failed' ? 'failed' : 'pending';
+async function summary(store: Store, a: Asset): Promise<string | null> {
+  return (await store.row<AnalysisRow>('analyses', a.id).catch(() => undefined))?.analysis.summary || null;
 }
+/** `capabilities`: the one client rule (RC 10.2 A1, RC 11.5 Q9), analysis/details assetCapabilities. */
 async function fields(store: Store, a: Asset): Promise<Row> {
-  const s = await summary(store, a);
   return { type: a.type, filename: a.name, contentType: stock(a) ? 'stock' : 'footage', duration: duration(a), dimensions: dimensions(a),
-    uploadStatus: uploadStatus(a), processingStatus: a.processing_status ?? 'ready', ...(s ? { summary: s } : {}),
-    ...(stock(a) ? { stockProvider: a.source?.provider ?? null, tags: [] } : { recordedAt: a.recorded_at }), ...capabilities(a) };
+    uploadStatus: uploadStatus(a), processingStatus: processingStatus(a), summary: ready(a) ? await summary(store, a) : null,
+    ...(stock(a) ? { stockProvider: a.source?.provider ?? null, tags: [] } : { recordedAt: a.recorded_at }), ...await assetCapabilities(store, a) };
 }
 
 // ---- Previews: the stored source-preview frames (media/prepare thumbnails row), never the composed timeline.
@@ -194,12 +202,27 @@ async function viewProjectAssets(input: Row, ctx: ToolContext): Promise<ToolResu
       assets.push(row);
     }
     if (ctx.runtime() !== runtime) return NO_PROJECT;
+    const processing = listed.filter(l => l.asset.processing_status === 'uploading' || l.asset.processing_status === 'processing').length; // RC 10.2 A1: only while > 0
     return withImages({ success: true, assets, count: assets.length, footageCount: assets.filter(a => a.contentType === 'footage').length, stockCount: assets.filter(a => a.contentType === 'stock').length,
-      attachedCount: listed.filter(l => !l.template).length, availableTemplateCount: listed.filter(l => l.template).length, hint: HINT, ...meta, sortBy, order }, budget);
+      attachedCount: listed.filter(l => !l.template).length, availableTemplateCount: listed.filter(l => l.template).length, ...(processing ? { stillProcessingCount: processing } : {}), hint: HINT, ...meta, sortBy, order }, budget);
   } catch (e) { return thrown(e); }
 }
 
 // ---- searchProjectAssets / searchUserLibrary
+/** RC 11.5 Q13 / RC 11.7: half-width of a description hit's context window. The stored hits bound it to 4 ≤ W < 5.5 s;
+ *  5 s is ours (D26). */
+const CONTEXT_WINDOW_S = 5;
+/** A description hit's surroundingContext (RC 11.5 Q13 / RC 11.7): the asset's description chunks and transcript segments
+ *  that overlap (start − W, end + W) strictly, the hit itself left out, by start time, in seconds. With no timed
+ *  transcript, only the description chunks count. */
+async function around(store: Store, a: Asset, analysis: AnalysisRow['analysis'] | undefined, start: number, end: number): Promise<Row[]> {
+  const transcript = importTranscript((await store.row<TranscriptRow>('transcripts', a.id).catch(() => undefined))?.transcript);
+  const entries = [
+    ...(analysis?.segments ?? []).filter(g => !(g.start === start && g.end === end)).map(g => ({ type: 'description', startTime: g.start, endTime: g.end, text: g.description })),
+    ...(transcript?.segments ?? []).map(g => ({ type: 'transcript', startTime: g.start, endTime: g.end, text: g.text })),
+  ];
+  return entries.filter(e => e.startTime < end + CONTEXT_WINDOW_S && e.endTime > start - CONTEXT_WINDOW_S).sort((x, y) => x.startTime - y.startTime);
+}
 type Scope = { assets: Asset[]; agentId: (assetId: string) => string | undefined; folder?: (a: Asset) => string | undefined; projectId?: string };
 /** One search over the scope: with a query, T19's engine (medium threshold, no threshold input: contracts §3h item 48) gives
  *  one hit per matching row; without one, every asset that passes the filters. `pending`: assets in scope not indexed. */
@@ -211,22 +234,35 @@ async function search(input: Row, ctx: ToolContext, scope: Scope, library: boole
   const { store, service } = await ctx.analysis(), inScope = scope.assets.filter(a => passes(a, f)), byId = new Map(inScope.map(a => [a.id, a]));
   const ids = (a: Asset): Row => ({ ...(library ? { assetId: a.id } : {}), ...(scope.agentId(a.id) ? { agentId: scope.agentId(a.id) } : {}), ...(scope.folder?.(a) ? { folderPath: scope.folder(a) } : {}) });
   const indexed = new Set((await store.rows<IndexRow>('search_index')).map(r => r.id));
-  const pending = query ? inScope.filter(a => !indexed.has(a.id)).map(a => ({ ...ids(a), filename: a.name, type: a.type, processingStatus: a.processing_status ?? 'ready', ...capabilities(a) })) : [];
+  const pending: Row[] = [];
+  if (query) for (const a of inScope) if (!indexed.has(a.id)) pending.push({ ...ids(a), filename: a.name, type: a.type, processingStatus: processingStatus(a), ...await assetCapabilities(store, a) });
   const budget: Budget = { left: IMAGE_BUDGET, blocks: [] }, wantPreviews = input.previews !== false;
+  // RC 10.2 A2/A3 metadata; reading: `sources` counts every hit in scope, not the page (0 / 0 with no query).
+  const metadata = (all: { source?: string }[], cut: ReturnType<typeof slice>) => ({ totalResults: cut.meta.total,
+    sources: { embedding: all.filter(r => r.source === 'embedding').length, filename: all.filter(r => r.source === 'filename').length },
+    page: cut.meta.page, limit: cut.meta.limit, returned: cut.rows.length, hasMore: cut.meta.hasMore, nextPage: cut.meta.nextPage });
   let results: Row[], meta: Row;
   if (query) {
     const response = await service.search(store as ProjectStore, { query, ...(scope.projectId ? { projectId: scope.projectId } : {}), mode: 'general', options: { threshold: 'medium', limit: 10000, ...(f.assetType ? { assetType: f.assetType as Asset['type'] } : {}) } });
-    const hits = response.results.filter(r => byId.has(r.assetId)), cut = slice(hits, limited);
+    // Highest similarity first (stable), several hits per asset kept (RC 10.2 A3).
+    const hits = response.results.filter(r => byId.has(r.assetId)).sort((x, y) => y.similarity - x.similarity), cut = slice(hits, limited);
     results = [];
     for (const hit of cut.rows) {
-      const a = byId.get(hit.assetId)!, label = ids(a);
-      const row: Row = { ...label, filename: a.name, type: a.type, duration: duration(a), recordedAt: a.recorded_at, ...(a.location ? { location: a.location } : {}),
-        matchType: hit.source === 'filename' ? 'filename' : hit.embeddingType, text: hit.chunkText, ...(hit.startTime !== undefined ? { startTime: r3(hit.startTime), endTime: r3(hit.endTime!) } : {}), similarity: r3(hit.similarity) };
-      if (wantPreviews) { const at = hit.startTime !== undefined ? (hit.startTime + hit.endTime!) / 2 : a.type === 'image' ? 0 : undefined;
+      const a = byId.get(hit.assetId)!, label = ids(a), analysis = (await store.row<AnalysisRow>('analyses', a.id).catch(() => undefined))?.analysis, s = analysis?.summary || null;
+      // RC 10.2 A3, RC 11.5 Q8 hit fields: summary and assetSummary are the whole-asset summary. Times and surroundingContext
+      // on description hits, and on our transcript hits (D24, T19's own context); null on summary and tags hits.
+      const desc = hit.embeddingType === 'description', timed = (desc || hit.embeddingType === 'transcript') && hit.startTime !== undefined;
+      const others = desc && timed ? await around(store, a, analysis, hit.startTime!, hit.endTime!) : undefined;
+      const row: Row = { ...label, assetType: a.type, filename: a.name, similarity: r2(hit.similarity), embeddingType: hit.embeddingType, chunkText: hit.chunkText,
+        surroundingContext: timed ? others ?? hit.surroundingContext : null, startTime: timed ? r3(hit.startTime!) : null, endTime: timed ? r3(hit.endTime!) : null,
+        summary: s, duration: durationMs(a), source: hit.source, assetSummary: s,
+        // Xapp appends ` [text: "<on-screen text>"]`; we store no on-screen text per clip, so it is chunkText (D26).
+        ...(desc ? { clipDescription: hit.chunkText } : {}) };
+      if (wantPreviews) { const at = timed ? (hit.startTime! + hit.endTime!) / 2 : a.type === 'image' ? 0 : undefined;
         const p = await previews(store, a, label, at === undefined ? null : [{ t: at, selection: 'match' }], budget); if (p.length) row.previews = p.slice(0, 1); }
       results.push(row);
     }
-    meta = cut.meta;
+    meta = metadata(hits, cut);
   } else {
     const sorted = [...inScope].sort((a, b) => b.created_at.localeCompare(a.created_at)), cut = slice(sorted, limited);
     results = [];
@@ -235,9 +271,9 @@ async function search(input: Row, ctx: ToolContext, scope: Scope, library: boole
       if (wantPreviews) { const p = await previews(store, a, label, null, budget); if (p.length) row.previews = p.slice(0, 1); }
       results.push(row);
     }
-    meta = cut.meta;
+    meta = metadata([], cut);
   }
-  return withImages({ success: true, ...(query ? { query } : {}), results, count: results.length, pending, metadata: meta, ...(input.showResults === true ? { showResults: true } : {}) }, budget);
+  return withImages({ success: true, ...(query ? { query } : {}), results, ...(pending.length ? { pending } : {}), metadata: meta, ...(input.showResults === true ? { showResults: true } : {}) }, budget);
 }
 async function searchProjectAssets(input: Row, ctx: ToolContext): Promise<ToolResult> {
   const runtime = ctx.runtime(), projectId = runtime?.projectId;
@@ -281,7 +317,7 @@ async function searchUserLibrary(input: Row, ctx: ToolContext): Promise<ToolResu
 async function addAssetToProject(input: Row, ctx: ToolContext): Promise<ToolResult> {
   const runtime = ctx.runtime(), projectId = runtime?.projectId;
   if (!runtime || !projectId) return NO_PROJECT;
-  const ids = Array.isArray(input.assetIds) ? input.assetIds.map(String) : text(input.assetId) ? [text(input.assetId)!] : [];
+  const batch = Array.isArray(input.assetIds), ids = batch ? (input.assetIds as unknown[]).map(String) : text(input.assetId) ? [text(input.assetId)!] : [];
   if (!ids.length) return invalid(MESSAGES.noIds);
   try {
     const { store } = await ctx.analysis(), lib = await store.library(), byId = new Map(lib.assets.map(a => [a.id, a])), links = live(lib, projectId);
@@ -293,7 +329,7 @@ async function addAssetToProject(input: Row, ctx: ToolContext): Promise<ToolResu
       const own = byAgent.get(id), stored = id.startsWith(TPL) ? id.slice(TPL.length) : own?.assetId ?? id;
       if (id.startsWith(TPL) && !offered.has(stored)) return fail('TEMPLATE_ASSET_NOT_IN_PROJECT', MESSAGES.templateMissing(id));
       const asset = byId.get(stored);
-      if (!asset) return fail('SOURCE_ASSET_UNAVAILABLE', MESSAGES.notFound(id));
+      if (!asset) return fail('SOURCE_ASSET_UNAVAILABLE', MESSAGES.notFound, batch ? { assetId: id } : {}); // RC 10.2 A4 text; our code
       if (asset.processing_status === 'failed' || asset.last_error_code === 'OBJECT_MISSING') return fail('SOURCE_ASSET_UNAVAILABLE', MESSAGES.unavailable(id));
       targets.push({ id, asset });
     }
@@ -303,6 +339,10 @@ async function addAssetToProject(input: Row, ctx: ToolContext): Promise<ToolResu
       assets.push({ assetId: id, agentId: link.agent_id, type: asset.type, filename: asset.name, alreadyInProject: !!before });
     }
     if (ctx.runtime() === runtime) await runtime.reloadAssets(); // the new agent ids resolve for addMedia at once
+    if (!batch) { // RC 10.2 A4: one assetId gives one agentId; a fresh attach's text is ours ([N])
+      const [one] = assets, agentId = one.agentId as string;
+      return { success: true, agentId, alreadyInProject: one.alreadyInProject, message: one.alreadyInProject ? MESSAGES.already(agentId) : MESSAGES.added(agentId) };
+    }
     const added = assets.filter(a => !a.alreadyInProject).length;
     return { success: true, agentIds: assets.map(a => a.agentId), assets, message: `${added ? `Added ${added} ${added === 1 ? 'asset' : 'assets'} to the project` : 'Already in the project'}. Place them on the timeline with addMedia.` };
   } catch (e) { return { ...thrown(e), operationMayHaveRun: true }; }

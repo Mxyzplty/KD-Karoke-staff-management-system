@@ -217,7 +217,8 @@ test.describe('row 11 · T14 stock keys and folders', () => {
       return { listed: (listed as { entries?: { name: string }[] }).entries?.map(e => e.name), imported, linked: (await projectStore.projectAssets(id)).length };
     }, id);
     expect(result.listed).toEqual(['picture.png']);
-    expect(result.imported).toMatchObject({ success: true, imported: [expect.any(String)] });
+    // T18 RC 10.3 B2 (C8): imported is [{path, status:'queued'}] per imported path, no ids.
+    expect(result.imported).toMatchObject({ success: true, imported: [{ path: 't21-import/picture.png', status: 'queued' }] });
     expect(result.linked, 'the imported file is now an asset of the project').toBe(1);
   });
 });

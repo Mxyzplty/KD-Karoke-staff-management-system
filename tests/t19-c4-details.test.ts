@@ -125,13 +125,10 @@ describe('T19 C4 resolve', () => {
     expect((await view({ assetId: 'tpl_x', include: T })).r).toEqual({ success: false, code: 'TEMPLATE_ASSET_NOT_IN_PROJECT', error: templateMissing('tpl_x') });
     expect(templateMissing('tpl_x')).toBe("'tpl_x' is a template asset that is not in this project. Add it with addAssetToProject, then inspect the agent ID it returns.");
   });
-  it('anything else → ITEM_NOT_FOUND with the exact message; video_9 adds the project-asset sentence', async () => {
-    const prefix = (id: string) => `'${id}' is not a current timeline item or project asset. Timeline item IDs change when clips are deleted, split or replaced; call context()`;
-    const plain = (await view({ itemId: 'nope', include: T })).r;
-    expect(plain).toEqual({ success: false, code: 'ITEM_NOT_FOUND', error: `${prefix('nope')} to get the current IDs.` });
-    const looks = (await view({ itemId: 'video_9', include: T })).r;
-    expect(looks.code).toBe('ITEM_NOT_FOUND'); expect(looks.error.startsWith(prefix('video_9'))).toBe(true);
-    expect(looks.error).toContain("'video_9' looks like a project asset ID"); expect(looks.error.length).toBeGreaterThan(plain.error.length);
+  // T18 (C8 assertion-only edit): D08's exact ITEM_NOT_FOUND text (RC 10.4 F2), one message for every id; the asset-id sentence is gone.
+  it('anything else → ITEM_NOT_FOUND with D08\'s exact message, the same for an asset-like id (video_9)', async () => {
+    const d08 = (id: string) => `'${id}' is not a current timeline item or project asset. Timeline item IDs change when clips are deleted, split or replaced; call context() for current item IDs, or use the asset ID from viewProjectAssets (such as video_1).`;
+    for (const id of ['nope', 'video_9']) expect((await view({ itemId: id, include: T })).r, id).toEqual({ success: false, code: 'ITEM_NOT_FOUND', error: d08(id) });
   });
   it('a library asset with no project link → ITEM_NOT_FOUND (by stored id)', async () => {
     expect((await view({ assetId: 'asset-lib', include: T })).r).toMatchObject({ success: false, code: 'ITEM_NOT_FOUND' });
@@ -204,41 +201,77 @@ describe('T19 C4 details fields and status flags', () => {
   });
 });
 
+// T18 (C8 assertion-only edit): Xapp's one capabilities rule (RC 10.2 A1), used by viewItemDetails only on the project-asset
+// fallback (RC 11.5 Q9): steps map complete→ready, skipped→never, processing→pending, failed→failed, credit_limit→blocked, anything
+// else (our `unavailable` included) →pending; a stored analyses / transcripts row reads ready; `beats` only with a rhythms row,
+// `metadata` only with a probe step that is not ready. A timeline item has no capabilities key.
 describe('T19 C4 capabilities', () => {
-  const caps = async (steps: Rec | undefined, status = 'ready') => {
+  const caps = async (steps: Rec | undefined, status: string | null = 'ready', rows: Setup['rows'] = {}) => {
     const a = asset('asset-vid1', 'video', 1000, { processing_status: status, ...(steps ? { processing_steps: steps } : { processing_steps: undefined }) });
-    return (await view({ assetId: 'video_1', include: T }, { assets: [[a, 'video_1']] })).r.data.capabilities;
+    return (await view({ assetId: 'video_1', include: T }, { assets: [[a, 'video_1']], rows })).r.data.capabilities;
   };
+  const stored = (table: string) => ({ [table]: { 'asset-vid1': { id: 'asset-vid1' } } });
   it('absent when analysis, transcript and search are all ready', async () => { expect(await caps(DONE)).toBeUndefined(); });
-  it('step states map: complete→ready, skipped→never, pending→pending, processing→pending, failed→failed, unavailable→unavailable', async () => {
-    const cases: [string, string][] = [['skipped', 'never'], ['pending', 'pending'], ['processing', 'pending'], ['failed', 'failed'], ['unavailable', 'unavailable']];
+  it('step states map: complete→ready, skipped→never, pending / processing / unavailable→pending, failed→failed, credit_limit→blocked', async () => {
+    const cases: [string, string][] = [['skipped', 'never'], ['pending', 'pending'], ['processing', 'pending'], ['unavailable', 'pending'], ['failed', 'failed'], ['credit_limit', 'blocked']];
     for (const [state, name] of cases) {
       expect(await caps({ ...DONE, analysis: state }), `analysis ${state}`).toEqual({ analysis: name, transcript: 'ready', search: 'ready' });
       expect(await caps({ ...DONE, transcription: state }), `transcription ${state}`).toEqual({ analysis: 'ready', transcript: name, search: 'ready' });
     }
   });
-  it('search is the worst of embeddings_description / embeddings_transcript: failed > pending > unavailable > ready > never', async () => {
-    const search = async (d: string, t: string) => (await caps({ ...DONE, embeddings_description: d, embeddings_transcript: t }) ?? { search: 'ready' }).search; // absent = all ready
-    expect(await search('failed', 'complete')).toBe('failed');
-    expect(await search('complete', 'failed')).toBe('failed');
-    expect(await search('failed', 'pending')).toBe('failed');
-    expect(await search('pending', 'unavailable')).toBe('pending');
-    expect(await search('processing', 'complete')).toBe('pending');
-    expect(await search('unavailable', 'complete')).toBe('unavailable');
-    expect(await search('unavailable', 'skipped')).toBe('unavailable');
-    expect(await search('skipped', 'complete')).toBe('ready');
-    expect(await search('skipped', 'skipped')).toBe('never');
+  it('a stored analyses / transcripts row reads ready whatever its step says', async () => {
+    const steps = { ...DONE, analysis: 'failed', transcription: 'failed' };
+    expect(await caps(steps, 'ready', stored('analyses'))).toEqual({ analysis: 'ready', transcript: 'failed', search: 'ready' });
+    expect(await caps(steps, 'ready', stored('transcripts'))).toEqual({ analysis: 'failed', transcript: 'ready', search: 'ready' });
   });
-  it('a step missing on an asset prepared before T19 is never; pending while the asset is processing or uploading', async () => {
-    expect(await caps(undefined)).toEqual({ analysis: 'never', transcript: 'never', search: 'never' });
-    expect(await caps({})).toEqual({ analysis: 'never', transcript: 'never', search: 'never' });
-    expect(await caps({ analysis: 'complete' })).toEqual({ analysis: 'ready', transcript: 'never', search: 'never' });
+  it('search: complete on either embeddings step → ready, else the description step\'s map, else the transcript step\'s map', async () => {
+    const search = async (d: string | undefined, t: string | undefined) => {
+      const steps: Rec = { analysis: 'complete', transcription: 'complete', ...(d ? { embeddings_description: d } : {}), ...(t ? { embeddings_transcript: t } : {}) };
+      return (await caps(steps) ?? { search: 'ready' }).search; // absent = all ready
+    };
+    expect(await search('failed', 'complete')).toBe('ready');
+    expect(await search('complete', 'failed')).toBe('ready');
+    expect(await search('processing', 'complete')).toBe('ready');
+    expect(await search('failed', 'pending')).toBe('failed');
+    expect(await search('pending', 'failed')).toBe('pending');
+    expect(await search('unavailable', 'skipped')).toBe('pending');
+    expect(await search('skipped', 'failed')).toBe('never');
+    expect(await search('skipped', 'skipped')).toBe('never');
+    expect(await search(undefined, 'failed')).toBe('failed');
+    expect(await search(undefined, 'credit_limit')).toBe('blocked');
+  });
+  it('no steps: no key on a ready, failed or no-status asset; every key pending otherwise', async () => {
+    for (const status of ['ready', 'failed', null]) {
+      expect(await caps(undefined, status), String(status)).toBeUndefined();
+      expect(await caps({}, status), String(status)).toBeUndefined();
+    }
     expect(await caps({}, 'processing')).toEqual({ analysis: 'pending', transcript: 'pending', search: 'pending' });
     expect(await caps({}, 'uploading')).toEqual({ analysis: 'pending', transcript: 'pending', search: 'pending' });
   });
-  it('capabilities appear on an item as well as an asset', async () => {
+  it('a step missing among others: dropped on a ready asset, pending while processing, failed on a failed asset', async () => {
+    expect(await caps({ analysis: 'complete' })).toBeUndefined();
+    expect(await caps({ analysis: 'complete' }, 'processing')).toEqual({ analysis: 'ready', transcript: 'pending', search: 'pending' });
+    expect(await caps({ analysis: 'complete' }, 'failed')).toEqual({ analysis: 'ready', transcript: 'failed', search: 'failed' });
+  });
+  it('blocked: a credit_limit step on its key, and a credit_limit processing step for the keys with no step', async () => {
+    expect(await caps({ ...DONE, embeddings_description: 'credit_limit', embeddings_transcript: 'credit_limit' })).toEqual({ analysis: 'ready', transcript: 'ready', search: 'blocked' });
+    expect(await caps({ processing: 'credit_limit' })).toEqual({ analysis: 'blocked', transcript: 'blocked', search: 'blocked' });
+  });
+  it('beats appears only with a rhythms row', async () => {
+    const steps = { ...DONE, analysis: 'failed' };
+    expect(await caps(steps, 'ready', stored('rhythms'))).toEqual({ analysis: 'failed', transcript: 'ready', search: 'ready', beats: 'ready' });
+    expect(await caps(steps)).not.toHaveProperty('beats');
+  });
+  it('metadata appears only with a probe step that is not ready', async () => {
+    expect(await caps({ ...DONE, probe: 'failed' })).toEqual({ analysis: 'ready', transcript: 'ready', search: 'ready', metadata: 'failed' });
+    expect(await caps({ ...DONE, probe: 'processing' })).toEqual({ analysis: 'ready', transcript: 'ready', search: 'ready', metadata: 'pending' });
+    expect(await caps({ ...DONE, probe: 'complete' })).toBeUndefined();
+    expect(await caps({ ...DONE, analysis: 'failed' })).not.toHaveProperty('metadata');
+  });
+  it('a timeline item has no capabilities key; the same asset through the project-asset fallback has it', async () => {
     const a = asset('asset-vid1', 'video', 1000, { processing_steps: { ...DONE, transcription: 'unavailable' } });
-    expect((await view({ itemId: 'v1', include: T }, { assets: [[a, 'video_1']] })).r.data.capabilities).toEqual({ analysis: 'ready', transcript: 'unavailable', search: 'ready' });
+    expect((await view({ itemId: 'v1', include: T }, { assets: [[a, 'video_1']] })).r.data).not.toHaveProperty('capabilities');
+    expect((await view({ assetId: 'video_1', include: T }, { assets: [[a, 'video_1']] })).r.data.capabilities).toEqual({ analysis: 'ready', transcript: 'pending', search: 'ready' });
   });
 });
 

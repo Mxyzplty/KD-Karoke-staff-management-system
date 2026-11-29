@@ -20,7 +20,11 @@ import { REFERENCE_TOOLS } from './schemas/references';
 import { READ_TOOLS } from './schemas/reads';
 
 export type { Tool };
-export type InputError = { path: string; code: string; message: string };
+export type InputError = { path: string; code: string; message: string; details?: null };
+// MCP include lists (RC 11.5 Q1, D05 / D09): the string form is checked by these patterns; the array form stays accepted (D26).
+const includePattern = (words: string) => `^(?:${words})(?:\\s*,\\s*(?:${words}))*$`;
+const CONTEXT_INCLUDE = includePattern('content|transcript|transcript_words|effects|keyframes|masks');
+const DETAILS_INCLUDE = includePattern('general|analysis|transcript|keyframes|masks|effects|beats');
 const media = {
   assetId: { type: 'string', description: 'Project asset id, e.g. video_1; or a built-in element (element:<id>) or sound effect (sound:<slug>)' },
   duration: secs('Length override in seconds'), trimStart: secs('Source in-point in seconds'), trimEnd: secs('Source out-point in seconds'),
@@ -103,7 +107,7 @@ const TOOL_LIST: Tool[] = [
       bounds: { ...obj({ x: num, y: num, width: num }), description: 'Top-left plus wrap width (px); height is measured. Not with a different maxWidth' },
       maxWidth: { type: 'number', description: 'Wrap width in px when bounds is not used (default 60% of the canvas width)' }, font: { type: 'string', description: 'Font family' },
       fontSize: { type: 'number', description: 'px (default 100)' }, color: { type: 'string', description: 'Text colour (hex)' }, backgroundColor: { type: 'string', description: 'Box colour (hex)' },
-      look: { description: 'iPhone app only; refused in the web editor' },
+      look: { description: 'Text look {style?, effect?, color?} from the look catalogue, or null to remove' },
       textAnimation: { description: 'Entrance effect: none, typewriter, scramble, pop, jump, fade, zoom, flicker, loud, fall, speedy, stamped, step-fade, slide-right; or {preset, speed?, durationMs?}' },
       trackId: { type: 'string', description: 'Overlay track id from context' },
       insertAfterItemId: { type: 'string', description: 'Insert after this item and push later items right; not with trackId or timelineStart' }, timelineStart: secs('Start in seconds (default 0)') },
@@ -130,7 +134,7 @@ const TOOL_LIST: Tool[] = [
   { name: 'consolidateTracks', description: 'Pack non-overlapping items down onto lower tracks of the same kind without changing what is visible.',
     inputSchema: obj({ trackIds: ids('Limit the operation to these tracks'), deleteEmptyTracks: bool }) },
   { name: 'context', description: 'Read the timeline: tracks with their items (seconds), duration, fps, canvas size, layer order, groups and markers. Call it before editing.',
-    inputSchema: obj({ include: { type: ['string', 'array'], items: str, description: 'Comma-separated list or array, e.g. "timing,markers"' },
+    inputSchema: obj({ include: { type: ['string', 'array'], items: str, pattern: CONTEXT_INCLUDE, description: 'Comma-separated list or array, e.g. "content,transcript"' },
       types: { type: ['string', 'array'], items: str, description: 'Only these item types, e.g. "video,audio"' },
       startSeconds: secs('Window start (with endSeconds)'), endSeconds: secs('Window end (with startSeconds)') }) },
   { name: 'deleteItems', description: 'Delete items by id; ripple closes the gaps. Tracks remain even when emptied.',
@@ -199,7 +203,7 @@ const TOOL_LIST: Tool[] = [
     inputSchema: obj({ itemId: str, handle: { enum: ['start', 'end'] }, deltaSeconds: secs('Signed movement in seconds'), ripple: bool, rippleGroupId: str }, ['itemId', 'handle', 'deltaSeconds']) },
   { name: 'viewItemDetails', description: 'Inspect timeline items or project assets: include "transcript" (word timings), "keyframes", or "beats" (music: BPM and first downbeat; with beatsFrom / beatsTo the beats, downbeats and subdivisions in that window).',
     inputSchema: obj({ itemId: str, itemIds: ids('Timeline items'), assetId: { type: 'string', description: 'Project asset id, e.g. audio_1' }, assetIds: ids('Project assets'),
-      include: { type: ['string', 'array'], items: str, description: 'Comma-separated list or array: transcript, keyframes, beats' },
+      include: { type: ['string', 'array'], items: str, pattern: DETAILS_INCLUDE, description: 'Comma-separated list or array: transcript, keyframes, beats' },
       beatsFrom: secs('Beat window start (inclusive): timeline seconds for items, source seconds for assets'), beatsTo: secs('Beat window end (exclusive)'),
       minStrength: { type: 'number', minimum: 0, maximum: 1, description: 'Drop beats weaker than this (model activation, not loudness)' },
       subdivisionsPerBeat: { enum: [2, 3, 4, '2', '3', '4'], description: 'Grid points between beats (default 4; 3 = triplets)' },
@@ -274,6 +278,10 @@ const STORED: Record<string, { head: string; message: string }> = {
   'reorderItems.beforeItemId': { head: '$', message: 'provide exactly one of beforeItemId or afterItemId' },
 };
 
+/** Tools whose every error entry carries `details: null` (RC 11.5 Q2; REQUIRED on them is not stored and gets it too, D26). */
+const NULL_DETAILS = new Set(['context', 'viewItemDetails', 'captureFrame', 'fonts', 'listCaptionTemplates', 'listEffects', 'browsePresets',
+  'searchProjectAssets', 'searchUserLibrary', 'searchExternalMedia']);
+
 const ajv = new Ajv({ allErrors: true, allowUnionTypes: true });
 const compiled = new Map<string, ValidateFunction>(TOOLS.map(t => [t.name, ajv.compile(t.inputSchema)]));
 const unescape = (s: string) => s.replace(/~1/g, '/').replace(/~0/g, '~');
@@ -319,5 +327,6 @@ export function validate(tool: string, input: unknown): Record<string, unknown> 
     if (tool === 'syncAndSwap' && typeof args.from === 'number' && typeof args.to === 'number' && args.to <= args.from) combination('$.to', 'to must be greater than from');
   }
   if (!errors.length) return null;
+  if (NULL_DETAILS.has(tool)) errors.forEach(e => { e.details = null; });
   return { success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map((e, i) => `${heads[i]}: ${e.message}`).join('; '), details: { errors } };
 }

@@ -329,7 +329,14 @@ describe('T14 helpers', () => {
   it('allowed-folder path validator: `<folder-name>/<sub/path>`, no `..`, `.`, absolute paths or backslashes', () => {
     expect(parseAllowedPath('Clips/day 1/a.mp4')).toEqual({ folder: 'Clips', segments: ['day 1', 'a.mp4'] });
     expect(parseAllowedPath('Clips')).toEqual({ folder: 'Clips', segments: [] });
-    for (const bad of ['../etc/passwd', 'Clips/../x', 'Clips/./x', '/abs/x', 'C:/x', 'C:\\x', 'Clips\\x', 'file:///x'])
+    for (const bad of ['../etc/passwd', 'Clips/../x', 'Clips/./x', '/abs/x', 'C:\\x', 'Clips\\x'])
       expect(parseAllowedPath(bad)).toMatchObject({ error: 'path_traversal_blocked' });
+    // T18 RC 10.3 B1 (f8f6262), C1: Xapp's order is a leading `/` or `\`, then any `\`, then `.` / `..`. There is no drive
+    // or scheme check: `C:/x` is folder "C:" and ends as folder_not_found at the granted-handle lookup (t18-media covers it).
+    expect(parseAllowedPath('\\x')).toEqual({ error: 'path_traversal_blocked', message: 'Path must be relative to the allowed directory.' });
+    expect(parseAllowedPath('C:\\x')).toEqual({ error: 'path_traversal_blocked', message: 'Use forward slashes only.' });
+    expect(parseAllowedPath('Clips\\..\\x')).toEqual({ error: 'path_traversal_blocked', message: 'Use forward slashes only.' });
+    expect(parseAllowedPath('C:/x')).toEqual({ folder: 'C:', segments: ['x'] });
+    expect(parseAllowedPath('file:///x')).toEqual({ folder: 'file:', segments: ['x'] });
   });
 });

@@ -10,7 +10,7 @@ import { assets, fixture, links } from './t03-fixtures';
 type Rec = Record<string, any>;
 const ENUM_MSG = 'must be equal to one of the allowed values';
 const invalid = (errors: { path: string; code: string; message: string }[]) => ({
-  success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for viewItemDetails', message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors },
+  success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for viewItemDetails', message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors: errors.map(e => ({ ...e, details: null })) }, // T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail
 });
 
 describe('T19 R4 viewItemDetails schema: the contract params pass', () => {

@@ -2,8 +2,8 @@
 // T18 connected-folder and stock tools: listAllowedDir, importFromAllowedDir (contracts §2, §3i item 57; results §2
 // listAllowedDir), searchExternalMedia, addExternalToProject (contracts §2, §3h items 51, 53; MED-01, MED-02). Folder
 // failures keep Xapp's shape (the lower-snake code in `error`) and add the same value as `code` (error codes §11).
-import { folderPermission, folders, importFromAllowedDir } from '../../media/folders';
-import { mediaKind, parseAllowedPath } from '../../media/files';
+import { fileKind, folderPermission, folders, importFromAllowedDir } from '../../media/folders';
+import { parseAllowedPath } from '../../media/files';
 import { addStockToProject, readKeys, searchPhotos, searchSounds, searchVideos } from '../../media/stock';
 import type { Provider, StockItem, StockKeys, StockPage } from '../../media/stock';
 import type { ProjectStore } from '../../store/database';
@@ -19,22 +19,22 @@ const NOT_CONFIGURED = rl('allowed_dir_not_configured', 'No allowed directory is
 // ---- listAllowedDir (results §2: top-level files[] / directories[] / truncated, browser order, hidden and system names skipped).
 const SKIPPED = new Set(['node_modules', '__pycache__', '$RECYCLE.BIN', 'Thumbs.db', 'desktop.ini']);
 const skipped = (name: string) => name.startsWith('.') || SKIPPED.has(name);
-/** From the MIME type, else the extension (results §2 `kind`). */
-const kindOf = (file: File): Kind => { const t = file.type.split('/')[0]; return t === 'video' || t === 'image' || t === 'audio' ? t : mediaKind(file.name) ?? 'other'; };
+const kindOf = fileKind; // MIME type, else Xapp's extension list (RC 10.3 B1)
 async function listDir(input: Record<string, unknown>): Promise<ToolResult> {
   const path = typeof input.path === 'string' ? input.path : '', filter = (input.filter as Kind[] | undefined) ?? ['video', 'image', 'audio'];
   const limit = typeof input.limit === 'number' ? input.limit : 500, all = await folders(await store());
+  if (!all.length) return NOT_CONFIGURED;
   const parsed = parseAllowedPath(path);
   if ('error' in parsed) return rl(parsed.error, parsed.message);
-  if (!all.length) return NOT_CONFIGURED;
   if (!parsed.folder) return { success: true, files: [], directories: all.map(f => ({ path: f.name })), truncated: false };
   const record = all.find(f => f.name === parsed.folder);
   if (!record) return rl('folder_not_found', `No allowed folder named "${parsed.folder}" on this device. Configured: ${all.map(f => f.name).join(', ')}.`);
   if (await folderPermission(record.handle) !== 'granted') return rl('allowed_dir_permission_denied', `Permission to read "${record.name}" was revoked. The user can reconnect in Settings → External Agent.`);
-  const unreadable = (e: unknown) => rl('allowed_dir_unavailable', `Could not read "${record.name}": ${(e as Error).message}`);
+  const unreadable = (e: unknown) => rl('allowed_dir_unavailable', `Could not read "${record.name}": ${(e as Error)?.message || 'unknown error'}`);
+  // RC 11.5 Q3: messages quote the whole requested sub-path after the folder name, whichever segment failed.
   let dir = record.handle;
-  for (const [i, segment] of parsed.segments.entries()) {
-    const shown = [record.name, ...parsed.segments.slice(0, i + 1)].join('/');
+  const shown = parsed.segments.join('/');
+  for (const segment of parsed.segments) {
     try { dir = await dir.getDirectoryHandle(segment); } catch (e) {
       const name = (e as DOMException).name;
       if (name === 'TypeMismatchError') return rl('path_not_a_directory', `'${shown}' is a file, not a directory.`);
@@ -46,12 +46,13 @@ async function listDir(input: Record<string, unknown>): Promise<ToolResult> {
   let truncated = false;
   try {
     for await (const [name, handle] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+      // RC 11.5 Q4: checked before the entry is looked at, so truncated means an entry (even a skipped one) was left.
+      if (files.length + directories.length >= limit) { truncated = true; break; }
       if (skipped(name)) continue;
       let file: File | undefined;
       if (handle.kind === 'file') { file = await (handle as FileSystemFileHandle).getFile(); if (!filter.includes(kindOf(file))) continue; }
-      if (files.length + directories.length >= limit) { truncated = true; break; }
-      if (!file) { directories.push({ path: `${base}/${name}` }); continue; }
-      files.push({ path: `${base}/${name}`, name, size: file.size, mimeType: file.type || 'application/octet-stream', modifiedAt: new Date(file.lastModified).toISOString(), kind: kindOf(file) });
+      if (!file) directories.push({ path: `${base}/${name}` });
+      else files.push({ path: `${base}/${name}`, name, size: file.size, mimeType: file.type || 'application/octet-stream', modifiedAt: new Date(file.lastModified).toISOString(), kind: kindOf(file) });
     }
   } catch (e) { return unreadable(e); }
   return { success: true, files, directories, truncated };
@@ -66,17 +67,17 @@ async function agentIds(ctx: ToolContext, db: ProjectStore, projectId: string, a
   return assetIds.map(id => links.find(l => l.assetId === id && l.deleted_at === null)?.agent_id ?? id);
 }
 async function importDir(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const paths = Array.isArray(input.paths) ? input.paths as string[] : [], db = await store();
+  const paths = Array.isArray(input.paths) ? input.paths as string[] : [];
   if (!paths.length) return rl('no_paths', 'No paths provided.');
   const projectId = ctx.runtime()?.projectId;
   if (!projectId) return rl('no_project', 'No project is open. Open a project in the editor first.');
+  const db = await store(); // opened after the store-free refusals (RC 10.3 order)
   if (!(await folders(db)).length) return NOT_CONFIGURED;
   const result = await importFromAllowedDir(db, projectId, paths);
   if (!result.success) return { ...result, code: result.error };
-  const imported = await agentIds(ctx, db, projectId, result.imported);
-  if (!imported) return NO_PROJECT;
+  // RC 10.3 B2/B3: queued paths and Xapp's note, no ids (the handler, not its tool text).
   const failed = result.failed.map(f => ({ ...f, code: f.error }));
-  return { success: true, imported, failed, ...(imported.length ? { note: 'Visual analysis and transcription continue in the background.' } : {}) };
+  return { success: true, imported: result.imported, failed, ...(result.imported.length ? { note: 'Files queued for upload. They are NOT on the timeline yet — uploads run in the background. Poll viewProjectAssets to see when the assets appear and when their processingStatus flips to ready.' } : {}) };
 }
 
 // ---- searchExternalMedia / addExternalToProject (no paging; candidates kept in this tab until it reloads).
@@ -131,5 +132,5 @@ async function addStock(input: Record<string, unknown>, ctx: ToolContext): Promi
 
 export const group: ToolGroup = {
   handlers: { listAllowedDir: listDir, importFromAllowedDir: importDir, searchExternalMedia: searchStock, addExternalToProject: addStock },
-  noProject: new Set(['listAllowedDir', 'searchExternalMedia']),
+  noProject: new Set(['listAllowedDir', 'importFromAllowedDir', 'searchExternalMedia']),
 };

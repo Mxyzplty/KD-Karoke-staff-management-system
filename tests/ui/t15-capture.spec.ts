@@ -67,16 +67,18 @@ test('the picture is the composed frame: black backdrop where nothing plays, the
 test('timestamps snap to the preview frame round(t x fps), halves up (fps 2: 0.25 s -> frame 1, 0.75 s -> frame 2)', async ({ page }) => {
   await open(page, 2);
   const r = await capture(page, { timestamps: [0, 0.2, 0.25, 0.49, 0.75, 1] });
-  expect(r.result.success).toBe(false); // six timestamps: over the limit (see the next test); snapping is checked with five
+  expect(r.result.success).toBe(true); expect(text(r).frames).toHaveLength(5); // T18 (C8 assertion-only edit): RC 10.4 C2: only the first 5 times are used; snapping is checked with five
   const five = await capture(page, { timestamps: [0.2, 0.25, 0.49, 0.75, 1] });
   expect(five.result.success).toBe(true);
   expect(text(five).frames.map((f: any) => [f.timestamp, f.frame, f.time])).toEqual([[0.2, 0, 0], [0.25, 1, 0.5], [0.49, 1, 0.5], [0.75, 2, 1], [1, 2, 1]]);
 });
 
-test('at most 5 timestamps; the 6th is INVALID_TOOL_INPUT (schema shape), 5 are fine', async ({ page }) => {
+test('at most 5 timestamps are used: 6 give 5 frames, 5 are fine', async ({ page }) => { // T18 (C8 assertion-only edit): RC 10.4 C2
   await open(page);
   const six = await capture(page, { timestamps: [0, 0.1, 0.2, 0.3, 0.4, 0.5] });
-  expect(six.result).toEqual({ success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for captureFrame', message: '$.timestamps: must have at most 5 items', data: { details: { errors: [{ path: '$.timestamps', code: 'MAXITEMS', message: 'must have at most 5 items' }] } } });
+  expect(six.result.success).toBe(true); expect(six.images).toHaveLength(5); expect(six.result.content).toHaveLength(6); // T18 (C8 assertion-only edit): RC 10.4 C2: the 6th is cut, not refused
+  const sixthOut = await capture(page, { timestamps: [0, 0.1, 0.2, 0.3, 0.4, 9] }); // the cut comes before the range check
+  expect(sixthOut.result.success).toBe(true); expect(sixthOut.images).toHaveLength(5);
   const five = await capture(page, { timestamps: [0, 0.1, 0.2, 0.3, 0.4] });
   expect(five.result.success).toBe(true); expect(five.images).toHaveLength(5); expect(five.result.content).toHaveLength(6);
 });
@@ -96,11 +98,24 @@ test('out of range -> TIME_OUT_OF_RANGE (negative, past the end); the end itself
   await open(page);
   const past = await capture(page, { timestamps: [0.2, 1.5] });
   expect(past.result).toMatchObject({ success: false, code: 'TIME_OUT_OF_RANGE' });
-  expect(past.result.error).toMatch(/^Time 1\.5s is outside the composition \(0s - [\d.]+s\)\.$/);
+  expect(past.result.error).toBe('Timestamps out of range (0–1.00s): 1.5'); // T18 (C8 assertion-only edit): RC 10.4 C2 (D12 text)
   const negative = await capture(page, { timestamps: [-0.1] });
-  expect(negative.result).toMatchObject({ success: false, code: 'TIME_OUT_OF_RANGE' }); expect(negative.result.error).toMatch(/^Time -0\.1s is outside the composition/);
+  expect(negative.result).toMatchObject({ success: false, code: 'TIME_OUT_OF_RANGE' }); expect(negative.result.error).toBe('Timestamps out of range (0–1.00s): -0.1'); // T18 (C8 assertion-only edit): RC 10.4 C2
   expect((await capture(page, { timestamps: [1] })).result.success).toBe(true);
   expect((await capture(page, { timestamps: [0] })).result.success).toBe(true);
+});
+
+test('an empty project (duration 0) counts as 1 s: t = 1 captures, t = 1.5 is out of range', async ({ page }) => { // T18 (C8 assertion-only edit): RC 10.4 C2
+  await open(page);
+  const run = (timestamps: number[]) => page.evaluate(async timestamps => {
+    const c = '/src/render/capture.ts', d = '/src/store/database.ts', e = '/src/editor.tsx';
+    const { captureFrame } = await import(c), { projectStore } = await import(d), { activeSession } = await import(e);
+    const doc = { ...activeSession.document, items: [], duration: 0 };
+    const r = await captureFrame({ store: projectStore, doc, asset: () => undefined, playheadMs: 0 }, { timestamps });
+    return { success: r.success, code: r.code, error: r.error, images: (r.content ?? []).filter((b: { type: string }) => b.type === 'image').length };
+  }, timestamps);
+  expect(await run([1])).toMatchObject({ success: true, images: 1 });
+  expect(await run([1.5])).toEqual({ success: false, code: 'TIME_OUT_OF_RANGE', error: 'Timestamps out of range (0–1.00s): 1.5', images: 0 });
 });
 
 test('schema refusals: wrong quality, non-array timestamps, non-number timestamp', async ({ page }) => {

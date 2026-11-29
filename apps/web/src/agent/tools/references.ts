@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T18 reference video tools: viewReferenceVideo, viewReferenceFrame (contracts §2, §3h item 50; results §2, §4). In-tab, over
 // T14's reference videos (media/references.ts). Xapp's results were never stored, so the shapes are ours (results §2), except
-// §4: viewReferenceVideo with nothing attached succeeds with an empty result, and a missing reference keeps Xapp's code-less
-// text "No reference video found for this project." (§4 rule 2; the codes are ours). T14's analyser seam stores only a status,
+// §4: viewReferenceVideo with nothing attached succeeds with Xapp's `hasReference: false` result (RC 10.5), and a missing
+// reference keeps Xapp's code-less text "No reference video found for this project." (§4 rule 2; the codes are ours). T14's
+// analyser seam stores only a status,
 // so summary, sections, segments, cut labels, transcript and user notes stay empty until an analysis writes them; range mode
 // still returns evenly spaced source frames (no cuts to frame around). Frames travel as image blocks in the viewItemDetails
 // `_orderedContent` order: the result JSON, then per frame its JSON and its image.
@@ -19,7 +20,8 @@ export const MAX_FRAMES = 10;
 export const MIN_RANGE_FRAMES = 5, RANGE_STEP_S = 2;
 const BOX = 512, JPEG_QUALITY = 0.9;
 export const NOT_FOUND_TEXT = 'No reference video found for this project.';
-const NOTHING_ATTACHED = 'No reference video is attached to this project.';
+/** Xapp's viewReferenceVideo result with nothing attached (RC 10.5, G-13 D35/D36), quoted: the replay compares it. */
+export const NO_REFERENCE_TEXT = 'No reference video in this project.';
 const NO_ANALYSIS = 'This reference has no stored analysis yet, so summary, sections, segments, cuts and transcript are empty. Pass start / end for frames of a range, or use viewReferenceFrame.';
 
 type Block = { type: 'text'; text: string } | { type: 'image'; mimeType: 'image/jpeg'; base64: string };
@@ -42,9 +44,10 @@ async function resolve(input: Record<string, unknown>, ctx: ToolContext): Promis
   const store = (await ctx.analysis()).store as ProjectStore;
   const refs = runtime.projectId ? await projectReferences(store, runtime.projectId) : [];
   const id = typeof input.referenceId === 'string' && input.referenceId ? input.referenceId : undefined;
-  if (id === undefined) return { store, refs, ref: refs.length === 1 ? refs[0] : undefined };
+  // Nothing attached: no reference either way, named or not (RC 11.5 Q5, G-13 D36 named one and got the empty result).
+  if (id === undefined || !refs.length) return { store, refs, ref: refs.length === 1 ? refs[0] : undefined };
   const ref = refs.find(r => r.id === id);
-  return ref ? { store, refs, ref } : { refusal: fail(refs.length ? 'REFERENCE_NOT_FOUND' : 'NO_REFERENCE_ATTACHED', NOT_FOUND_TEXT) };
+  return ref ? { store, refs, ref } : { refusal: fail('REFERENCE_NOT_FOUND', NOT_FOUND_TEXT) };
 }
 
 /** Source frames at `times` (reference s): inside the reference, deduplicated, at most MAX_FRAMES; the rest in `skipped`. */
@@ -84,7 +87,7 @@ const viewReferenceVideo: Handler = async (input, ctx) => {
   const found = await resolve(input, ctx);
   if ('refusal' in found) return found.refusal;
   const { store, refs, ref } = found;
-  if (!refs.length) return { success: true, references: [], message: NOTHING_ATTACHED }; // results §4 table: success, empty
+  if (!refs.length) return { success: true, hasReference: false, message: NO_REFERENCE_TEXT }; // results §4 table; RC 10.5 D35/D36
   if (!ref) return { success: true, references: refs.map(listed) };
   const page = typeof input.page === 'number' && input.page >= 1 ? Math.floor(input.page) : 1;
   const result: Record<string, unknown> = { referenceId: ref.id, filename: ref.name, duration: listed(ref).duration, analysis: ref.analysis,

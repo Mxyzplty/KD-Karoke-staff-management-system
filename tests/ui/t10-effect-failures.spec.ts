@@ -93,11 +93,13 @@ test('CANVAS_TAINTED on the stage and in captureFrame: the effect item is not dr
   expect(flagged.frames).toEqual([{ timestamp: 0.5, frame: 15, time: 0.5, ...size, notRendered: ['Effects: CANVAS_TAINTED (T10)'], errors: [TAINTED] }]);
   expect(flagged.images[0].max, 'the item is not drawn: black backdrop').toBeLessThanOrEqual(8);
 
-  for (const timestamps of [[1.5], [0.5, 1.5]]) {
-    const refused = await capture(page, { timestamps });
-    expect(refused.result, `timestamps ${timestamps}`).toEqual({ success: false, code: 'CANVAS_TAINTED', category: 'system_error', recovery: 'our_bug', error: 'Frames could not be read back', message: TAINTED.message });
-    expect(refused.images).toEqual([]);
-  }
+  // T18 (C8 assertion-only edit): RC 10.4 C2: every frame failing refuses with "All captures failed: <one per time, '; '>"; a failed frame next to a good one is a warning.
+  const refused = await capture(page, { timestamps: [1.5] });
+  expect(refused.result).toEqual({ success: false, code: 'CANVAS_TAINTED', category: 'system_error', recovery: 'our_bug', error: `All captures failed: Frame at 1.5s failed: ${TAINTED.message}`, message: TAINTED.message }); // T18 (C8 assertion-only edit): RC 11.6 Q12: each failure carries "Frame at <t>s failed: "
+  expect(refused.images).toEqual([]);
+  const mixed = await capture(page, { timestamps: [0.5, 1.5] });
+  expect(mixed.result.success).toBe(true); expect(mixed.images).toHaveLength(1);
+  expect(JSON.stringify(mixed.result)).toContain(`Frame at 1.5s failed: ${TAINTED.message}`);
 });
 
 test('ADD_EFFECT_FAILED from the Effects rail (error codes §7 l.193): an item on a locked track is selected, a click on an effect shows "Failed to add effect" and stores nothing', async ({ page }) => {

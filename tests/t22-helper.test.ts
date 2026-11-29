@@ -25,7 +25,7 @@ const NEW_TOOLS = ['applyPreset', 'browsePresets', 'fonts'] as const;
 const CATEGORY_SLUGS = ['text', 'title-cards', 'lower-thirds', 'info-cards', 'slide-in-panels', 'misc', 'overlays', 'collages'];
 const ENUM_MESSAGE = 'must be equal to one of the allowed values';
 const invalid = (tool: string, errors: InputError[]) => ({ success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`,
-  message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors } });
+  message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors: ['fonts', 'browsePresets'].includes(tool) ? errors.map(e => ({ ...e, details: null })) : errors } }); // T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail (fonts, browsePresets; not applyPreset, addMedia, editProperties)
 const notConnected = { success: false, code: 'TAB_NOT_CONNECTED', error: NOT_CONNECTED_ERROR };
 
 // Each running test owns its ephemeral port, config directory, sockets and MCP client/process.

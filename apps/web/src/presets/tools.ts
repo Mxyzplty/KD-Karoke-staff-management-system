@@ -9,10 +9,12 @@ import { browsePresets as browse, findStylePreset } from './browse';
 import { CATEGORIES } from './model';
 
 type Handler = (ctx: ToolContext, args: RecordData) => ToolResult;
-type InputError = { path: string; code: string; message: string };
+type InputError = { path: string; code: string; message: string; details?: null };
 /** The helper's schema rule for callers that skip the helper, in its exact INVALID_TOOL_INPUT shape (as mg/tools.ts
- *  `numbers`): `details` at the top level, returned, not thrown. The reasons are the helper's (apps/helper/src/schemas.ts). */
+ *  `numbers`): `details` at the top level, returned, not thrown. The reasons are the helper's (apps/helper/src/schemas.ts).
+ *  browsePresets entries carry `details: null` and applyPreset's carry no key (RC 11.5 Q2: browsePresets is one of the 10). */
 function refusal(tool: string, errors: InputError[]): ToolResult | undefined {
+  if (tool === 'browsePresets') errors = errors.map(e => ({ ...e, details: null }));
   if (errors.length) return { success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors } };
 }
 const typed = (args: RecordData, key: string, type: 'string' | 'number'): InputError[] =>

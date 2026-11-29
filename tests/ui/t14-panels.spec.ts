@@ -123,7 +123,8 @@ test('allowed folders through an OPFS directory handle: one-level listing, filte
   expect(result.missing).toMatchObject({ error: 'path_not_found', message: "Directory 'Clips/nope' not found." });
   expect(result.notDir).toMatchObject({ error: 'path_not_a_directory' });
   expect(result.unknown).toMatchObject({ error: 'folder_not_found' }); expect(result.traversal).toMatchObject({ error: 'path_traversal_blocked' }); expect(result.absolute).toMatchObject({ error: 'path_traversal_blocked' });
-  expect(result.imported).toMatchObject({ success: true, imported: [expect.any(String)] });
+  // T18 RC 10.3 B2 (C8): imported is [{path, status:'queued'}] per imported path, no ids.
+  expect(result.imported).toMatchObject({ success: true, imported: [{ path: 'Clips/a.mp4', status: 'queued' }] });
   expect((result.imported as { failed: { path: string; error: string }[] }).failed.map(f => [f.path, f.error])).toEqual([
     ['Clips/notes.txt', 'unsupported_type'], ['Clips/day 1', 'path_not_a_file'], ['Clips/gone.mp4', 'file_not_found'], ['../a.mp4', 'path_traversal_blocked'], ['Elsewhere/a.mp4', 'folder_not_found']]);
   expect(result.noPaths).toMatchObject({ success: false, error: 'no_paths' }); expect(result.noProject).toMatchObject({ success: false, error: 'no_project' });

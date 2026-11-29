@@ -121,17 +121,41 @@ describe('t18 media: listAllowedDir (results §2 listAllowedDir; error codes §1
     expect(three.files.length + three.directories.length).toBe(3);
     expect(three.truncated).toBe(true);
     db.dirs = [folder('G', { 'a.mp4': file('a.mp4', 'video/mp4'), s: {} })];
+    // RC 11.5 Q4 (reverts C6): the limit is checked at the top of each step, so truncated means an entry was left.
     expect((await h('listAllowedDir', { path: 'G', limit: 2 })).truncated).toBe(false);
+    // An entry left over counts even when it would have been skipped.
+    db.dirs = [folder('H', { 'a.mp4': file('a.mp4', 'video/mp4'), s: {}, '.hidden': file('.hidden', '') })];
+    const h2 = await h('listAllowedDir', { path: 'H', limit: 2 });
+    expect(h2.files.length + h2.directories.length).toBe(2);
+    expect(h2.truncated).toBe(true);
   });
+  // RC 10.3 B1 (f8f6262), C1: a leading `/` or `\` first, then any `\`, then `.` / `..`.
   it.each([
     ['/abs/path', 'Path must be relative to the allowed directory.'],
-    ['C:/Users', 'Path must be relative to the allowed directory.'],
+    ['\\x', 'Path must be relative to the allowed directory.'],
     ['F\\sub', 'Use forward slashes only.'],
     ['F/../etc', 'Path cannot contain `..` or `.`.'],
     ['F/./sub', 'Path cannot contain `..` or `.`.'],
   ])('path safety: %s → path_traversal_blocked "%s"', async (path, message) => {
     db.dirs = [folder('F', { sub: {} })];
     expect(await h('listAllowedDir', { path })).toEqual({ success: false, error: 'path_traversal_blocked', code: 'path_traversal_blocked', message });
+  });
+  it('drive and scheme prefixes are folder names (C1): C:/x and file:/x end as folder_not_found, no granted handle is touched', async () => {
+    const granted = folder('F', { x: {}, 'x.mp4': file('x.mp4', 'video/mp4') });
+    const spies = (['getDirectoryHandle', 'getFileHandle', 'entries', 'queryPermission'] as const).map(m => vi.spyOn(granted.handle, m));
+    db.dirs = [granted];
+    for (const path of ['C:/Users', 'C:/x', 'file:/x']) {
+      const folderName = path.split('/')[0];
+      expect(await h('listAllowedDir', { path })).toEqual({ success: false, error: 'folder_not_found', code: 'folder_not_found', message: `No allowed folder named "${folderName}" on this device. Configured: F.` });
+    }
+    const r = await h('importFromAllowedDir', { paths: ['C:/x.mp4', 'file:/x.mp4'] });
+    expect(r).toMatchObject({ success: true, imported: [] });
+    expect(r.failed).toEqual([
+      expect.objectContaining({ path: 'C:/x.mp4', error: 'folder_not_found', message: 'No allowed folder named "C:". Configured: F.' }),
+      expect.objectContaining({ path: 'file:/x.mp4', error: 'folder_not_found', message: 'No allowed folder named "file:". Configured: F.' }),
+    ]);
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    expect(uploads.calls).toHaveLength(0);
   });
   it('folder_not_found lists the connected names; a revoked permission is allowed_dir_permission_denied', async () => {
     db.dirs = [folder('Footage', {}), folder('Locked', {}, 'prompt')];
@@ -140,10 +164,10 @@ describe('t18 media: listAllowedDir (results §2 listAllowedDir; error codes §1
     expect(nf.message).toContain('Footage');
     expect(await h('listAllowedDir', { path: 'Locked' })).toEqual({ success: false, error: 'allowed_dir_permission_denied', code: 'allowed_dir_permission_denied', message: 'Permission to read "Locked" was revoked. The user can reconnect in Settings → External Agent.' });
   });
-  it('path_not_found and path_not_a_directory with their texts', async () => {
+  it('path_not_found and path_not_a_directory with their texts (RC 10.3 B1, C3: the sub-path without the folder name)', async () => {
     db.dirs = [folder('F', { 'a.mp4': file('a.mp4', 'video/mp4') })];
-    expect(await h('listAllowedDir', { path: 'F/missing' })).toEqual({ success: false, error: 'path_not_found', code: 'path_not_found', message: "Directory 'F/missing' not found." });
-    expect(await h('listAllowedDir', { path: 'F/a.mp4' })).toEqual({ success: false, error: 'path_not_a_directory', code: 'path_not_a_directory', message: "'F/a.mp4' is a file, not a directory." });
+    expect(await h('listAllowedDir', { path: 'F/missing' })).toEqual({ success: false, error: 'path_not_found', code: 'path_not_found', message: "Directory 'missing' not found." });
+    expect(await h('listAllowedDir', { path: 'F/a.mp4' })).toEqual({ success: false, error: 'path_not_a_directory', code: 'path_not_a_directory', message: "'a.mp4' is a file, not a directory." });
   });
   it('any other read failure: allowed_dir_unavailable "Could not read "<folder>": <reason>"', async () => {
     const broken = folder('F', {});
@@ -164,13 +188,17 @@ describe('t18 media: importFromAllowedDir (contracts §2, §3i item 57; error co
     expect(await h('importFromAllowedDir', { paths: ['F/a.mp4'] }, ctxOf(null))).toEqual({ success: false, error: 'no_project', code: 'no_project', message: 'No project is open. Open a project in the editor first.' });
     expect(await h('importFromAllowedDir', { paths: ['F/a.mp4'] })).toEqual({ success: false, error: 'allowed_dir_not_configured', code: 'allowed_dir_not_configured', message: NOT_CONFIGURED_TEXT });
   });
-  it('imports return agent ids ready for addMedia; per-path failures sit in failed[] with code; unsafe paths are refused', async () => {
+  it('imports answer each path as queued; per-path failures sit in failed[] with code; unsafe paths are refused', async () => {
     db.dirs = [folder('F', { 'a.mp4': file('a.mp4', 'video/mp4'), 'r.txt': file('r.txt', 'text/plain'), sub: {} })];
+    runtime.reloadAssets.mockClear();
     const r = await h('importFromAllowedDir', { paths: ['F/a.mp4', '../x.mp4', 'F/missing.mp4', 'F/r.txt', 'F/sub'] });
     expect(r.success).toBe(true);
-    expect(r.imported).toEqual(['video_1']);
-    expect(runtime.reloadAssets).toHaveBeenCalled();
-    expect(r.note).toBeTypeOf('string');
+    // RC 10.3 B2 / B3 (C8): {path, status:'queued'} per imported path, no ids (Xapp's handler; its tool text promises ids).
+    expect(r.imported).toEqual([{ path: 'F/a.mp4', status: 'queued' }]);
+    // C8: no reload from import; viewProjectAssets reads the library fresh on each call.
+    expect(runtime.reloadAssets).not.toHaveBeenCalled();
+    // RC 10.3 B2 l.78 (C8): Xapp's note, verbatim (em dash).
+    expect(r.note).toBe('Files queued for upload. They are NOT on the timeline yet — uploads run in the background. Poll viewProjectAssets to see when the assets appear and when their processingStatus flips to ready.');
     const byPath = Object.fromEntries(r.failed.map((f: Any) => [f.path, f]));
     expect(byPath['../x.mp4']).toMatchObject({ error: 'path_traversal_blocked', code: 'path_traversal_blocked' });
     expect(byPath['F/missing.mp4']).toMatchObject({ error: 'file_not_found', code: 'file_not_found' });
@@ -178,6 +206,16 @@ describe('t18 media: importFromAllowedDir (contracts §2, §3i item 57; error co
     expect(byPath['F/sub']).toMatchObject({ error: 'path_not_a_file', code: 'path_not_a_file' });
     expect(uploads.calls).toHaveLength(1);
     expect(uploads.calls[0].files.map(f => f.name)).toEqual(['a.mp4']);
+  });
+  it('a failure on the way to the file quotes the parent sub-path (RC 11.5 Q3)', async () => {
+    db.dirs = [folder('F', { 'a.mp4': file('a.mp4', 'video/mp4') })];
+    const r = await h('importFromAllowedDir', { paths: ['F/x/y.mp4', 'F/a.mp4/y.mp4'] });
+    expect(r).toMatchObject({ success: true, imported: [] });
+    expect(r.failed).toEqual([
+      expect.objectContaining({ path: 'F/x/y.mp4', error: 'file_not_found', message: "Directory 'x' not found." }),
+      expect.objectContaining({ path: 'F/a.mp4/y.mp4', error: 'path_traversal_blocked', message: "'a.mp4' is a file, not a directory." }),
+    ]);
+    expect(uploads.calls).toHaveLength(0);
   });
   it('nothing importable: success with imported [] and no note', async () => {
     db.dirs = [folder('F', {})];

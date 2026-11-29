@@ -28,6 +28,8 @@ const min = (path: string, n: number): Err => ({ path, code: 'MINIMUM', message:
 const minItems = (path: string): Err => ({ path, code: 'MINITEMS', message: 'must NOT have fewer than 1 items' });
 const extra = (path: string): Err => ({ path, code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties' });
 
+// T18 (C8 assertion-only edit): RC 11.5 Q6 (schemas.ts NULL_DETAILS): these tools' details entries carry details: null.
+const NULL_DETAILS: string[] = ['context', 'viewItemDetails', 'captureFrame', 'fonts', 'listCaptionTemplates', 'listEffects', 'browsePresets', 'searchProjectAssets', 'searchUserLibrary', 'searchExternalMedia'];
 const GROUP_TOOLS = ['addAssetToProject', 'searchProjectAssets', 'searchUserLibrary', 'viewProjectAssets', 'addExternalToProject', 'importFromAllowedDir', 'listAllowedDir',
   'searchExternalMedia', 'viewReferenceFrame', 'viewReferenceVideo', 'captureFrame', 'getEffectDetails', 'listEffects', 'setStatus'];
 
@@ -69,7 +71,7 @@ const TABLE: [string, Record<string, unknown>[], [unknown, Err[]][]][] = [
     [{ items: [{ candidate_id: 'pexels:1', candidateId: 'pexels:1', type: 'video' }] }, [extra('$.items.0.candidate_id')]], // agent spelling only (§3h item 53)
   ]],
   // contracts §2 importFromAllowedDir: paths required, contentType only footage; path safety is the handler's (§3i item 57).
-  ['importFromAllowedDir', [{ paths: ['Footage/a.mp4'] }, { paths: ['Footage/a.mp4'], contentType: 'footage' }, { paths: ['../escape.mp4'] }], [
+  ['importFromAllowedDir', [{ paths: ['Footage/a.mp4'] }, { paths: ['Footage/a.mp4'], contentType: 'footage' }, { paths: ['../escape.mp4'] }, { paths: [] }], [ // T18 (C8 assertion-only edit): RC 11.5: paths has no minItems
     [{}, [req('$.paths', 'paths')]],
     [{ paths: ['Footage/a.mp4'], contentType: 'reference' }, [en('$.contentType')]],
     [{ paths: [5] }, [type('$.paths.0', 'string')]],
@@ -99,9 +101,9 @@ const TABLE: [string, Record<string, unknown>[], [unknown, Err[]][]][] = [
     [{ referenceId: 5 }, [type('$.referenceId', 'string')]],
     [{ page: 0 }, [min('$.page', 1)]],
   ]],
-  // contracts §2 captureFrame: timestamps at most 5 (stored G-02), quality standard | high; time range is the handler's.
-  ['captureFrame', [{}, { timestamps: [0, 1, 2, 3, 4], quality: 'high' }, { timestamps: [9999] }], [
-    [{ timestamps: [0, 1, 2, 3, 4, 5] }, [{ path: '$.timestamps', code: 'MAXITEMS', message: 'must NOT have more than 5 items' }]],
+  // contracts §2 captureFrame: quality standard | high; time range is the handler's. T18 (C8 assertion-only edit): RC 11.5 Q2: no maxItems,
+  // six times pass the schema (the handler uses the first 5, RC 10.4 C2).
+  ['captureFrame', [{}, { timestamps: [0, 1, 2, 3, 4], quality: 'high' }, { timestamps: [9999] }, { timestamps: [0, 1, 2, 3, 4, 5] }], [
     [{ quality: 'ultra' }, [en('$.quality')]],
     [{ timestamps: ['1'] }, [type('$.timestamps.0', 'number')]],
   ]],
@@ -144,7 +146,8 @@ describe('t18 schemas: the 14 group tools (contracts §2, results §4 rule 1)', 
         });
       it('the object is closed: an unknown field is ADDITIONALPROPERTIES on $.<field>', () => {
         const base = valid[0];
-        expect((validate(tool, { ...base, zz_unknown: 1 }) as any)?.details?.errors).toContainEqual(extra('$.zz_unknown'));
+        const nul = NULL_DETAILS.includes(tool) ? { details: null } : {}; // T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail
+        expect((validate(tool, { ...base, zz_unknown: 1 }) as any)?.details?.errors).toContainEqual({ ...extra('$.zz_unknown'), ...nul });
       });
     });
   }
@@ -226,6 +229,30 @@ describe('t18 schemas: RC 8.2 part 2a combination rules (E08, E09, E18, F11, G09
       ['reorderItems', { itemIds: ['a'], afterItemId: 'b' }], ['addCaptions', { splitBySpeaker: true }], ['addCaptions', { trackId: 'C1' }],
       ['syncAndSwap', { sourceAssetId: 'a', targetItemId: 'v1', trackId: 't', from: 10, to: 14 }],
     ] as const) expect(validate(tool, input), `${tool} ${JSON.stringify(input)}`).toBeNull();
+  });
+});
+
+// T18 (C8 assertion-only edit): RC 11.5 Q1 (D05 / D09): a string include is checked against a pattern; the array form still passes. Q6: details: null on
+// the read-only tools' entries, no details key elsewhere. Full-object compare.
+describe('t18 schemas: RC 11.5 include patterns and details: null (D05, D09, Q6)', () => {
+  const pattern = (tool: string, re: string) => {
+    const message = `must match pattern "${re}"`;
+    return { ...invalid(tool, [{ path: '$.include', code: 'PATTERN', message }]), details: { errors: [{ path: '$.include', code: 'PATTERN', message, details: null }] } };
+  };
+  const CTX = 'content|transcript|transcript_words|effects|keyframes|masks', VID = 'general|analysis|transcript|keyframes|masks|effects|beats';
+  it('D05 context include "thumbnails" is PATTERN at $.include', () => {
+    expect(validate('context', { include: 'thumbnails' })).toStrictEqual(pattern('context', `^(?:${CTX})(?:\\s*,\\s*(?:${CTX}))*$`));
+  });
+  it('D09 viewItemDetails include "content" is PATTERN at $.include', () => {
+    expect(validate('viewItemDetails', { itemId: 'v1', include: 'content' })).toStrictEqual(pattern('viewItemDetails', `^(?:${VID})(?:\\s*,\\s*(?:${VID}))*$`));
+  });
+  it('the array form and a valid string still pass', () => {
+    expect(validate('context', { include: ['content', 'masks'] })).toBeNull(); expect(validate('context', { include: 'content, masks' })).toBeNull();
+    expect(validate('viewItemDetails', { itemId: 'v1', include: ['beats'] })).toBeNull(); expect(validate('viewItemDetails', { itemId: 'v1', include: 'general,beats' })).toBeNull();
+  });
+  it('a read-only tool refusal carries details: null; control: setStatus REQUIRED has no details key', () => {
+    expect(validate('listEffects', { itemType: 'audio' })).toStrictEqual({ ...invalid('listEffects', [en('$.itemType')]), details: { errors: [{ ...en('$.itemType'), details: null }] } });
+    expect(validate('setStatus', {})).toStrictEqual(invalid('setStatus', [req('$.label', 'label')]));
   });
 });
 

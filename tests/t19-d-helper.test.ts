@@ -19,8 +19,11 @@ import { assets, fixture, links } from './t03-fixtures';
 type Rec = Record<string, any>;
 const ORIGIN = 'http://127.0.0.1:4173';
 const REQUIRED = (name: string) => `must have required property '${name}'`;
+// T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail (schemas.ts NULL_DETAILS).
+const NULL_DETAILS = new Set(['context', 'viewItemDetails', 'captureFrame', 'fonts', 'listCaptionTemplates', 'listEffects', 'browsePresets', 'searchProjectAssets', 'searchUserLibrary', 'searchExternalMedia']);
+const nul = (tool: string, errors: object[]) => NULL_DETAILS.has(tool) ? errors.map(e => ({ ...e, details: null })) : errors;
 const invalid = (tool: string, errors: { path: string; code: string; message: string }[]) => ({
-  success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors },
+  success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors: nul(tool, errors) },
 });
 
 const cleanups: (() => unknown | Promise<unknown>)[] = [];

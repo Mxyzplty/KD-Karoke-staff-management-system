@@ -77,7 +77,7 @@ function failure(familyName: string) {
 function refused(args: Args, errors: InputError[]) {
   const before = snapshot(), input = structuredClone(args);
   expect(fonts(args)).toEqual({ success: false, code: 'INVALID_TOOL_INPUT', error: 'Invalid input for fonts',
-    message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors } });
+    message: errors.map(e => `${e.path}: ${e.message}`).join('; '), details: { errors: errors.map(e => ({ ...e, details: null })) } }); // T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail
   expect(args).toEqual(input); expect(snapshot()).toEqual(before);
 }
 function objects(value: unknown, found = new Set<object>()): Set<object> {

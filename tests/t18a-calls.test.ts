@@ -90,8 +90,11 @@ async function mcpClient(helper: Helper) {
 }
 const textOf = (r: any) => JSON.parse(r.content[0].text);
 
+// T18 (C8 assertion-only edit): RC 11.5 Q6: read-only tools carry details: null on each detail (schemas.ts NULL_DETAILS).
+const NULL_DETAILS = new Set(['context', 'viewItemDetails', 'captureFrame', 'fonts', 'listCaptionTemplates', 'listEffects', 'browsePresets', 'searchProjectAssets', 'searchUserLibrary', 'searchExternalMedia']);
+const nul = (tool: string, errors: object[]) => NULL_DETAILS.has(tool) ? errors.map(e => ({ ...e, details: null })) : errors;
 const invalid = (tool: string, errors: { path: string; code: string; message: string }[], head?: string) => ({ // T18 (C8 assertion-only edit): RC 8.1 l.146: some combination refusals head the top message with "$"
-  success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${head ?? e.path}: ${e.message}`).join('; '), details: { errors },
+  success: false, code: 'INVALID_TOOL_INPUT', error: `Invalid input for ${tool}`, message: errors.map(e => `${head ?? e.path}: ${e.message}`).join('; '), details: { errors: nul(tool, errors) },
 });
 const REQUIRED = (name: string) => `must have required property '${name}'`;
 const ENUM_MSG = 'must be equal to one of the allowed values';
@@ -192,7 +195,7 @@ describe('t18a schemas (row 6)', () => {
     for (const tool of SERVED_TOOLS) {
       const result: any = await helper.call(tool, { zz_unknown: 1 }, undefined);
       expect(result.code, tool).toBe('INVALID_TOOL_INPUT');
-      expect(result.details.errors, tool).toContainEqual({ path: '$.zz_unknown', code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties' });
+      expect(result.details.errors, tool).toContainEqual({ path: '$.zz_unknown', code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties', ...(NULL_DETAILS.has(tool) ? { details: null } : {}) }); // T18 (C8 assertion-only edit): RC 11.5 Q2/Q6: the 10 NULL_DETAILS tools only
     }
   });
 

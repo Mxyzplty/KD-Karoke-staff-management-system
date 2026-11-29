@@ -73,13 +73,19 @@ describe('t18 dispatch: noProject vs NO_PROJECT', () => {
     const { ex } = rig({ runtime: null });
     expect(await ex.execute(call('listEffects'))).toEqual({ ...listEffects(undefined) });
     expect(await ex.execute(call('getEffectDetails', {}))).toEqual({ success: false, code: 'MISSING_PARAM', error: 'Missing effect name', message: 'Pass effectNames (array of effect IDs) or effectName (single ID). Use listEffects() to discover available effects.' }); // results §4 rule 2; the code is ours (A0.1); T18 (C8 assertion-only edit): RC 8.1 C4 D23 adds the message
-    expect(await ex.execute(call('setStatus', { label: 'Planning' }))).toEqual({ success: true, status: { label: 'Planning', done: false } });
+    expect(await ex.execute(call('setStatus', { label: 'Planning' }))).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Planning', detail: null, done: false } } }); // T18 (C8 assertion-only edit): RC 10.4 C3: Xapp's setStatus result shape
   });
   it('searchUserLibrary works without an open project (contracts §2: noProject)', () => {
     expect(GROUP_NO_PROJECT.has('searchUserLibrary')).toBe(true);
   });
+  // T18 (C8 assertion-only edit): RC 10.3 (U4 C7): importFromAllowedDir is in noProject; with no project its handler answers no_project.
+  it('importFromAllowedDir is in noProject and answers no_project itself (RC 10.3 B2)', async () => {
+    expect(GROUP_NO_PROJECT.has('importFromAllowedDir')).toBe(true);
+    const { ex } = rig({ runtime: null });
+    expect(await ex.execute(call('importFromAllowedDir', { paths: ['Footage/a.mp4'] }))).toEqual({ success: false, error: 'no_project', code: 'no_project', message: 'No project is open. Open a project in the editor first.' });
+  });
   it('the tools that act on the open project are not in noProject and answer NO_PROJECT without one', async () => {
-    const PROJECT = ['addAssetToProject', 'viewProjectAssets', 'searchProjectAssets', 'importFromAllowedDir', 'addExternalToProject', 'captureFrame', 'getMotionGraphicCode', 'editMotionGraphicCode'];
+    const PROJECT = ['addAssetToProject', 'viewProjectAssets', 'searchProjectAssets', 'addExternalToProject', 'captureFrame', 'getMotionGraphicCode', 'editMotionGraphicCode']; // T18 (C8 assertion-only edit): RC 10.3: importFromAllowedDir moved out
     const { ex } = rig({ runtime: null });
     for (const name of PROJECT) {
       expect(GROUP_NO_PROJECT.has(name), name).toBe(false);
@@ -140,7 +146,7 @@ describe('t18 dispatch: the ledger on mutating group calls (setStatus is M and n
     const again = await ex.execute(call('setStatus', { label: 'Cutting' }, { executionKey: 'mcp:conn:s1' }));
     const clash = await ex.execute(call('setStatus', { label: 'Other' }, { executionKey: 'mcp:conn:s1' }));
     off();
-    expect(first).toEqual({ success: true, status: { label: 'Cutting', done: false } });
+    expect(first).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Cutting', detail: null, done: false } } }); // T18 (C8 assertion-only edit): RC 10.4 C3: Xapp's setStatus result shape
     expect(again).toEqual(first);
     expect(clash).toEqual(COLLISION);
     expect(seen).toEqual([{ label: 'Cutting', done: false }]); // the handler ran once

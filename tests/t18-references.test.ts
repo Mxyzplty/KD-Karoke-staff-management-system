@@ -54,21 +54,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('t18 references: no reference attached (results §4)', () => {
-  it('viewReferenceVideo succeeds with an empty result (§4 wins over §2\'s NO_REFERENCE_ATTACHED)', async () => {
+  // RC 10.5 D3 (D35, D36): Xapp's no-reference result, exactly.
+  const NO_REFERENCE = { success: true, hasReference: false, message: 'No reference video in this project.' };
+  it('viewReferenceVideo succeeds with hasReference false (§4 wins over §2\'s NO_REFERENCE_ATTACHED; RC 10.5 D3)', async () => {
     const r = await h('viewReferenceVideo', {});
-    expect(r).toMatchObject({ success: true, references: [] });
+    expect(r).toEqual(NO_REFERENCE);
     expect(r).not.toHaveProperty('code');
     // Deleted, pending and other projects' references do not count as attached.
     rows = [ref('gone', ['p1'], { deleted_at: '2026-10-02T00:00:00Z' }), ref('pend', ['p1'], { pending: true }), ref('other', ['p2'])];
-    expect(await h('viewReferenceVideo', {})).toMatchObject({ success: true, references: [] });
+    expect(await h('viewReferenceVideo', {})).toEqual(NO_REFERENCE);
   });
   it('viewReferenceFrame fails with Xapp\'s text "No reference video found for this project." plus our code', async () => {
     expect(NOT_FOUND_TEXT).toBe('No reference video found for this project.');
     expect(await h('viewReferenceFrame', { timestamps: [1] })).toEqual({ success: false, code: 'NO_REFERENCE_ATTACHED', error: 'No reference video found for this project.' });
   });
-  it('a named id with nothing attached: NO_REFERENCE_ATTACHED with the same text, for both tools', async () => {
-    for (const tool of ['viewReferenceVideo', 'viewReferenceFrame'])
-      expect(await h(tool, { referenceId: 'nope', timestamps: [1] })).toEqual({ success: false, code: 'NO_REFERENCE_ATTACHED', error: 'No reference video found for this project.' });
+  it('a named id with nothing attached: viewReferenceVideo still answers hasReference false (D36, RC 11.5 Q5); viewReferenceFrame refuses', async () => {
+    expect(await h('viewReferenceVideo', { referenceId: 'nope' })).toEqual(NO_REFERENCE);
+    expect(await h('viewReferenceFrame', { referenceId: 'nope', timestamps: [1] })).toEqual({ success: false, code: 'NO_REFERENCE_ATTACHED', error: 'No reference video found for this project.' });
   });
   it('no project: NO_PROJECT; not in noProject', async () => {
     expect(group.noProject?.has('viewReferenceVideo') ?? false).toBe(false);

@@ -21,7 +21,7 @@ import type { AnalysisRow, AnalysisService, RhythmRow, TranscriptRow } from './s
 import type { Pair, Rhythm } from './types';
 import type { ThumbnailRow } from '../media/prepare';
 import type { ProjectStore } from '../store/database';
-import type { Asset, ProcessingStep, ProjectDocument, ProjectRecord, RecordData } from '../store/model';
+import type { Asset, ProjectDocument, ProjectRecord, RecordData } from '../store/model';
 
 type Result = { success: boolean; [k: string]: unknown };
 type Reason = { success: false; code: string; error: string };
@@ -68,9 +68,8 @@ export const BEATS = {
   template: (x: string) => `'${x}' is template audio, and its template did not include beat analysis, so no beat data is available for it.`,
 };
 export const sourceUnavailable = (x: string) => `The exact source for '${x}' is unavailable in this project.`;
-/** Xapp's text up to "call context()"; the rest (stored as "…") and the asset-id sentence are Cutframe wording. */
-export const notFound = (x: string) => `'${x}' is not a current timeline item or project asset. Timeline item IDs change when clips are deleted, split or replaced; call context() to get the current IDs.`
-  + (/^(video|audio|image)_\d+$/.test(x) ? ` '${x}' looks like a project asset ID; the client probably removed it from the project.` : '');
+/** Xapp's exact text (RC 10.4 D08). */
+export const notFound = (x: string) => `'${x}' is not a current timeline item or project asset. Timeline item IDs change when clips are deleted, split or replaced; call context() for current item IDs, or use the asset ID from viewProjectAssets (such as video_1).`;
 export const templateMissing = (x: string) => `'${x}' is a template asset that is not in this project. Add it with addAssetToProject, then inspect the agent ID it returns.`;
 export const stillAdding = (x: string) => `'${x}' is still being added, so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes.`;
 export const processingNote = (x: string) => `'${x}' is still being processed; its analysis and transcript appear when processing finishes.`;
@@ -105,15 +104,30 @@ function flags(ctx: DetailsContext, { id, item, asset }: Target): Record<string,
   return asset.processing_status === 'processing' ? { ...out, assetProcessing: true, status: 'PROCESSING', note: processingNote(id) } : out;
 }
 
-/** `capabilities` per step, only when one is not ready. `unavailable` (no local models, C12) is Cutframe's. A step that
- *  never ran on an asset prepared before T19 is `never` (`pending` while the asset is still being prepared). */
-const STATE: Record<ProcessingStep, string> = { complete: 'ready', skipped: 'never', pending: 'pending', processing: 'pending', failed: 'failed', unavailable: 'unavailable' };
-export function capabilities(asset?: Asset): Record<string, unknown> {
-  if (!asset) return {};
-  const steps = asset.processing_steps ?? {}, state = (s?: ProcessingStep) => s ? STATE[s] : busy(asset) ? 'pending' : 'never';
-  const search = [state(steps.embeddings_description), state(steps.embeddings_transcript)];
-  const c = { analysis: state(steps.analysis), transcript: state(steps.transcription), search: ['failed', 'pending', 'unavailable', 'ready'].find(v => search.includes(v)) ?? 'never' };
-  return Object.values(c).every(v => v === 'ready') ? {} : { capabilities: c };
+/** The one capabilities rule [RC 10.2 A1, C l.11401; RC 11.5 Q9], shared with the asset tools (viewProjectAssets, the
+ *  searches, recentUploads). A step maps complete → ready, skipped → never, processing → pending, failed → failed,
+ *  credit_limit → blocked, anything else → pending (our `unavailable` step, no local models, included: Xapp has no
+ *  unavailable capability). A key with no stored data and no step takes the fallback; `beats` has none and we store no
+ *  rhythm step, so it shows only with a rhythms row; `metadata` is our probe step while not ready. Dropped when empty or
+ *  all ready. */
+const STEP: Record<string, string> = { complete: 'ready', skipped: 'never', processing: 'pending', failed: 'failed', credit_limit: 'blocked' };
+export async function assetCapabilities(store: Pick<ProjectStore, 'row'>, a: Asset): Promise<Record<string, unknown>> {
+  const steps: Record<string, string | undefined> = a.processing_steps ?? {}, image = a.type === 'image';
+  const ready = !a.processing_status || a.processing_status === 'ready';
+  const has = async (table: 'analyses' | 'transcripts' | 'rhythms') => !!await store.row(table, a.id).catch(() => undefined);
+  if (!Object.keys(steps).length) return ready || a.processing_status === 'failed' ? {} : { capabilities: { analysis: 'pending', ...(image ? {} : { transcript: 'pending' }), search: 'pending' } };
+  const map = (s?: string) => s === undefined ? undefined : STEP[s] ?? 'pending';
+  const fallback = steps.processing === 'credit_limit' ? 'blocked' : a.processing_status === 'failed' ? 'failed' : ready ? undefined : 'pending';
+  const probe = map(steps.probe);
+  const c: Record<string, string | undefined> = {
+    analysis: await has('analyses') ? 'ready' : map(steps.analysis) ?? fallback,
+    ...(image ? {} : { transcript: await has('transcripts') ? 'ready' : map(steps.transcription) ?? fallback }),
+    search: steps.embeddings_description === 'complete' || steps.embeddings_transcript === 'complete' ? 'ready' : map(steps.embeddings_description) ?? map(steps.embeddings_transcript) ?? fallback,
+    beats: await has('rhythms') ? 'ready' : undefined,
+    metadata: probe === 'ready' ? undefined : probe,
+  };
+  const kept = Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined));
+  return !Object.keys(kept).length || Object.values(kept).every(v => v === 'ready') ? {} : { capabilities: kept };
 }
 
 type Rec = Record<string, unknown>;
@@ -134,7 +148,8 @@ async function details(ctx: DetailsContext, t: Target, include: Set<string>, rea
       hasKeyframes: keyframesBlock(item).keyframes !== null, hasMasks: !!item.masks?.length, hasEffects: !!item.effects?.length }
     : { id, type: asset!.type, startTime: 0, endTime: length, duration: length, layer: `${asset!.type}_track_available`, hasKeyframes: false, hasMasks: false, hasEffects: false };
   if (asset?.recorded_at) d.recordedAt = asset.recorded_at;
-  Object.assign(d, flags(ctx, t), capabilities(asset));
+  // RC 11.5 Q9: capabilities only on the project-asset fallback, never on a timeline item.
+  Object.assign(d, flags(ctx, t), item || !asset ? {} : await assetCapabilities(ctx.store, asset));
   const analysisRow = visual(t) ? await ctx.store.row<AnalysisRow>('analyses', asset!.id) : undefined;
   if (include.has('general')) Object.assign(d, await general(ctx, t, analysisRow));
   // The entry block: video / image with general or analysis (§4); other types get the short analysis object with analysis.
@@ -283,7 +298,9 @@ async function base64(blob: Blob) {
 export function orderedContent(result: Rec, shown: Shown[], late = 0): Block[] {
   const strip = (v: unknown): unknown => Array.isArray(v) ? v.map(strip) : v && typeof v === 'object'
     ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === 'entries' && Array.isArray(x))).map(([k, x]) => [k, strip(x)])) : v;
-  const head = { ...(strip(result) as Rec), previewKind: 'source', previewSize: PREVIEW_SIZE, note: HINTS.previewNote, ...(late ? { previewNote: HINTS.late(late) } : {}) };
+  // The first block is {success, data, previewKind, previewSize, note} (RC 10.4): the internal content flag stays out.
+  const { _completeSourcePreviewContent: _, ...shownResult } = result;
+  const head = { ...(strip(shownResult) as Rec), previewKind: 'source', previewSize: PREVIEW_SIZE, note: HINTS.previewNote, ...(late ? { previewNote: HINTS.late(late) } : {}) };
   return [{ type: 'text', text: JSON.stringify(head) }, ...shown.flatMap(s => s.entries.flatMap(({ entry, image }) => [{ type: 'text' as const, text: JSON.stringify({ ...entry, assetId: s.agentId }) }, ...(image ? [image] : [])]))];
 }
 

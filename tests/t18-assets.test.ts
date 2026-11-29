@@ -10,6 +10,8 @@
 //   by default; `folder` takes a path or a unique name, unknown names list the real paths; results carry folderPath);
 // - T18 ticket: asset capabilities {analysis, transcript, search, beats} × {ready, pending, never, failed} from processing steps
 //   (beats is not in the current capabilities helper: not asserted);
+// - lane R RC 10.2 A1-A4 (stillProcessingCount, the capabilities rule with blocked, search metadata and hit fields sorted by
+//   similarity, clipDescription on description hits, addAssetToProject's single-id shape and the batch notFound assetId);
 // - results §4 rule 2 (code-less Xapp failures for unknown asset ids: Cutframe adds a code).
 // Texts the docs leave open are U3's (assets.ts MESSAGES / HINT) and are compared through those exports.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +78,7 @@ beforeEach(() => {
 describe('t18 assets: viewProjectAssets (results §2)', () => {
   it('top-level fields and their defaults; limit null when not given; hint is the fixed sentence', async () => {
     const r = await h('viewProjectAssets', { previews: false });
-    expect(r).toMatchObject({ success: true, count: 5, footageCount: 4, stockCount: 1, attachedCount: 4, availableTemplateCount: 1, hint: HINT,
+    expect(r).toMatchObject({ success: true, count: 5, footageCount: 4, stockCount: 1, attachedCount: 4, availableTemplateCount: 1, stillProcessingCount: 1, hint: HINT,
       page: 1, limit: null, total: 5, hasMore: false, nextPage: null, sortBy: 'recordedAt', order: 'asc' });
     expect(r.assets).toHaveLength(5);
   });
@@ -93,8 +95,8 @@ describe('t18 assets: viewProjectAssets (results §2)', () => {
     const r = await h('viewProjectAssets', { previews: false }), by = (id: string) => r.assets.find((a: Any) => a.agentId === id);
     expect(by('video_1')).not.toHaveProperty('capabilities');
     expect(by('audio_1').capabilities).toEqual({ analysis: 'ready', transcript: 'never', search: 'ready' });
-    expect(by('image_1').capabilities).toEqual({ analysis: 'pending', transcript: 'pending', search: 'pending' });
-    for (const a of r.assets) if (a.capabilities) for (const v of Object.values(a.capabilities)) expect(['ready', 'pending', 'never', 'failed', 'unavailable']).toContain(v);
+    expect(by('image_1').capabilities).toEqual({ analysis: 'pending', search: 'pending' }); // RC 10.2 A1: an image has no transcript key
+    for (const a of r.assets) if (a.capabilities) for (const v of Object.values(a.capabilities)) expect(['ready', 'pending', 'never', 'failed', 'blocked']).toContain(v); // RC 11.5 Q9: no 'unavailable'
   });
   it('template media not yet in the project: listed by assetId tpl_<id>, attached false, no agentId', async () => {
     const r = await h('viewProjectAssets', { previews: false });
@@ -134,10 +136,9 @@ describe('t18 assets: viewProjectAssets (results §2)', () => {
 });
 
 describe('t18 assets: addAssetToProject (contracts §3h item 52; results §4 rule 2)', () => {
-  it('a library asset: linked, agent id ready for addMedia, reloadAssets called', async () => {
+  it('a library asset (one assetId): linked, one agentId ready for addMedia, reloadAssets called (RC 10.2 A4)', async () => {
     const r = await h('addAssetToProject', { assetId: 'libonly' });
-    expect(r).toMatchObject({ success: true, agentIds: ['video_3'], assets: [{ assetId: 'libonly', agentId: 'video_3', type: 'video', filename: 'libonly.mp4', alreadyInProject: false }] });
-    expect(r.message).toContain('addMedia');
+    expect(r).toEqual({ success: true, agentId: 'video_3', alreadyInProject: false, message: MESSAGES.added('video_3') });
     expect(attached).toEqual([{ projectId: 'p1', assetId: 'libonly' }]);
     expect(runtime.reloadAssets).toHaveBeenCalled();
   });
@@ -154,7 +155,7 @@ describe('t18 assets: addAssetToProject (contracts §3h item 52; results §4 rul
     expect(attached).toEqual([]);
   });
   it('unknown or failed ids refuse the whole call before anything is linked', async () => {
-    expect(await h('addAssetToProject', { assetIds: ['libonly', 'ghost'] })).toEqual({ success: false, code: 'SOURCE_ASSET_UNAVAILABLE', error: MESSAGES.notFound('ghost') });
+    expect(await h('addAssetToProject', { assetIds: ['libonly', 'ghost'] })).toEqual({ success: false, code: 'SOURCE_ASSET_UNAVAILABLE', error: MESSAGES.notFound, assetId: 'ghost' }); // RC 10.2 A4
     expect(await h('addAssetToProject', { assetId: 'broken' })).toEqual({ success: false, code: 'SOURCE_ASSET_UNAVAILABLE', error: MESSAGES.unavailable('broken') });
     expect(attached).toEqual([]);
   });
@@ -169,10 +170,62 @@ describe('t18 assets: searchProjectAssets (contracts §2, §3h item 48)', () => 
     service.search.mockResolvedValueOnce({ results: [{ assetId: 'vid1', source: 'embedding', embeddingType: 'transcript', chunkText: 'hello there', startTime: 1, endTime: 3, similarity: 0.81234 }, { assetId: 'libonly', source: 'filename', chunkText: 'x', similarity: 0.5 }] });
     const r = await h('searchProjectAssets', { query: 'hello', previews: false });
     expect(service.search.mock.calls[0][1]).toMatchObject({ query: 'hello', projectId: 'p1', mode: 'general', options: { threshold: 'medium' } });
-    expect(r).toMatchObject({ success: true, query: 'hello', count: 1, metadata: { page: 1, limit: 20, total: 1, hasMore: false, nextPage: null } });
-    expect(r.results[0]).toMatchObject({ agentId: 'video_1', filename: 'vid1.mp4', matchType: 'transcript', text: 'hello there', startTime: 1, endTime: 3, similarity: 0.812 });
+    // RC 10.2 A2 / A3: metadata and hit fields.
+    expect(r).toMatchObject({ success: true, query: 'hello', metadata: { totalResults: 1, sources: { embedding: 1, filename: 0 }, page: 1, limit: 20, returned: 1, hasMore: false, nextPage: null } });
+    expect(r).not.toHaveProperty('count');
+    expect(r.results[0]).toMatchObject({ agentId: 'video_1', assetType: 'video', filename: 'vid1.mp4', similarity: 0.81, embeddingType: 'transcript', chunkText: 'hello there', startTime: 1, endTime: 3,
+      summary: 'A city street at dusk.', assetSummary: 'A city street at dusk.', duration: 45000, source: 'embedding' });
     expect(r.results[0]).not.toHaveProperty('assetId');
     expect(r.pending.map((p: Any) => p.agentId)).toEqual(['image_1']); // in scope, no search_index row
+  });
+  it('a description hit carries clipDescription = chunkText (RC 10.2 A3); other hits do not', async () => {
+    service.search.mockResolvedValueOnce({ results: [{ assetId: 'vid1', source: 'embedding', embeddingType: 'description', chunkText: 'a car passes', startTime: 2, endTime: 4, similarity: 0.6 }, { assetId: 'aud1', source: 'embedding', embeddingType: 'summary', chunkText: 'rain', similarity: 0.55 }] });
+    const r = await h('searchProjectAssets', { query: 'car', previews: false });
+    expect(r.results[0]).toMatchObject({ agentId: 'video_1', embeddingType: 'description', chunkText: 'a car passes', clipDescription: 'a car passes', startTime: 2, endTime: 4, surroundingContext: [] }); // vid1's analysis has no other segments
+    expect(r.results[1]).not.toHaveProperty('clipDescription');
+  });
+  it('a description hit\'s surroundingContext is the asset\'s other description segments inside the 5 s window (RC 11.5 Q8, Q13); clipDescription = chunkText (D26)', async () => {
+    rowsByTable.analyses.vid1 = { analysis: { summary: 'A city street at dusk.', segments: [
+      { start: 0, end: 2, description: 'empty street' }, { start: 2, end: 4, description: 'a car passes' }, { start: 4, end: 6, description: 'lights come on' }] } };
+    service.search.mockResolvedValueOnce({ results: [{ assetId: 'vid1', source: 'embedding', embeddingType: 'description', chunkText: 'a car passes', startTime: 2, endTime: 4, similarity: 0.7 }] });
+    const r = await h('searchProjectAssets', { query: 'car', previews: false });
+    expect(r.results[0].surroundingContext).toEqual([
+      { type: 'description', startTime: 0, endTime: 2, text: 'empty street' },
+      { type: 'description', startTime: 4, endTime: 6, text: 'lights come on' },
+    ]);
+    expect(r.results[0].clipDescription).toBe(r.results[0].chunkText);
+  });
+  // Lane R Q13 (RC 11.7): entries with start < hit.end + 5 and end > hit.start − 5, the hit left out, by startTime; W = 5 s (D26).
+  const chunks = (...spans: [number, number][]) => { rowsByTable.analyses.vid1 = { analysis: { summary: 'A city street at dusk.', segments: spans.map(([start, end]) => ({ start, end, description: `d${start}` })) } }; };
+  const contextOf = async (start: number, end: number) => {
+    service.search.mockResolvedValueOnce({ results: [{ assetId: 'vid1', source: 'embedding', embeddingType: 'description', chunkText: `d${start}`, startTime: start, endTime: end, similarity: 0.7 }] });
+    return (await h('searchProjectAssets', { query: 'car', previews: false })).results[0].surroundingContext;
+  };
+  const d = (startTime: number, endTime: number) => ({ type: 'description', startTime, endTime, text: `d${startTime}` });
+  it('Q13 (D29): chunks [0,4] [4,8] [8,10], hit [0,4] → [4,8] and [8,10] (a 4 s gap is kept)', async () => {
+    chunks([0, 4], [4, 8], [8, 10]);
+    expect(await contextOf(0, 4)).toEqual([d(4, 8), d(8, 10)]);
+  });
+  it('Q13: chunks [0,6] [6,11.5] [11.5,16] [16,21]; a 5.5 s gap is dropped', async () => {
+    chunks([0, 6], [6, 11.5], [11.5, 16], [16, 21]);
+    expect(await contextOf(0, 6)).toEqual([d(6, 11.5)]);
+    expect(await contextOf(11.5, 16)).toEqual([d(6, 11.5), d(16, 21)]);
+  });
+  it('Q13: a transcript segment inside the window is added as type transcript, sorted in by startTime', async () => {
+    chunks([0, 4], [4, 8]);
+    rowsByTable.transcripts = { vid1: { id: 'vid1', status: 'complete', transcript: { language: 'en', segments: [{ id: 0, start: 2, end: 5, text: 'hello there', speaker: 0, words: [] }] }, created_at: '2026-10-01T00:00:00Z' } };
+    expect(await contextOf(0, 4)).toEqual([{ type: 'transcript', startTime: 2, endTime: 5, text: 'hello there' }, d(4, 8)]);
+  });
+  it('Q13: a transcript segment just outside the window is left out', async () => {
+    chunks([0, 4], [4, 8]);
+    rowsByTable.transcripts = { vid1: { id: 'vid1', status: 'complete', transcript: { language: 'en', segments: [{ id: 0, start: 9, end: 12, text: 'too late', speaker: 0, words: [] }] }, created_at: '2026-10-01T00:00:00Z' } };
+    expect(await contextOf(0, 4)).toEqual([d(4, 8)]); // start 9 is not < 4 + 5
+  });
+  it('hits come back in descending similarity, whatever order the engine gives', async () => {
+    service.search.mockResolvedValueOnce({ results: [{ assetId: 'aud1', source: 'filename', chunkText: 'aud1.mp3', similarity: 0.4 }, { assetId: 'vid1', source: 'embedding', embeddingType: 'summary', chunkText: 'street', similarity: 0.9 }] });
+    const r = await h('searchProjectAssets', { query: 'street', previews: false });
+    expect(r.results.map((x: Any) => [x.agentId, x.similarity])).toEqual([['video_1', 0.9], ['audio_1', 0.4]]);
+    expect(r.metadata.sources).toEqual({ embedding: 1, filename: 1 });
   });
   it('limit is capped at 50; bad dates are INVALID_TOOL_INPUT', async () => {
     expect((await h('searchProjectAssets', { previews: false, limit: 500 })).metadata.limit).toBe(50);
@@ -181,7 +234,7 @@ describe('t18 assets: searchProjectAssets (contracts §2, §3h item 48)', () => 
   it('no query: one row per project asset passing the filters; no pending', async () => {
     const r = await h('searchProjectAssets', { previews: false, assetType: 'video' });
     expect(r.results.map((x: Any) => x.agentId).sort()).toEqual(['video_1', 'video_2']);
-    expect(r.pending).toEqual([]);
+    expect(r).not.toHaveProperty('pending');
     expect(service.search).not.toHaveBeenCalled();
   });
   it('no project: NO_PROJECT', async () => { expect(await h('searchProjectAssets', { query: 'x' }, ctxOf(null))).toEqual(NO_PROJECT); });
@@ -216,7 +269,7 @@ describe('t18 assets: searchUserLibrary (contracts §3h item 49)', () => {
     service.search.mockResolvedValueOnce({ results: [{ assetId: 'libonly', source: 'embedding', embeddingType: 'summary', chunkText: 'beach', similarity: 0.7 }] });
     const r = await h('searchUserLibrary', { query: 'beach', previews: false }, ctxOf(null));
     expect(service.search.mock.calls[0][1]).not.toHaveProperty('projectId');
-    expect(r.results[0]).toMatchObject({ assetId: 'libonly', folderPath: 'Trips/Bali', matchType: 'summary' });
+    expect(r.results[0]).toMatchObject({ assetId: 'libonly', folderPath: 'Trips/Bali', embeddingType: 'summary', startTime: null, endTime: null, surroundingContext: null, source: 'embedding' });
     expect(r.results[0]).not.toHaveProperty('agentId');
   });
 });

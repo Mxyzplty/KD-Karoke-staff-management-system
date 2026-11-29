@@ -160,11 +160,12 @@ function compareCall(tool: string, input: Rec, v: Rec, o: Rec, report: StepRepor
   else if (v.success === false) { if ('error' in v) check('error', v.error, o.error); if ('code' in o) note('code', 'a code on every failure (Cutframe keeps Xapp\'s error text and adds a code)'); }
   if (v.code === 'INVALID_TOOL_INPUT') check('details.errors[].path', errorPaths(v), errorPaths(o));
   const vs = shape(v), os = shape(o), extra: string[] = [];
-  // Lane R part 2a: a schema error entry's own `details` (D05–D34, null in D13) is optional; E19's `timelineChanges` (3
-  // items.updated with an unchanged placement, a source refresh during the call) is a missing envelope, reported not failed.
+  // A schema error entry's own `details` is null on all 13 lines that carry it (D05–D34; RC 10.1 G5 correction, RC 11.5 Q2),
+  // and Cutframe puts null on it for the same 10 tools: the shape compare below checks it like any path. E19's
+  // `timelineChanges` (3 items.updated with an unchanged placement, a source refresh during the call, lane R part 2a) is a
+  // missing envelope, reported not failed.
   let envelope = false;
-  for (const p of [...vs.keys()]) if (v.code === 'INVALID_TOOL_INPUT' && /^details\.errors\[\]\.details(\.|\[|$)/.test(p) && !os.has(p)) vs.delete(p);
-    else if (tool === 'addExternalToProject' && /^timelineChanges(\.|\[|$)/.test(p) && !os.has(p)) { vs.delete(p); envelope = true; }
+  for (const p of [...vs.keys()]) if (tool === 'addExternalToProject' && /^timelineChanges(\.|\[|$)/.test(p) && !os.has(p)) { vs.delete(p); envelope = true; }
   if (envelope) note('timelineChanges', 'Xapp\'s addExternalToProject lists items.updated with no placement change (a source refresh during the call, lane R part 2a); Cutframe sends no timelineChanges');
   for (const [p, t] of vs) if (p && !os.has(p)) diffs.push({ part: 'call', path: p, expected: t, actual: null, note: 'result shape: path missing from Cutframe\'s result' });
     else if (p && !os.get(p)!.split('|').some(x => t.split('|').includes(x))) diffs.push({ part: 'call', path: p, expected: t, actual: os.get(p)!, note: 'result shape: JSON type differs' });

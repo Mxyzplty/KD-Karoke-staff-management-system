@@ -39,7 +39,8 @@ const setStatus: Handler = input => {
   if (done !== undefined && typeof done !== 'boolean') return invalid('setStatus', '$.done', 'TYPE', 'must be boolean');
   const next: AgentStatus = { label, ...(detail ? { detail } : {}), done: done === true };
   agentStatus.set(next);
-  return { success: true, status: next };
+  // RC 10.4 C3: Xapp's result shape; detail null when not given.
+  return { success: true, ui: { event: 'STATUS', payload: { source: 'agent', label, detail: detail ?? null, done: next.done } } };
 };
 
 // ---- Effects catalogue (no project needed).
@@ -65,30 +66,26 @@ const xappDetails = (e: EffectDetails) => ({
 });
 
 // ---- captureFrame (T15's function; the default timestamp is the user's playhead). The capture path reads only the
-// store's `row` and `media`, which the analysis store carries.
+// store's `row` and `media`, which the analysis store carries. The cut to 5, the range check and its text, and the
+// failure texts are capture.ts's (RC 10.4 C2).
 const capture: Handler = async (input, ctx) => {
   const runtime = ctx.runtime();
   if (!runtime) return NO_PROJECT;
   // The render modules load on first capture, so this module stays light for the executor and its tests.
   const [{ store }, { captureFrame }] = await Promise.all([ctx.analysis(), import('../../render/capture')]);
   if (ctx.runtime() !== runtime) return NO_PROJECT;
-  const doc = runtime.bus.doc, playheadMs = ctx.ui().playheadMs;
-  const result = await captureFrame({ store: store as ProjectStore, doc, asset: id => runtime.assets.get(id), playheadMs }, input);
-  // RC 8.1 C5 (D12): Xapp's out-of-range text, en dash and 2-decimal duration; code-less there, the code is ours.
-  if (result.code === 'TIME_OUT_OF_RANGE') {
-    const times = Array.isArray(input.timestamps) ? input.timestamps as number[] : [playheadMs / 1000], end = doc.duration ?? 0;
-    return { success: false, code: 'TIME_OUT_OF_RANGE', error: `Timestamps out of range (0–${(end / 1000).toFixed(2)}s): ${times.filter(t => t < 0 || t * 1000 > end).join(', ')}` };
-  }
+  const result = await captureFrame({ store: store as ProjectStore, doc: runtime.bus.doc, asset: id => runtime.assets.get(id), playheadMs: ctx.ui().playheadMs }, input);
   return result.success ? { success: true, content: xappFrames(result.content as ContentBlock[]) } : result as ToolResult;
 };
 /** RC 8.1 C5 (D11): per time an image block, then "Frame at <t>s". A frame with items not drawn or draw errors adds them as
- *  a second line of its text block (ours; Xapp has no such report). */
+ *  a second line of its text block (ours; Xapp has no such report). RC 10.4 C2: each warning ("Frame at <t>s failed: …")
+ *  follows the frames as its own text block (MCP has no warnings field; the block form is ours). */
 function xappFrames([summary, ...images]: ContentBlock[]): ContentBlock[] {
-  const frames = (JSON.parse((summary as { text: string }).text) as { frames: { timestamp: number; notRendered?: string[]; errors?: unknown[] }[] }).frames;
-  return frames.flatMap((f, i) => {
+  const { frames, warnings = [] } = JSON.parse((summary as { text: string }).text) as { frames: { timestamp: number; notRendered?: string[]; errors?: unknown[] }[]; warnings?: string[] };
+  return [...frames.flatMap((f, i) => {
     const extra = f.notRendered || f.errors ? `\n${JSON.stringify({ ...(f.notRendered ? { notRendered: f.notRendered } : {}), ...(f.errors ? { errors: f.errors } : {}) })}` : '';
     return [images[i], { type: 'text' as const, text: `Frame at ${f.timestamp}s${extra}` }];
-  });
+  }), ...warnings.map(text => ({ type: 'text' as const, text }))];
 }
 
 // ---- The chat-only motion-graphic code pair (built-in chat only, never served over MCP).
@@ -96,15 +93,24 @@ const getCode: Handler = (input, ctx) => {
   const runtime = ctx.runtime();
   return runtime ? runtime.call('editMotionGraphic', { itemId: input.itemId, action: 'view' }) : NO_PROJECT;
 };
-/** One exact replacement through editMotionGraphic patchCode (sandbox dry run first, as the executor's MG path). `section`
- *  is accepted and not used: no section delimiter is defined (T08a notes, "Browser section edit"). */
-const editCode: Handler = (input, ctx) => {
+/** One exact replacement through editMotionGraphic patchCode (sandbox dry run first, as the executor's MG path), first
+ *  occurrence only. RC 10.6 E1/E3, lane G's ruling B: Xapp's pair edits the legacy details.html / details.css, which our
+ *  code-mode MGs don't have, so the pair stays on details.code (a recorded gap); the texts that fit are Xapp's. `section`
+ *  names the part in the texts only ("code" when not given, ours); no section delimiter is defined (T08a notes). */
+const editCode: Handler = async (input, ctx) => {
   const runtime = ctx.runtime();
   if (!runtime) return NO_PROJECT;
   const args = { itemId: input.itemId, action: 'patchCode', patches: [{ old_string: input.old_string, new_string: input.new_string }], ...(input.summary !== undefined ? { summary: input.summary } : {}) };
   // ctx.runtime() is pinned to the call: a different value means the project was switched during the dry run.
-  return callMotionGraphicTool(runtime.tools, 'editMotionGraphic', args, { dryRun: ctx.dryRun,
+  const r = await callMotionGraphicTool(runtime.tools, 'editMotionGraphic', args, { dryRun: ctx.dryRun,
     run: () => ctx.runtime() !== runtime ? NO_PROJECT : ctx.asAgent(() => runtime.call('editMotionGraphic', args)) });
+  const section = typeof input.section === 'string' && input.section ? input.section : 'code';
+  if (r.success) return { ...r, message: `${section.toUpperCase()} updated successfully`, replacedCount: 1 };
+  if (r.code !== 'STRING_NOT_FOUND') return r;
+  // Xapp's miss (RC 11.6), verbatim but for <section>: Xapp's is html | css.
+  const old = String(input.old_string), searchedFor = old.length > 100 ? `${old.slice(0, 100)}...` : old;
+  return { success: false, error: 'String not found', message: `The text to replace was not found in the ${section}. Make sure old_string matches exactly (character-for-character).`,
+    code: 'STRING_NOT_FOUND', details: { section, searchedFor } };
 };
 
 /** Built-in chat tools (Xapp exposes them to its chat only): dispatched by the executor, kept out of SERVED_TOOLS. */
