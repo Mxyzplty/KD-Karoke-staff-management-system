@@ -176,6 +176,7 @@ describe('t18a schemas (row 6)', () => {
     ['searchProjectAssets', { limit: 51 }, [{ path: '$.limit', code: 'MAXIMUM', message: 'must be <= 50' }]],
     ['searchUserLibrary', { showResults: true }, [{ path: '$.showResults', code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties' }]],
     ['addAssetToProject', { assetId: 1 }, [{ path: '$.assetId', code: 'TYPE', message: 'must be string' }]],
+  ];
 
   it('row 6: the table covers exactly the 63 served tools', () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; served 63 = 46 + 3 T23 + 14 T18
     expect(TABLE.map(r => r[0])).toEqual([...SERVED_TOOLS]);
