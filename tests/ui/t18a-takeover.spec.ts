@@ -73,6 +73,7 @@ async function pairedTab(page: Page, helper: Helper) {
 }
 /** A tab in a context of its own, paired and connected through its stored link. */
 async function connectedTab(context: BrowserContext, helper: Helper, name: string, record = true) {
+  cleanups.push(() => context.close()); // Playwright closes only its fixture's context
   const page = await watch(await context.newPage());
   await page.goto('/');
   await pairedTab(page, helper);
@@ -84,6 +85,7 @@ async function connectedTab(context: BrowserContext, helper: Helper, name: strin
 }
 /** A second tab that wants the link but has not taken it: paired, remembers the port, does not auto-connect. */
 async function waitingTab(context: BrowserContext, helper: Helper, name: string) {
+  cleanups.push(() => context.close()); // Playwright closes only its fixture's context
   const page = await watch(await context.newPage());
   await page.goto('/');
   await pairedTab(page, helper);
