@@ -4,7 +4,7 @@
 // storage order), §2 setTimeRemap, error codes l.163–166, tickets T04 (G-02 boundary outcomes), results §4 rule 1 (INVALID_TOOL_INPUT is T18's).
 // The expected counts below are counted by hand from the step list (33 steps in item mode: 31 compared and equal, K70 and T06 schema refusals included now that the helper's validate() runs first (T18 (C8 assertion-only edit)),
 // C01 and E01 owned by T15 / T16), never copied from the report. Perturbations edit the stored files by hand; each must fail exactly the named step.
-// Provisional (marked in the test names): the `--item` placement, the refusal text of schema refusals (only path and code are compared, and only on K72),
+// Provisional (marked in the test names): the `--item` placement, the refusal text of schema refusals (only path and code are compared, on K70, K72 and T06),
 // the C01 / E01 owner tickets in the notes, and the "owning ticket" wording for an unknown tool.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
