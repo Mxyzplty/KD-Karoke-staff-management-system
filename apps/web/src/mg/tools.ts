@@ -116,6 +116,8 @@ function graphic(doc: ProjectDocument, id: unknown): RecordData {
   if (typeof i.details?.code !== 'string') fail('NO_CODE', 'Not a code-mode MG', { message: `Motion graphic '${id}' has no code. It may be a legacy MG.` });
   return i;
 }
+/** Set by the chat-only editMotionGraphicCode (agent/tools/reads.ts): Xapp's pair has no summary input (contracts §3b item 5). */
+export const CODE_PAIR = Symbol('editMotionGraphicCode');
 const isPatch = (p: unknown) => !!p && typeof (p as RecordData).old_string === 'string' && typeof (p as RecordData).new_string === 'string';
 export const editMotionGraphic: Handler = (ctx, args) => {
   const action = args.action ?? 'view';
@@ -127,7 +129,7 @@ export const editMotionGraphic: Handler = (ctx, args) => {
     const i = graphic(doc, args.itemId);
     if (action !== 'patchCode' && action !== 'updateCode') fail('INVALID_ACTION', 'Invalid action', { message: `Unknown action '${action}'` });
     const given = args.summary !== undefined ? summaryOf(args.summary) : undefined, stored: string | undefined = i.metadata?.summary;
-    if (given === undefined && !stored) fail('MISSING_PARAM', 'Missing summary', { message: validateSummary('').message });
+    if (given === undefined && !stored && !(args as RecordData & { [CODE_PAIR]?: true })[CODE_PAIR]) fail('MISSING_PARAM', 'Missing summary', { message: validateSummary('').message });
     let code: string, patches: string[] | undefined;
     if (action === 'updateCode') {
       if (typeof args.code !== 'string' || !args.code.trim()) fail('MISSING_PARAM', 'Missing code', { message: "updateCode requires the 'code' parameter" });

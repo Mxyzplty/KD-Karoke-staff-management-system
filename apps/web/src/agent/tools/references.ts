@@ -50,6 +50,12 @@ async function resolve(input: Record<string, unknown>, ctx: ToolContext): Promis
   return ref ? { store, refs, ref } : { refusal: fail('REFERENCE_NOT_FOUND', NOT_FOUND_TEXT) };
 }
 
+type Decoded = { timestamp: number; width: number; height: number; data: Uint8ClampedArray };
+/** media/work.ts:110 throws this when none of the asked times has a frame: those times go to `skipped` (notes; review r2
+ *  C1a). Any other error, a stream that cannot be decoded included, still refuses. */
+const NO_FRAME_TEXT = 'No frame could be decoded for analysis.';
+const noFrame = (e: unknown): Decoded[] => { const err = e as { code?: string; message?: string }; if (err?.code === 'DECODE_ERROR' && err.message === NO_FRAME_TEXT) return []; throw e; };
+
 /** Source frames at `times` (reference s): inside the reference, deduplicated, at most MAX_FRAMES; the rest in `skipped`. */
 async function grab(store: ProjectStore, ref: ReferenceVideo, times: number[]): Promise<{ frames: Frame[]; images: Block[]; skipped: number[]; durationS: number } | ToolResult> {
   try {
@@ -60,7 +66,7 @@ async function grab(store: ProjectStore, ref: ReferenceVideo, times: number[]): 
       if (!Number.isFinite(t) || t < 0 || t > durationS || wanted.length >= MAX_FRAMES) skipped.push(t);
       else if (!wanted.includes(t)) wanted.push(t);
     }
-    const decoded = wanted.length ? await runWorker<{ timestamp: number; width: number; height: number; data: Uint8ClampedArray }[]>({ op: 'frames', blob, info, times: wanted, box: BOX }) : [];
+    const decoded = wanted.length ? await runWorker<Decoded[]>({ op: 'frames', blob, info, times: wanted, box: BOX }).catch(noFrame) : [];
     const frames: Frame[] = [], images: Block[] = [];
     for (const t of wanted) {
       const f = decoded.find(d => d.timestamp === t);
@@ -99,7 +105,7 @@ const viewReferenceVideo: Handler = async (input, ctx) => {
   const n = Math.min(MAX_FRAMES, Math.max(MIN_RANGE_FRAMES, Math.ceil((end - start) / RANGE_STEP_S)));
   const got = await grab(store, ref, Array.from({ length: n }, (_, i) => r3(start + (i + 0.5) / n * (end - start))));
   if (isRefusal(got)) return got;
-  return withFrames({ ...result, range: { start: r3(start), end: r3(end) } }, got.frames, got.images);
+  return withFrames({ ...result, range: { start: r3(start), end: r3(end) }, ...(got.skipped.length ? { skipped: got.skipped } : {}) }, got.frames, got.images);
 };
 
 const viewReferenceFrame: Handler = async (input, ctx) => {

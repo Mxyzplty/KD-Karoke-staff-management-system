@@ -36,7 +36,8 @@ const GROUP_TOOLS = ['addAssetToProject', 'searchProjectAssets', 'searchUserLibr
 // [tool, valid inputs (contracts §2 tables), refusals [input, errors]]
 const TABLE: [string, Record<string, unknown>[], [unknown, Err[]][]][] = [
   // contracts §2 addAssetToProject; T18 (C8 assertion-only edit): RC 8.1 G5 part 2a (E18): neither assetId nor assetIds is refused at $
-  // (the RC 8.2 block below pins it); both given is not a schema refusal.
+  // (the RC 8.2 block below pins it). T18 r2 A1 (C8: the source changed, RC 10.2 A4, research l.2836, exclusive): both given is refused
+  // like neither (the RC 8.2 block's E18 both row).
   ['addAssetToProject', [{ assetId: 'a1' }, { assetIds: ['a1', 'a2'] }], [
     [{ assetId: 5 }, [type('$.assetId', 'string')]],
     [{ assetIds: 'a1' }, [type('$.assetIds', 'array')]],
@@ -212,6 +213,8 @@ describe('t18 schemas: RC 8.2 part 2a combination rules (E08, E09, E18, F11, G09
     ['E08', 'addShape', { trackId: 'O1', timelineStart: 0 }, '$', 'provide exactly one of shape or points'],
     ['E09', 'addShape', { shape: 'star', trackId: 'O1', timelineStart: 0, duration: 2 }, '$.bounds', 'bounds is required with a preset shape'],
     ['E18', 'addAssetToProject', {}, '$', 'provide exactly one of assetId or assetIds'],
+    // T18 r2 A1: RC 10.2 A4 (research l.2836: exclusive); text and path are E18's (l.2619), the both-given case is not stored (ruling A1).
+    ['E18', 'addAssetToProject', { assetId: 'a1', assetIds: ['a2'] }, '$', 'provide exactly one of assetId or assetIds'],
     ['F11', 'manageTrackGroup', { action: 'hide', groupId: 'g' }, '$.value', 'hiding or locking requires value'],
     ['F11', 'manageTrackGroup', { action: 'lock', groupId: 'g' }, '$.value', 'hiding or locking requires value'],
     ['G09', 'moveItem', { itemIds: ['a', 'b'], to: 50 }, '$.to', 'absolute to is only valid for a single item'],
@@ -230,6 +233,25 @@ describe('t18 schemas: RC 8.2 part 2a combination rules (E08, E09, E18, F11, G09
       ['syncAndSwap', { sourceAssetId: 'a', targetItemId: 'v1', trackId: 't', from: 10, to: 14 }],
     ] as const) expect(validate(tool, input), `${tool} ${JSON.stringify(input)}`).toBeNull();
   });
+});
+
+// T18 r2 A3: results l.1434 (a fractional page / limit is INVALID_TOOL_INPUT, not rounded); ruling A3: count() (schemas/kit.ts) becomes
+// integer for every caller. Ajv's type keyword: code TYPE, "must be integer"; 2.5 keeps minimum and maximum satisfied, so it is the one
+// entry. details: null on the NULL_DETAILS tools (RC 11.5 Q6). Full-object compare.
+describe('t18 schemas: count() fields are integers (results l.1434, ruling A3)', () => {
+  const ROWS: [string, Record<string, unknown>, string][] = [
+    ['viewProjectAssets', { limit: 2.5 }, '$.limit'], ['viewProjectAssets', { limit: 10, page: 2.5 }, '$.page'],
+    ['searchProjectAssets', { limit: 2.5 }, '$.limit'], ['searchProjectAssets', { page: 2.5 }, '$.page'],
+    ['searchUserLibrary', { limit: 2.5 }, '$.limit'], ['searchUserLibrary', { page: 2.5 }, '$.page'],
+    ['listAllowedDir', { limit: 2.5 }, '$.limit'],
+    ['searchExternalMedia', { query: 'rain', type: 'audio', count: 2.5 }, '$.count'],
+    ['viewReferenceVideo', { page: 2.5 }, '$.page'],
+  ];
+  for (const [tool, input, path] of ROWS)
+    it(`${tool} ${JSON.stringify(input)} is TYPE "must be integer" at ${path}`, () => {
+      const e = type(path, 'integer'), r = invalid(tool, [e]);
+      expect(validate(tool, input)).toStrictEqual(NULL_DETAILS.includes(tool) ? { ...r, details: { errors: [{ ...e, details: null }] } } : r);
+    });
 });
 
 // T18 (C8 assertion-only edit): RC 11.5 Q1 (D05 / D09): a string include is checked against a pattern; the array form still passes. Q6: details: null on

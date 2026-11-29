@@ -68,7 +68,7 @@ export async function writeSyntheticG13(dir: string) {
   store('K03', 'trimItem', { itemId: B, handle: 'end', deltaSeconds: -1 }, { success: false, error: 'Trim was not applied: TRACK_LOCKED' });
   store('K04', 'deleteItems', { itemIds: [B] }, { success: true, data: { deletedItemIds: [B] } });
   // Not compared (g13.ts): not served yet, the harness cannot run it, contract-checked, skipped. U04 is a schema refusal: compared.
-  store('U01', 'workspace', { action: 'read', path: 'missing.md' }, { success: false, error: 'File not found', code: 'WORKSPACE_FILE_NOT_FOUND' });
+  store('U01', 'workspace', { command: 'cat', path: 'memory/missing.md' }, { success: false, error: 'File not found', code: 'WORKSPACE_FILE_NOT_FOUND' });
   line('U02', 'captureFrame', { timestamps: [1] }, '[image block 1]\n{"file":"U02-1.jpg","mimeType":"image/jpeg"}');
   store('U03', 'viewMaskFrame', { itemId: A, timelineSeconds: 9.98 }, { success: true });
   store('U04', 'viewMaskFrame', { itemId: A }, schema('viewMaskFrame', '$.timelineSeconds'));

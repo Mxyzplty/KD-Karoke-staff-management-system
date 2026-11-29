@@ -12,7 +12,9 @@
 //   editMotionGraphic view, editMotionGraphicCode = patchCode);
 // - error codes TIME_OUT_OF_RANGE, STRING_NOT_FOUND, PROJECT_UNAVAILABLE; RC 10.4 C2 (captureFrame: a failed frame becomes a
 //   trailing "Frame at <t>s failed: <msg>" block, all failing is CAPTURE_FAILED "All captures failed: …"); RC 10.6 / 11.6
-//   (editMotionGraphicCode: "<SECTION> updated successfully" + replacedCount, Xapp's "String not found" miss with details).
+//   (editMotionGraphicCode: "<SECTION> updated successfully" + replacedCount, Xapp's "String not found" miss with details);
+// - T18 r2 B5 (rulings B5, lane R Q14: captureFrame timestamps [] is the playhead, as absent) and B2 (rulings B2, U6 plan
+//   T1–T5: the pair's MISSING_PARAM for old_string / new_string, ours; no summary asked).
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Executor } from '../apps/web/src/agent/executor';
 import type { Call } from '../apps/web/src/agent/executor';
@@ -144,6 +146,12 @@ describe('t18 reads: captureFrame (contracts §2 captureFrame; results §4 rule 
     const r = await h('captureFrame', {}, ctxOf(e.runtime, { ui: () => ({ selection: [], playheadMs: 1500 }) }));
     expect(r.content).toEqual([IMAGE, { type: 'text', text: 'Frame at 1.5s' }]);
   });
+  it('timestamps [] is the playhead, exactly as an absent field (lane R Q14: missing or length 0)', async () => { // T18 r2 B5 (rulings B5)
+    const e = empty(), ctx = ctxOf(e.runtime, { ui: () => ({ selection: [], playheadMs: 1500 }) });
+    const absent = await h('captureFrame', {}, ctx);
+    expect(await h('captureFrame', { timestamps: [] }, ctx)).toEqual(absent);
+    expect(absent.content).toEqual([IMAGE, { type: 'text', text: 'Frame at 1.5s' }]);
+  });
   it('a time outside the composition: TIME_OUT_OF_RANGE with Xapp\'s text (en dash, 2-decimal end), no image', async () => {
     const e = createEditor(fixture()); // 12 s
     expect(await h('captureFrame', { timestamps: [1, 99] }, ctxOf(e.runtime))).toEqual({ success: false, code: 'TIME_OUT_OF_RANGE', error: 'Timestamps out of range (0–12.00s): 99' });
@@ -170,6 +178,13 @@ describe('t18 reads: captureFrame (contracts §2 captureFrame; results §4 rule 
     const e = empty(), { captureFrame } = await import('../apps/web/src/render/capture');
     const r = await captureFrame({ store: { row: async () => undefined, media: async () => undefined } as Any, doc: e.runtime.bus.doc, asset: id => e.runtime.assets.get(id), playheadMs: 500 }, {});
     expect(JSON.parse((r.content as Any)[0].text)).toMatchObject({ requestedCount: 1, capturedCount: 1, frames: [{ timestamp: 0.5 }] });
+  });
+  it('capture.ts: timestamps [] gives the same result as none, requestedCount 1 at the playhead', async () => { // T18 r2 B5 (rulings B5, lane R Q14)
+    const e = empty(), { captureFrame } = await import('../apps/web/src/render/capture');
+    const env = { store: { row: async () => undefined, media: async () => undefined } as Any, doc: e.runtime.bus.doc, asset: (id: string) => e.runtime.assets.get(id), playheadMs: 500 };
+    const empty_ = await captureFrame(env, { timestamps: [] });
+    expect(empty_).toEqual(await captureFrame(env, {}));
+    expect(JSON.parse((empty_.content as Any)[0].text)).toMatchObject({ requestedCount: 1, capturedCount: 1, frames: [{ timestamp: 0.5 }] });
   });
   it('6 timestamps: the first 5 are captured, no refusal (RC 10.4 C2, RC 11.5 Q6: no maxItems)', async () => {
     const e = empty(), frames = (t: number[]) => t.flatMap(x => [IMAGE, { type: 'text', text: `Frame at ${x}s` }]);
@@ -316,6 +331,42 @@ describe('t18 reads: getMotionGraphicCode / editMotionGraphicCode (contracts §3
     const r = await h('editMotionGraphicCode', { itemId: 'mg1', old_string: 'Hello', new_string: 'Hi' }, ctxOf(e.runtime, { dryRun }));
     expect(r).toMatchObject({ success: false, code: 'COMPILATION_ERROR', error: 'boom' });
     expect(JSON.stringify(e.doc)).toBe(before);
+  });
+  // T18 r2 B2 (rulings B2, U6 plan T1–T5): the pair's own refusal for a missing / non-string old_string or new_string
+  // (texts ours, D26: no source stores Xapp's), and no summary asked for (contracts §3b item 5; RC 10.6 E1/E3).
+  const MISSING_OLD = { success: false, code: 'MISSING_PARAM', error: 'Missing old_string', message: "editMotionGraphicCode requires the 'old_string' parameter" };
+  const MISSING_NEW = { success: false, code: 'MISSING_PARAM', error: 'Missing new_string', message: "editMotionGraphicCode requires the 'new_string' parameter" };
+  const refusedPair = async (input: Record<string, unknown>, expected: Record<string, unknown>) => {
+    const e = editor(), before = JSON.stringify(e.doc), ctx = ctxOf(e.runtime);
+    expect(await h('editMotionGraphicCode', { itemId: 'mg1', ...input }, ctx)).toEqual(expected);
+    expect(JSON.stringify(e.doc)).toBe(before);
+    expect(ctx.dryRun).not.toHaveBeenCalled();
+    expect(ctx.asAgent).not.toHaveBeenCalled();
+  };
+  it('T1: old_string missing: MISSING_PARAM "Missing old_string" (ours, D26); nothing runs', async () => { // T18 r2 B2 T1
+    await refusedPair({ new_string: 'x' }, MISSING_OLD);
+  });
+  it('T2: new_string missing: MISSING_PARAM "Missing new_string" (ours, D26); nothing runs', async () => { // T18 r2 B2 T2
+    await refusedPair({ old_string: 'Hello' }, MISSING_NEW);
+  });
+  it('T3: a non-string counts as missing; both missing names old_string first', async () => { // T18 r2 B2 T3
+    await refusedPair({ old_string: 5, new_string: 'x' }, MISSING_OLD);
+    await refusedPair({ old_string: null, new_string: 'x' }, MISSING_OLD);
+    await refusedPair({ old_string: 'Hello', new_string: { a: 1 } }, MISSING_NEW);
+    await refusedPair({}, MISSING_OLD);
+  });
+  const noSummary = () => { const d = mgDoc(); d.items[0].metadata = {}; return createEditor(d, { assets: assets(), links: links() }); };
+  it('T4: a graphic with no stored summary is edited; no summary is asked for or added', async () => { // T18 r2 B2 T4
+    const e = noSummary();
+    const r = await h('editMotionGraphicCode', { itemId: 'mg1', old_string: 'Hello', new_string: 'Hi' }, ctxOf(e.runtime));
+    expect(r).toMatchObject({ success: true, message: 'CODE updated successfully', replacedCount: 1 });
+    expect(codeOf(e)).toContain('Hi');
+    expect(codeOf(e)).not.toContain('Hello');
+    expect((e.doc.items[0].metadata as Any).summary).toBeUndefined();
+  });
+  it('T5 (guard): editMotionGraphic patchCode on the same graphic still answers "Missing summary"', () => { // T18 r2 B2 T5 (lane A's condition)
+    const e = noSummary();
+    expect(e.call('editMotionGraphic', { itemId: 'mg1', action: 'patchCode', patches: [{ old_string: 'Hello', new_string: 'Hi' }] })).toMatchObject({ success: false, code: 'MISSING_PARAM', error: 'Missing summary' });
   });
   it('no project: NO_PROJECT for both', async () => {
     expect(await h('getMotionGraphicCode', { itemId: 'mg1' }, ctxOf())).toEqual(NO_PROJECT);

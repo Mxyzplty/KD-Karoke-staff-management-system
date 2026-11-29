@@ -8,4 +8,4 @@ export const secs = (description: string) => ({ type: 'number', description });
 export const ids = (description: string) => ({ type: 'array', items: str, minItems: 1, description });
 export const obj = (properties: Record<string, unknown>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
 /** A 1-based page / positive count with an optional cap (contracts "max N"). */
-export const count = (description: string, maximum?: number) => ({ type: 'number', minimum: 1, ...(maximum === undefined ? {} : { maximum }), description });
+export const count = (description: string, maximum?: number) => ({ type: 'integer', minimum: 1, ...(maximum === undefined ? {} : { maximum }), description });

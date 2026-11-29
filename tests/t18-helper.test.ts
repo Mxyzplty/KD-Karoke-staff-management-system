@@ -21,7 +21,7 @@ import { WebSocket } from 'ws';
 import { DEFAULT_TOOL_TIMEOUT_MS, startHelper } from '../apps/helper/src/helper';
 import type { Helper } from '../apps/helper/src/helper';
 import { newToken } from '../apps/helper/src/store';
-import { CHAT_ONLY, JOB_TOOLS, LONG_TOOLS, NOTIFY_DEFAULTS, NOTIFY_EVENT, PROTOCOL } from '../apps/web/src/agent/protocol';
+import { CHAT_ONLY, JOB_TOOLS, LONG_TOOLS, NOTIFY_DEFAULTS, NOTIFY_EVENT, PROTOCOL, TIMEOUT_ERROR } from '../apps/web/src/agent/protocol';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const OFFER_LINE = 'An editor tab is waiting to pair: type the 6-digit code the editor shows, then Enter.';
@@ -170,9 +170,11 @@ describe('t18 helper: LONG_TOOLS against the tool time-out', () => {
     expect(LONG_TOOLS.size).toBe(4);
   });
 
+  // T18 r2 N3 (a) (C8: lane A 23:31 allows it, every assertion, expected value and sleep unchanged): toolTimeoutMs 300 → 500, so the
+  // ingest's new queue clock (receipt + toolTimeoutMs) keeps a wide margin over its ~200 ms wait behind moveItem; sleep(700) still outlasts it.
   for (const [tool, input] of [['importFromAllowedDir', { paths: ['Footage/a.mp4'] }], ['addExternalToProject', { items: [{ candidateId: 'pexels:1', type: 'video' }] }]] as const)
-    it(`${tool} waits in the chain behind an unanswered moveItem, then outlasts the 300 ms tool time-out`, async () => {
-      const { helper } = await start({ toolTimeoutMs: 300 });
+    it(`${tool} waits in the chain behind an unanswered moveItem, then outlasts the 500 ms tool time-out`, async () => {
+      const { helper } = await start({ toolTimeoutMs: 500 });
       const tab = await activeTab(helper);
       const move = helper.call('moveItem', { itemId: 'v1', by: 1 }, 's');
       await until(() => tab.inbox.some(m => m.type === 'call'));
@@ -187,11 +189,56 @@ describe('t18 helper: LONG_TOOLS against the tool time-out', () => {
       expect(longCall).toMatchObject({ toolName: tool, input });
       let settled = false;
       long.then(() => { settled = true; });
-      await sleep(700); // well past the 300 ms tool time-out
+      await sleep(700); // well past the 500 ms tool time-out
       expect(settled).toBe(false);
       tab.answer(longCall.callId, { success: true, data: { agentIds: ['video_9'] } });
       await expect(long).resolves.toEqual({ success: true, data: { agentIds: ['video_9'] } });
     });
+
+  // T18 r2 N3 (a): TOOL_TIMEOUT and its clocks are ours (error codes l.19; RC 10.7 G6: the MCP per-tool limit is not stored [N]);
+  // ruling P2 / lane A 23:31: a queue clock of toolTimeoutMs runs from the helper's receipt of a mutating call and stops at transmit;
+  // the transmit clock is today's (helper.ts:197), a fresh toolTimeoutMs. Closest Xapp fact (lane R RC 17.1, chat path): a call
+  // the server timed out while queued is skipped and never runs.
+  const INGEST = { paths: ['Footage/a.mp4'] };
+  it('N3 (a)(i): a moveItem queued behind an unanswered importFromAllowedDir is TOOL_TIMEOUT at receipt + toolTimeoutMs, operationMayHaveRun false, and is never sent', async () => {
+    const { helper } = await start({ toolTimeoutMs: 300 });
+    const tab = await activeTab(helper);
+    const ingest = helper.call('importFromAllowedDir', INGEST, 's');
+    await until(() => tab.inbox.some(m => m.type === 'call'));
+    const [ingestCall] = tab.calls();
+    const t0 = Date.now();
+    const move = helper.call('moveItem', { itemId: 'v1', by: 1 }, 's');
+    const r = await Promise.race([move, sleep(1500).then(() => 'still queued after 1500 ms')]); // today: no clock runs before transmit
+    const elapsed = Date.now() - t0;
+    expect(r).toEqual({ success: false, code: 'TOOL_TIMEOUT', error: TIMEOUT_ERROR, operationMayHaveRun: false });
+    expect(elapsed).toBeGreaterThanOrEqual(290);
+    expect(elapsed).toBeLessThan(1000);
+    tab.answer(ingestCall.callId, { success: true, data: { agentIds: ['video_9'] } });
+    await expect(ingest).resolves.toEqual({ success: true, data: { agentIds: ['video_9'] } });
+    await sleep(300);
+    expect(tab.calls()).toEqual([]); // skipped when its turn came
+  });
+  // Guard against variant (b) (one budget from receipt): green today and after.
+  it('N3 (a)(ii): a queued moveItem transmitted before its queue clock expires gets a fresh toolTimeoutMs from transmit, operationMayHaveRun true', async () => {
+    const { helper } = await start({ toolTimeoutMs: 500 });
+    const tab = await activeTab(helper);
+    const ingest = helper.call('importFromAllowedDir', INGEST, 's');
+    await until(() => tab.inbox.some(m => m.type === 'call'));
+    const [ingestCall] = tab.calls();
+    const t0 = Date.now();
+    let settledAt = 0;
+    const move = helper.call('moveItem', { itemId: 'v1', by: 1 }, 's');
+    void move.then(() => { settledAt = Date.now(); });
+    await sleep(250);
+    tab.answer(ingestCall.callId, { success: true, data: { agentIds: ['video_9'] } });
+    await expect(ingest).resolves.toEqual({ success: true, data: { agentIds: ['video_9'] } });
+    await until(() => tab.inbox.some(m => m.type === 'call'));
+    const sentAt = Date.now();
+    expect(tab.calls()).toMatchObject([{ toolName: 'moveItem', input: { itemId: 'v1', by: 1 } }]);
+    expect(await move).toEqual({ success: false, code: 'TOOL_TIMEOUT', error: TIMEOUT_ERROR, operationMayHaveRun: true }); // the tab stays silent
+    expect(settledAt - sentAt).toBeGreaterThanOrEqual(450); // a full budget from transmit (sentAt is read up to one 20 ms poll late)
+    expect(settledAt - t0).toBeGreaterThanOrEqual(700); // not receipt + 500
+  });
 });
 
 describe('t18 helper: read-only per call skips the mutating queue (results §4 rule 5)', () => {

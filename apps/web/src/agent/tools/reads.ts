@@ -6,7 +6,7 @@
 // editMotionGraphicCode are Xapp's chat-only tools (contracts §4, §3b item 5): mapped onto editMotionGraphic view / patchCode.
 import { getEffectDetails, listEffects } from '../../effects/queries';
 import type { EffectDetails } from '../../effects/queries';
-import { callMotionGraphicTool } from '../../mg/tools';
+import { CODE_PAIR, callMotionGraphicTool } from '../../mg/tools';
 import type { ContentBlock } from '../../render/capture';
 import type { ProjectStore } from '../../store/database';
 import { NO_PROJECT } from '../protocol';
@@ -99,11 +99,15 @@ const getCode: Handler = (input, ctx) => {
 /** One exact replacement through editMotionGraphic patchCode (sandbox dry run first, as the executor's MG path), first
  *  occurrence only. RC 10.6 E1/E3, lane G's ruling B: Xapp's pair edits the legacy details.html / details.css, which our
  *  code-mode MGs don't have, so the pair stays on details.code (a recorded gap); the texts that fit are Xapp's. `section`
- *  names the part in the texts only ("code" when not given, ours); no section delimiter is defined (T08a notes). */
+ *  names the part in the texts only ("code" when not given, ours); no section delimiter is defined (T08a notes).
+ *  Review r2 B2: a missing or non-string old_string / new_string is refused before the call, and CODE_PAIR skips
+ *  editMotionGraphic's summary check (Xapp's pair has no summary input, contracts §3b item 5). */
 const editCode: Handler = async (input, ctx) => {
   const runtime = ctx.runtime();
   if (!runtime) return NO_PROJECT;
-  const args = { itemId: input.itemId, action: 'patchCode', patches: [{ old_string: input.old_string, new_string: input.new_string }], ...(input.summary !== undefined ? { summary: input.summary } : {}) };
+  for (const key of ['old_string', 'new_string'] as const)
+    if (typeof input[key] !== 'string') return { success: false, code: 'MISSING_PARAM', error: `Missing ${key}`, message: `editMotionGraphicCode requires the '${key}' parameter` };
+  const args = { itemId: input.itemId, action: 'patchCode', patches: [{ old_string: input.old_string, new_string: input.new_string }], ...(input.summary !== undefined ? { summary: input.summary } : {}), [CODE_PAIR]: true };
   // ctx.runtime() is pinned to the call: a different value means the project was switched during the dry run.
   const r = await callMotionGraphicTool(runtime.tools, 'editMotionGraphic', args, { dryRun: ctx.dryRun,
     run: () => ctx.runtime() !== runtime ? NO_PROJECT : ctx.asAgent(() => runtime.call('editMotionGraphic', args)) });

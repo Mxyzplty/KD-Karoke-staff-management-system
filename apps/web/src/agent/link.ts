@@ -2,7 +2,7 @@
 // The editor tab's link to the local helper (master plan §1a Contract A; connect / takeover / reconnect as Xapp, findings
 // §10b.2). Nothing goes out until the user presses Connect tab or opens the panel, or a link stored by an earlier connect
 // exists: then opening a project, focusing the tab or showing it dials the stored port's /tab only (no port scan).
-import { Executor } from './executor';
+import { Executor, unavailable } from './executor';
 import { APP, CLOSE, DEFAULT_PORT, LINK_ERRORS, NOTIFY_EVENT, PING_MS, PORT_RANGE, PROTOCOL, RECONNECT_DELAYS, RECONNECT_MAX, RECONNECT_STABLE_MS, STALL_MS } from './protocol';
 import type { HelperMessage, Json, Notice, TabMessage } from './protocol';
 
@@ -233,7 +233,12 @@ export class AgentLink {
       case 'pong': return m.clients ? this.set({ clients: m.clients }) : undefined;
       // The result goes on whichever socket is open by then; after a reconnect the helper re-sends the call with the same
       // execution key, and the ledger answers it with the stored result.
-      case 'call': if (!m.resource) this.set({ recent: [m.toolName, ...this.state.recent].slice(0, 5) }); void this.executor.execute(m).then(result => { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'result', callId: m.callId, result })); }); return;
+      // A rejected execute answers at once with the executor's coded failure, not a helper time-out (review r2 G7).
+      case 'call': {
+        if (!m.resource) this.set({ recent: [m.toolName, ...this.state.recent].slice(0, 5) });
+        const send = (result: unknown) => { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'result', callId: m.callId, result })); };
+        void this.executor.execute(m).then(send, e => send(unavailable(e))); return;
+      }
       case 'error':
         if (m.code === 'TAB_ACTIVE_ELSEWHERE') return this.set(this.manual && !this.takeover ? { status: 'confirm', error: undefined } : { status: 'moved' });
         if (m.code === 'TOKEN_INVALID') void dropToken();

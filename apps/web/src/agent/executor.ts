@@ -116,6 +116,14 @@ export function maskWrites(doc: ProjectDocument, tool: string, input: Record<str
   const written = input.payload && typeof input.payload === 'object' ? Object.keys(input.payload) : [];
   return written.some(p => (m.keyframes as RecordData | undefined)?.[p]?.keyframes?.length) ? i!.id : null;
 }
+/** Project asset ids a call places (addMedia, addLayout / editLayout cells, syncAndSwap); built-in `element:` / `sound:` ids
+ *  excluded. One missing from the runtime index reloads it once before the call runs (review r2 N1). */
+export function assetIdsOf(tool: string, input: Record<string, unknown>): string[] {
+  const cells = (v: unknown) => Array.isArray(v) ? v.map(c => (c as RecordData)?.assetId) : [];
+  const ids = tool === 'addMedia' ? [input.assetId, ...cells(input.items)] : tool === 'addLayout' || tool === 'editLayout' ? cells(input.cells)
+    : tool === 'syncAndSwap' ? [input.sourceAssetId] : [];
+  return ids.filter((id): id is string => typeof id === 'string' && !/^(element|sound):/.test(id));
+}
 /** A refusal's `currentState`: a fresh read of the scope as `{success, data}` (RC 8.1 H6). */
 const state = (data: unknown): Record<string, unknown> => data ? { success: true, data } : { success: false, error: 'Could not fetch current state' };
 const block = (doc: ProjectDocument, id: string) => { const i = item(doc, id); return i ? keyframesBlock(i) : null; };
@@ -139,7 +147,7 @@ const sandboxDryRun: DryRun = async (code, assetMap) => {
   const renderer = createMotionGraphicRenderer();
   try { return await renderer.compile(code, assetMap); } finally { renderer.dispose(); }
 };
-const unavailable = (e: unknown): ToolResult => {
+export const unavailable = (e: unknown): ToolResult => {
   const err = e as { code?: unknown; message?: unknown };
   return { success: false, code: typeof err?.code === 'string' && err.code ? err.code : 'PROJECT_UNAVAILABLE', error: typeof err?.message === 'string' && err.message ? err.message : 'Unable to verify the open project.', operationMayHaveRun: true };
 };
@@ -186,7 +194,10 @@ export class Executor {
     const run = () => this.guard(call.projectId, () => this.route(call.toolName, input, session));
     return readOnlyCall(call.toolName, input) ? run() : this.ledger.run(call.executionKey, call.toolName, input, run);
   }
-  private route(tool: string, input: Record<string, unknown>, session: string): ToolResult | Promise<ToolResult> {
+  private route(tool: string, input: Record<string, unknown>, session: string, reloaded = false): ToolResult | Promise<ToolResult> {
+    const runtime = this.live();
+    if (!reloaded && runtime && assetIdsOf(tool, input).some(id => !runtime.assets.has(id))) // review r2 N1: an upload the index has not seen
+      return runtime.reloadAssets().catch(() => undefined).then(() => this.live() === runtime ? this.route(tool, input, session, true) : NO_PROJECT);
     if (tool === 'context') return this.context(input, session);
     if (tool === 'viewItemDetails') return this.details(input, session);
     if (tool === 'syncAndSwap') return this.swap(input);

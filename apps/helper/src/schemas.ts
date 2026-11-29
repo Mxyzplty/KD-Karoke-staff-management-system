@@ -319,7 +319,8 @@ export function validate(tool: string, input: unknown): Record<string, unknown> 
     const given = (k: string) => args[k] !== undefined;
     if (tool === 'addShape' && !given('shape') && !given('points')) combination('$', 'provide exactly one of shape or points');
     if (tool === 'addShape' && given('shape') && !given('points') && !given('bounds')) combination('$.bounds', 'bounds is required with a preset shape');
-    if (tool === 'addAssetToProject' && !given('assetId') && !given('assetIds')) combination('$', 'provide exactly one of assetId or assetIds');
+    // Review r2 A1: both given is refused too (RC 10.2 A4: exclusive; that refusal's text is not stored, so E18's).
+    if (tool === 'addAssetToProject' && given('assetId') === given('assetIds')) combination('$', 'provide exactly one of assetId or assetIds');
     if (tool === 'manageTrackGroup' && (args.action === 'hide' || args.action === 'lock') && !given('value')) combination('$.value', 'hiding or locking requires value');
     if (tool === 'moveItem' && given('to') && Array.isArray(args.itemIds) && args.itemIds.length > 1) combination('$.to', 'absolute to is only valid for a single item');
     if (tool === 'reorderItems' && !given('beforeItemId') && !given('afterItemId')) combination('$', 'provide exactly one of beforeItemId or afterItemId');

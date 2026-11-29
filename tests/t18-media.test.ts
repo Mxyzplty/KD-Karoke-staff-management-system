@@ -12,6 +12,7 @@
 // - results §4 rule 2 (code-less Xapp failures keep `error`, Cutframe adds `code`);
 // - lane G review r1 F1 / F5 (import reloads the runtime index once after >=1 upload, none when all fail; a runtime gone
 //   after anything started is NO_PROJECT with operationMayHaveRun true);
+// - T18 r2 N1 (rulings N1, U2 plan): the agent addMedia reloads the runtime asset index once for an id it does not know;
 // - contracts §3h item 53 / §2 addExternalToProject items[].description: "the optional one-line description becomes the searchable
 //   summary" (stored trimmed on Asset.source.description; indexed as its own 'summary' chunk by analysis/search.ts FootageIndex).
 // Network: global fetch is stubbed; no real request is made. Keys come from a mocked settings/secrets.
@@ -232,6 +233,38 @@ describe('t18 media: importFromAllowedDir (contracts §2, §3i item 57; error co
     const added = e.call('addMedia', { trackId: 'V1', timelineStart: 0, items: [{ assetId: 'image_1' }] }) as Any;
     expect(JSON.stringify(added)).not.toContain('MEDIA_NOT_FOUND');
     expect(added.success).toBe(true);
+  });
+  // T18 r2 N1 (rulings N1, U2 plan "Tests"): an asset the Media panel uploads after install is in the store but not in the
+  // runtime index; the agent addMedia reloads the index once, then resolves. The executor is loaded inside the tests.
+  const n1 = async () => {
+    const { Executor } = await import('../apps/web/src/agent/executor');
+    const mem = { assets: [] as Any[], links: [] as Any[] };
+    const loadAssets = vi.fn(async () => ({ assets: [...mem.assets], links: [...mem.links] }));
+    const e = createEditor(build({ tracks: [mkTrack('V1', 'video')] }), { options: { projectId: 'p1', loadAssets } });
+    const data = new Map<string, string>(), storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
+    const ex = new Executor({ storage, current: () => e.runtime, ui: () => ({ selection: [], playheadMs: 0 }) });
+    ex.gate.markRead('s1'); // the session has read the timeline: only the asset index is under test
+    let n = 0;
+    const execute = (input: Record<string, unknown>) => ex.execute({ type: 'call', callId: `n1-${++n}`, executionKey: `mcp:conn:n1-${n}`, toolName: 'addMedia', input, session: 's1' }) as Promise<Any>;
+    return { mem, loadAssets, execute };
+  };
+  it('review r2 N1: an asset uploaded after install is placed by the agent addMedia with one index reload', async () => {
+    const { mem, loadAssets, execute } = await n1();
+    mem.assets.push({ id: 'asset-new', name: 'new.png', type: 'image', sizeBytes: 10, mimeType: 'image/png', folderId: null, created_at: '2026-10-01T00:00:00Z', recorded_at: null, location: null, durationMs: null, processing_status: 'ready' });
+    mem.links.push({ id: 'l-image_9', projectId: 'p1', assetId: 'asset-new', agent_id: 'image_9', content_type: 'image', added_at: '2026-10-02T00:00:00Z', deleted_at: null });
+    loadAssets.mockClear();
+    const r = await execute({ trackId: 'V1', timelineStart: 0, assetId: 'image_9' });
+    expect(JSON.stringify(r)).not.toContain('MEDIA_NOT_FOUND');
+    expect(r.success).toBe(true);
+    expect(loadAssets).toHaveBeenCalledTimes(1);
+  });
+  it('review r2 N1: an id still missing after the reload keeps today\'s MEDIA_NOT_FOUND text, after one reload', async () => {
+    const { loadAssets, execute } = await n1();
+    loadAssets.mockClear();
+    const r = await execute({ trackId: 'V1', timelineStart: 0, assetId: 'image_42' });
+    expect(r).toMatchObject({ success: false, code: 'VALIDATION_FAILED' });
+    expect(r.data.failures).toEqual([{ assetId: 'image_42', code: 'MEDIA_NOT_FOUND', error: "Media asset not found 'image_42' is not in this project; the user may have removed it." }]);
+    expect(loadAssets).toHaveBeenCalledTimes(1);
   });
   it('review r1 F1: the runtime gone after the upload → NO_PROJECT with operationMayHaveRun true', async () => {
     db.dirs = [folder('F', { 'a.mp4': file('a.mp4', 'video/mp4') })];

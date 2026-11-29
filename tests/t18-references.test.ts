@@ -8,6 +8,8 @@
 //   `_orderedContent` order; outside times in skipped[]; several and no id → REFERENCE_ID_REQUIRED with the list);
 // - contracts §2 viewReferenceVideo / viewReferenceFrame (referenceId optional with one attached; page 1 holds the summary;
 //   range mode at least 5 frames) and §3h item 50.
+// - T18 r2 C1 (rulings C1, U5 plan T1–T6): no decodable frame puts every time in skipped[] (notes l.102), range mode lists
+//   skipped too; a broken stream keeps its DECODE_ERROR.
 // Where §4 and §2 disagree (§2 says NO_REFERENCE_ATTACHED for viewReferenceVideo with nothing attached), §4 wins.
 // The frame decoder (media/probe, media/worker-client) is mocked; OffscreenCanvas and ImageData are stubbed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +20,10 @@ vi.mock('../apps/web/src/media/worker-client', () => ({
   runWorker: async (msg: { times: number[]; box: number }) => {
     if (decode.fail) throw decode.fail;
     decode.calls.push({ times: msg.times, box: msg.box });
-    return msg.times.filter(t => !decode.drop.includes(t)).map(t => ({ timestamp: t, width: 288, height: 512, data: new Uint8ClampedArray(288 * 512 * 4) }));
+    const out = msg.times.filter(t => !decode.drop.includes(t)).map(t => ({ timestamp: t, width: 288, height: 512, data: new Uint8ClampedArray(288 * 512 * 4) }));
+    // T18 r2 C1 (U5 plan): the real op throws when no asked time has a frame, as media/work.ts:110.
+    if (!out.length) throw Object.assign(new Error('No frame could be decoded for analysis.'), { code: 'DECODE_ERROR' });
+    return out;
   },
 }));
 
@@ -163,5 +168,41 @@ describe('t18 references: viewReferenceFrame (results §2; contracts §2)', () =
     expect(await h('viewReferenceFrame', { timestamps: [1] })).toMatchObject({ success: false, code: 'REFERENCE_UNAVAILABLE' });
     decode.fail = Object.assign(new Error('bytes missing'), { code: 'MEDIA_FILE_MISSING' });
     expect(await h('viewReferenceFrame', { timestamps: [1] })).toMatchObject({ success: false, code: 'MEDIA_FILE_MISSING', error: 'bytes missing' });
+  });
+});
+
+describe('t18 references: no frame decodes (T18 r2 C1, U5 plan)', () => {
+  beforeEach(() => { rows = [ref('a', ['p1'])]; });
+  it('T1: the one asked time has no frame: success, skipped [3], frames [] (notes l.102)', async () => { // T18 r2 C1 T1
+    decode.drop = [3];
+    expect(await h('viewReferenceFrame', { timestamps: [3] })).toEqual({ success: true, referenceId: 'a', skipped: [3], frames: [],
+      content: [{ type: 'text', text: '{"success":true,"referenceId":"a","skipped":[3]}' }] });
+  });
+  it('T2: out-of-range times first, then the undecoded ones in asked order, a duplicate once', async () => { // T18 r2 C1 T2
+    decode.drop = [3, 4];
+    const r = await h('viewReferenceFrame', { timestamps: [-1, 3, 4, 4] });
+    expect(r).toMatchObject({ success: true, frames: [], skipped: [-1, 3, 4] });
+    expect(decode.calls[0].times).toEqual([3, 4]);
+  });
+  it('T3 (guard): a broken stream keeps its DECODE_ERROR refusal', async () => { // T18 r2 C1 T3
+    decode.fail = Object.assign(new Error('Decoding failed: bad stream'), { code: 'DECODE_ERROR' });
+    expect(await h('viewReferenceFrame', { timestamps: [1] })).toEqual({ success: false, code: 'DECODE_ERROR', error: 'Decoding failed: bad stream' });
+  });
+  it('T4: range mode with no frame: success, frames [], skipped [1, 3, 5, 7, 9], one text block', async () => { // T18 r2 C1 T4
+    decode.drop = [1, 3, 5, 7, 9];
+    const r = await h('viewReferenceVideo', { start: 0, end: 10 });
+    expect(r).toMatchObject({ success: true, range: { start: 0, end: 10 }, frames: [], skipped: [1, 3, 5, 7, 9] });
+    expect(r.content.map((b: Any) => b.type)).toEqual(['text']);
+  });
+  it('T5 (C1b): range mode lists the one time it could not decode in skipped', async () => { // T18 r2 C1 T5
+    decode.drop = [3];
+    const r = await h('viewReferenceVideo', { start: 0, end: 10 });
+    expect(r.frames.map((f: Any) => f.timestamp_s)).toEqual([1, 5, 7, 9]);
+    expect(r.skipped).toEqual([3]);
+  });
+  it('T6 (guard): range mode with every frame decoded has no skipped key', async () => { // T18 r2 C1 T6
+    const r = await h('viewReferenceVideo', { start: 0, end: 10 });
+    expect(r.frames).toHaveLength(5);
+    expect(r).not.toHaveProperty('skipped');
   });
 });

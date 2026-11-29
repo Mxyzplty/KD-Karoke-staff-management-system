@@ -4,9 +4,10 @@
 // "Not captured") and the per-tool §2 blocks the synthetic records are written from, in lane R's stored layout (RC 8.1 part H: the steps
 // are the lines of results.jsonl in file order, extra lines included, and only each line's result_text is read). Step list (29):
 // S01.attempt1 S01–S04 T01–T06 P01 P02 E01 E02 M01 M02 K01–K04 U01–U06 L05 X01. Uncompared by design: S01.attempt1 (ECONNRESET, no Xapp
-// result), U01 / X01 (not served in this lane), U02 / U03 / U05 (harness), U06 (contract), L05 (skipped). Documented (reported, not failed):
-// T06 / K03 (a code added to a code-less failure, rule 2), P01 (parallel race, rule 5), M02 (patchCode no match), K02 (D32 locked-track
-// transition). Perturbations edit the result_text of one results.jsonl line each.
+// result), U01 (not served in this lane, harness once `workspace` is served (T23)), X01 (not served in this lane), U02 / U03 / U05
+// (harness), U06 (contract), L05 (skipped). Documented (reported, not failed): T06 / K03 (a code added to a code-less failure, rule 2),
+// P01 (parallel race, rule 5), M02 (patchCode no match), K02 (D32 locked-track transition). Perturbations edit the result_text of one
+// results.jsonl line each.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -15,6 +16,7 @@ import path from 'node:path';
 import { errorPath, runG13, SKIPPED } from '../parity/g13';
 import { writeSyntheticG13 } from '../parity/g13-synthetic';
 import { validate } from '../apps/helper/src/schemas';
+import { SERVED_TOOLS } from '../apps/web/src/agent/protocol';
 
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
 type Rec = Record<string, any>;
@@ -144,7 +146,10 @@ describe('G-13 replay: calls that cannot run direct are uncompared with a reason
   it('5a. each uncompared step has its reason and a note, compares nothing and has no diffs', async () => {
     const report = await run(await folder());
     const reasons = Object.fromEntries(UNCOMPARED.map(id => [id, step(report, id).reason]));
-    expect(reasons).toEqual({ 'S01.attempt1': 'no-xapp-result', U01: 'not-served', U02: 'harness', U03: 'harness', U05: 'harness', U06: 'contract', L05: 'skipped', X01: expect.stringMatching(/^(not-served|harness)$/) });
+    // T18 r2 U01: one exact value per tree under test (lane A's C8 condition, 20:1x). Lane F's T18+T23 merge (a503025) serves
+    // `workspace`, so U01 ran with no project store and was compared; with U9's harnessReason change it is 'harness' there.
+    const u01 = (SERVED_TOOLS as readonly string[]).includes('workspace') ? 'harness' : 'not-served';
+    expect(reasons).toEqual({ 'S01.attempt1': 'no-xapp-result', U01: u01, U02: 'harness', U03: 'harness', U05: 'harness', U06: 'contract', L05: 'skipped', X01: expect.stringMatching(/^(not-served|harness)$/) });
     for (const id of UNCOMPARED) { const s = step(report, id); expect(s.status, id).toBe('uncompared'); expect(s.note, id).toBeTruthy(); expect(s.compared, id).toEqual([]); expect(s.diffs, id).toEqual([]); }
     expect(report.reasons).toMatchObject({ contract: 1, skipped: 1, 'no-xapp-result': 1, timing: 0, 'attempt-applied': 0 });
     expect(report.reasons['not-served'] + report.reasons.harness).toBe(5);

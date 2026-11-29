@@ -12,7 +12,8 @@
 //   (beats is not in the current capabilities helper: not asserted);
 // - lane R RC 10.2 A1-A4 (stillProcessingCount, the capabilities rule with blocked, search metadata and hit fields sorted by
 //   similarity, clipDescription on description hits, addAssetToProject's single-id shape and the batch notFound assetId);
-// - results §4 rule 2 (code-less Xapp failures for unknown asset ids: Cutframe adds a code).
+// - results §4 rule 2 (code-less Xapp failures for unknown asset ids: Cutframe adds a code);
+// - T18 r2 A2 (rulings A2): an un-offered tpl_ id is an unknown id, the refusal of the unknown-id check.
 // Texts the docs leave open are U3's (assets.ts MESSAGES / HINT) and are compared through those exports.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -142,11 +143,16 @@ describe('t18 assets: addAssetToProject (contracts §3h item 52; results §4 rul
     expect(attached).toEqual([{ projectId: 'p1', assetId: 'libonly' }]);
     expect(runtime.reloadAssets).toHaveBeenCalled();
   });
-  it('template media tpl_<id> is attached too; an id that is not template media is TEMPLATE_ASSET_NOT_IN_PROJECT', async () => {
+  it('template media tpl_<id> is attached too', async () => {
     const r = await h('addAssetToProject', { assetIds: ['tpl_tplA'] });
     expect(r).toMatchObject({ success: true, assets: [{ assetId: 'tpl_tplA', type: 'image', alreadyInProject: false }] });
     expect(r.agentIds[0]).toMatch(/^image_\d+$/);
-    expect(await h('addAssetToProject', { assetId: 'tpl_libonly' })).toEqual({ success: false, code: 'TEMPLATE_ASSET_NOT_IN_PROJECT', error: MESSAGES.templateMissing('tpl_libonly') });
+  });
+  it('a tpl_ id that is not offered template media is an unknown id (RC 10.2 A4 text, our code); no library lookup', async () => { // T18 r2 A2 (rulings A2)
+    // libonly is in the library: falling through to the library lookup would link it.
+    expect(await h('addAssetToProject', { assetId: 'tpl_libonly' })).toEqual({ success: false, code: 'SOURCE_ASSET_UNAVAILABLE', error: MESSAGES.notFound });
+    expect(await h('addAssetToProject', { assetIds: ['tpl_libonly'] })).toEqual({ success: false, code: 'SOURCE_ASSET_UNAVAILABLE', error: MESSAGES.notFound, assetId: 'tpl_libonly' });
+    expect(attached).toEqual([]);
   });
   it('already in the project (by asset id or agent id): alreadyInProject true, no new link', async () => {
     const r = await h('addAssetToProject', { assetIds: ['vid1', 'audio_1'] });

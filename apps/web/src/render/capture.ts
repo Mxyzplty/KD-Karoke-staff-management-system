@@ -47,7 +47,8 @@ const cellSources = (s: Source): Source[] => s !== null && typeof s === 'object'
 export async function captureFrame(env: CaptureEnv, args: RecordData = {}): Promise<RecordData & { success: boolean }> {
   const { doc } = env, fps = fpsOf(doc), end = doc.duration > 0 ? doc.duration : 1000, quality: unknown = args.quality ?? 'standard';
   if (quality !== 'standard' && quality !== 'high') return schema('$.quality', 'ENUM', 'must be one of standard, high');
-  const times: unknown[] = args.timestamps === undefined ? [env.playheadMs / 1000] : args.timestamps;
+  // An empty list is the playhead, as an absent field (review r2 B5).
+  const times: unknown[] = args.timestamps === undefined || (Array.isArray(args.timestamps) && !args.timestamps.length) ? [env.playheadMs / 1000] : args.timestamps;
   if (!Array.isArray(times)) return schema('$.timestamps', 'TYPE', 'must be array');
   const out = times.slice(0, MAX_CAPTURES);
   const bad = out.findIndex(t => typeof t !== 'number' || !Number.isFinite(t));

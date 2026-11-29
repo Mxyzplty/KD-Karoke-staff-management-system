@@ -30,7 +30,6 @@ export const MESSAGES = {
   already: (agentId: string) => `Asset already in project as ${agentId}`,
   added: (agentId: string) => `Linked to the project as ${agentId}. Place it on the timeline with addMedia.`,
   unavailable: (x: string) => `The exact source for '${x}' is unavailable in this project.`,
-  templateMissing: (x: string) => `'${x}' is not media of this project's template. Call viewProjectAssets for the template media you can add.`,
   folderUnknown: (x: string) => `No folder named '${x}' in your library.`,
   folderAmbiguous: (x: string) => `More than one folder is named '${x}'; give its full path.`,
 };
@@ -327,7 +326,7 @@ async function addAssetToProject(input: Row, ctx: ToolContext): Promise<ToolResu
     const targets: { id: string; asset: Asset }[] = [];
     for (const id of [...new Set(ids)]) {
       const own = byAgent.get(id), stored = id.startsWith(TPL) ? id.slice(TPL.length) : own?.assetId ?? id;
-      if (id.startsWith(TPL) && !offered.has(stored)) return fail('TEMPLATE_ASSET_NOT_IN_PROJECT', MESSAGES.templateMissing(id));
+      if (id.startsWith(TPL) && !offered.has(stored)) return fail('SOURCE_ASSET_UNAVAILABLE', MESSAGES.notFound, batch ? { assetId: id } : {}); // review r2 A2: an unknown id, no library lookup
       const asset = byId.get(stored);
       if (!asset) return fail('SOURCE_ASSET_UNAVAILABLE', MESSAGES.notFound, batch ? { assetId: id } : {}); // RC 10.2 A4 text; our code
       if (asset.processing_status === 'failed' || asset.last_error_code === 'OBJECT_MISSING') return fail('SOURCE_ASSET_UNAVAILABLE', MESSAGES.unavailable(id));

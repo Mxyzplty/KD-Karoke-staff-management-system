@@ -66,6 +66,7 @@ export function hostAllowed(host: string | undefined): boolean {
   return LOOPBACK_NAMES.has(name.toLowerCase());
 }
 const notConnected = (): ToolResult => ({ success: false, code: 'TAB_NOT_CONNECTED', error: NOT_CONNECTED_ERROR });
+const queuedTimeout = (): ToolResult => ({ success: false, code: 'TOOL_TIMEOUT', error: TIMEOUT_ERROR, operationMayHaveRun: false });
 const linkError = (code: LinkError, message?: string): HelperMessage => ({ type: 'error', code, message: message ?? LINK_ERRORS[code] });
 const rpcError = (code: number, message: string) => ({ jsonrpc: '2.0', error: { code, message }, id: null });
 // An incoming tab message before its fields are checked.
@@ -172,9 +173,13 @@ export class Helper implements Link {
     const invalid = validate(tool, input ?? {});
     if (invalid) return invalid as ToolResult;
     if (readOnlyCall(tool, input) || JOB_TOOLS.has(tool)) return this.dispatch(tool, input ?? {}, session, opts.resource);
-    const run = this.chain.then(() => this.dispatch(tool, input ?? {}, session));
+    // Review r2 N3 (a): a queue clock of toolTimeoutMs from receipt; expired in the queue → TOOL_TIMEOUT, never sent, and skipped
+    // when its turn comes. Reached in time, the clock stops and transmit starts today's fresh one.
+    let timer: ReturnType<typeof setTimeout> | undefined, expired = false;
+    const queued = new Promise<ToolResult>(resolve => { timer = setTimeout(() => { expired = true; resolve(queuedTimeout()); }, this.toolTimeout); });
+    const run = this.chain.then(() => { if (expired) return queuedTimeout(); clearTimeout(timer); return this.dispatch(tool, input ?? {}, session); });
     this.chain = run.catch(() => {});
-    return run;
+    return Promise.race([queued, run]);
   }
   private dispatch(toolName: string, input: unknown, session?: string, resource?: boolean): Promise<ToolResult> {
     const target = this.active;
