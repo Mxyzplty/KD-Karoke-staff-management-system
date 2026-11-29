@@ -19,6 +19,7 @@ import { agentStatus } from '../apps/web/src/agent/tools/reads';
 import { restoring } from '../apps/web/src/agent/watch';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { listEffects } from '../apps/web/src/effects/queries';
+import { loadCompiler } from '../apps/web/src/mg/tools';
 import type { Runtime } from '../apps/web/src/timeline/runtime';
 import { assets, fixture, links } from './t03-fixtures';
 
@@ -302,4 +303,35 @@ describe('r1 F2: a user change during a read\'s load makes the next write stale'
       expect(await ex.execute(call('moveItem', { itemId: 'v3', by: 1 }, { session: 's' }))).toMatchObject({ success: true });
     });
   }
+
+  // A write held in flight: addMotionGraphic waits on the injected sandbox dry run (ExecutorOptions.dryRun, executor.ts:131;
+  // handle() re-runs the gate before applying, executor.ts:231–232), as t08-executor-gate does. The read before it is complete.
+  const MG = { code: `export const Card = () => <AbsoluteFill style={{ backgroundColor: '#112233' }}><div style={{ fontFamily: 'Roboto', color: '#fff' }}>Hello</div></AbsoluteFill>;`,
+    summary: 'A lower third.', width: 540, height: 960, x: 10, y: 20, trackId: 'O1', timelineStart: 20 };
+  async function writing() {
+    await loadCompiler();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const dry = vi.fn(async () => { await hold; });
+    const deps = { store: { row: async () => undefined, putRow: async () => {}, media: {} }, service: { rhythm: async () => { throw new Error('unused'); } } };
+    const editor = createEditor(fixture(), { assets: assets(), links: links() });
+    const ex = new Executor({ storage: fakeStorage(), current: () => editor.runtime, ui: () => ({ selection: [], playheadMs: 0 }), dryRun: dry, analysis: (async () => deps) as never });
+    expect(await ex.execute(call('context', {}, { session: 's' }))).toMatchObject({ success: true });
+    const write = ex.execute(call('addMotionGraphic', MG, { session: 's' }));
+    await vi.waitFor(() => expect(dry).toHaveBeenCalledTimes(1)); // gated once; the dry run is held
+    const graphics = () => editor.doc.items.filter(i => i.type === 'motionGraphic');
+    return { editor, ex, write, graphics, release };
+  }
+  // D125 (Author, 26 Nov: F2 stays stricter than Xapp): a user change made after an agent write has settled marks the timeline dirty, so the next write is refused (RC 8.1 H6 text).
+  it('completed write, later user edit: a marker added after addMotionGraphic settles → the next moveItem is STALE_READ_REFRESHED with modifiedAt(change); the retry passes', async () => {
+    const { editor, ex, write, graphics, release } = await writing();
+    release();
+    expect(await write).toMatchObject({ success: true, data: { trackId: 'O1' } });
+    expect(graphics()).toHaveLength(1);
+    vi.setSystemTime(new Date('2026-11-15T10:00:04.500Z'));
+    expect(editor.intent({ type: 'addMarker', timeMs: 500 })).toEqual({ ok: true });
+    expect(await ex.execute(call('moveItem', { itemId: 'v3', by: 1 }, { session: 's' }))).toMatchObject({ success: false, code: 'STALE_READ_REFRESHED', error: 'Stale read — refreshed and not applied', scope: 'timeline', message: modifiedAt('2026-11-15T10:00:04.500Z') });
+    expect(editor.doc.items.find(i => i.id === 'v3')!.display).toEqual({ from: 10000, to: 12000 }); // nothing applied
+    expect(await ex.execute(call('moveItem', { itemId: 'v3', by: 1 }, { session: 's' }))).toMatchObject({ success: true });
+  });
 });
