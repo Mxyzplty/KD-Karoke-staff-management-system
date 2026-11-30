@@ -97,7 +97,8 @@ export async function decodeAudio(blob: Blob, options: DecodeOptions = {}): Prom
           }) });
         } finally { sample.close(); }
       }
-      const channels = track.numberOfChannels, total = Math.max(0, ...chunks.map(c => c.at + c.planes[0].length)), data = Array.from({ length: channels }, () => new Float32Array(total));
+      let total = 0; for (const c of chunks) total = Math.max(total, c.at + c.planes[0].length);
+      const channels = track.numberOfChannels, data = Array.from({ length: channels }, () => new Float32Array(total));
       for (const c of chunks) c.planes.forEach((p, k) => { const skip = Math.max(0, -c.at); if (skip < p.length) data[k].set(p.subarray(skip), Math.max(0, c.at)); });
       return { sampleRate: rate, channels, data, source: 'webcodecs' };
     }
