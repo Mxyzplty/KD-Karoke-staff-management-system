@@ -196,5 +196,6 @@ export function detectBeats(pcm: Pcm, assetType: string, isMusic: boolean, name 
   const averageBpm = distances.length ? 60 / (distances.reduce((a, b) => a + b, 0) / distances.length) : null;
   const tempoType = !bpm ? 'unknown' : distances.some(d => Math.abs(d - period) > period * 0.08) ? 'variable' : 'constant';
   const stored = { bpm, averageBpm, beats, downbeats, silences: quiet };
-  return { stored, tab: { bpm, beats, onsets: peaks.map(i => [i * hop / rate, Math.min(1, novelty[i] / peakMax)]), silences: quiet, firstBeat: beats[0]?.[0] ?? null, tempoType } };
+  const onsetMax = peaks.reduce((a, i) => Math.max(a, novelty[i]), 1e-9);
+  return { stored, tab: { bpm, beats, onsets: peaks.map(i => [i * hop / rate, Math.min(1, novelty[i] / onsetMax)]), silences: quiet, firstBeat: beats[0]?.[0] ?? null, tempoType } };
 }
