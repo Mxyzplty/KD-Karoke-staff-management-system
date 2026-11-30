@@ -4,8 +4,10 @@ import { ALL_FORMATS, AudioSample, AudioSampleSource, BlobSource, BufferTarget, 
 import type { AudioCodec, VideoCodec } from 'mediabunny';
 import { mediaError } from './codes';
 import { mono, resample } from '../analysis/audio';
-import { decodeAudio, frameToRgba, rotateRgba, videoDecoder, videoFrames } from './decode';
-import type { DecodeOptions, RawAudio } from './decode';
+import { decodeAudio, frameToRgba, openAudio, rotateRgba, videoDecoder, videoFrames } from './decode';
+import type { AudioStream, DecodeOptions, RawAudio } from './decode';
+import { pcmBlocks } from './pcm';
+import type { PcmBlock } from './pcm';
 import type { MediaInfo } from './probe';
 import type { ProxyResult, ThumbnailRow, WaveformRow } from './prepare';
 
@@ -96,7 +98,47 @@ export function peaksFromPcm(audio: RawAudio): Omit<WaveformRow, 'id'> {
   }
   return { version: 1, bucketsPerSecond: PEAKS_PER_SECOND, durationMs: n / audio.sampleRate * 1000, sampleRate: audio.sampleRate, channels: audio.channels, peaks };
 }
-export async function makeWaveform(blob: Blob, options: DecodeOptions = {}) { return peaksFromPcm(await decodeAudio(blob, options)); }
+/** peaksFromPcm folded block by block (audit F-06): the same bucket bounds floor(b × per), channel mix and Float32 store, from
+ *  blocks that arrive in order from frame 0, so a streamed track gives the same peaks without its whole-track PCM. */
+function peakFold(sampleRate: number, channels: number) {
+  const per = sampleRate / PEAKS_PER_SECOND, list: number[] = [];
+  let b = 0, end = Math.floor((b + 1) * per), lo = Infinity, hi = -Infinity;
+  const close = () => { list.push(Number.isFinite(lo) ? lo : 0, Number.isFinite(hi) ? hi : 0); b++; end = Math.floor((b + 1) * per); lo = Infinity; hi = -Infinity; };
+  return {
+    add(block: PcmBlock) {
+      for (let j = 0, n = block.planes[0]?.length ?? 0; j < n; j++) {
+        while (block.at + j >= end) close();
+        let s = 0; for (const ch of block.planes) s += ch[j]; s /= channels;
+        if (s < lo) lo = s; if (s > hi) hi = s;
+      }
+    },
+    /** n = the track's length; buckets past ceil(n / per) are dropped, as peaksFromPcm never reaches them. */
+    done(n: number): Omit<WaveformRow, 'id'> {
+      const buckets = Math.ceil(n / per);
+      while (list.length < buckets * 2) close();
+      return { version: 1, bucketsPerSecond: PEAKS_PER_SECOND, durationMs: n / sampleRate * 1000, sampleRate, channels, peaks: new Float32Array(list.slice(0, buckets * 2)) };
+    },
+  };
+}
+/** Streams the audio through media/pcm.ts's 1 s blocks (ING-10), each handed to `use` before the next chunk is decoded.
+ *  Returns the track's length, or null when a chunk starts more than 1 s before the newest one (Q-A (a)). */
+async function eachBlock(stream: AudioStream, use: (block: PcmBlock) => unknown): Promise<number | null> {
+  const blocks = pcmBlocks(stream.sampleRate, stream.channels);
+  for await (const chunk of stream.chunks) {
+    const done = blocks.push(chunk);
+    if (!done) return null; // leaving the loop ends the generator, which closes the decoder
+    for (const block of done) await use(block);
+  }
+  for (const block of blocks.finish()) await use(block);
+  return blocks.frames();
+}
+const rebuilt = (what: string) => console.warn(`F-06: an audio chunk starts more than 1 s before the newest one; ${what} rebuilt from the whole track.`);
+export async function makeWaveform(blob: Blob, options: DecodeOptions = {}) {
+  const stream = await openAudio(blob, options), fold = peakFold(stream.sampleRate, stream.channels), n = await eachBlock(stream, block => fold.add(block));
+  if (n !== null) return fold.done(n);
+  rebuilt('the waveform is');
+  return peaksFromPcm(await decodeAudio(blob, options));
+}
 /** T19: display frames as RGBA for the vision model, fitted into a box × box square without upscaling. */
 export async function analysisFrames(blob: Blob, info: MediaInfo, times: number[], box: number, options: DecodeOptions = {}): Promise<{ timestamp: number; width: number; height: number; data: Uint8ClampedArray }[]> {
   const rgba = (canvas: OffscreenCanvas) => canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -167,12 +209,22 @@ export async function makeProxy(blob: Blob, info: MediaInfo, options: DecodeOpti
     }
     await flush(duration > (previous?.t ?? 0) ? duration : (previous?.t ?? 0) + 1 / Math.max(1, v.fps));
     if (audio) {
-      const pcm = await decodeAudio(blob, options), channels = Math.min(2, pcm.channels), step = pcm.sampleRate;
-      for (let at = 0; at < (pcm.data[0]?.length ?? 0); at += step) {
-        const n = Math.min(step, pcm.data[0].length - at), data = new Float32Array(n * channels);
-        for (let k = 0; k < channels; k++) data.set(pcm.data[k].subarray(at, at + n), k * n);
-        const sample = new AudioSample({ data, format: 'f32-planar', numberOfChannels: channels, sampleRate: pcm.sampleRate, timestamp: at / pcm.sampleRate });
+      // 1 s planar samples of the first two channels, streamed (audit F-06): pcmBlocks' blocks are the slices this loop took
+      // from the whole track. Each sample gets its own buffer.
+      const stream = await openAudio(blob, options), channels = Math.min(2, stream.channels), rate = stream.sampleRate;
+      let sent = 0;
+      const add = async (at: number, planes: Float32Array[]) => {
+        const n = planes[0].length, data = new Float32Array(n * channels);
+        for (let k = 0; k < channels; k++) data.set(planes[k], k * n);
+        const sample = new AudioSample({ data, format: 'f32-planar', numberOfChannels: channels, sampleRate: rate, timestamp: at / rate });
         try { await audio.add(sample); } finally { sample.close(); }
+        sent = at + n;
+      };
+      if (await eachBlock(stream, block => add(block.at, block.planes)) === null) {
+        // Q-A (a): the samples already encoded are finished blocks; the rest comes from the whole track, in the same slices.
+        rebuilt('the proxy\'s audio is');
+        const pcm = await decodeAudio(blob, options), n = pcm.data[0]?.length ?? 0;
+        for (let at = sent; at < n; at += rate) await add(at, pcm.data.map(d => d.subarray(at, at + Math.min(rate, n - at))));
       }
     }
     await output.finalize();

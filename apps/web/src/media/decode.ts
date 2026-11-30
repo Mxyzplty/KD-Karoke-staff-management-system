@@ -5,6 +5,8 @@ import { ALL_FORMATS, AudioSampleSink, BlobSource, Input, VideoSampleSink } from
 import type { VideoSample } from 'mediabunny';
 import { registerAc3Decoder } from '@mediabunny/ac3';
 import { mediaError } from './codes';
+import { wholeTrack } from './pcm';
+import type { PcmChunk } from './pcm';
 import { yuvToRgba } from './tonemap';
 import type { YuvFrame } from './tonemap';
 
@@ -81,28 +83,60 @@ export function rotateRgba(src: Uint8ClampedArray, w: number, h: number, rotatio
   }
   return { width: ow, height: oh, data: out };
 }
-/** The primary audio track as planar float PCM (AC-3 / E-AC-3 through the registered extension). */
-export async function decodeAudio(blob: Blob, options: DecodeOptions = {}): Promise<RawAudio> {
+/** The primary audio track as decoded chunks, unplaced (media/pcm.ts places them), so long tracks stream (audit F-06). */
+export type AudioStream = { sampleRate: number; channels: number; source: 'webcodecs' | 'wasm'; chunks: AsyncGenerator<PcmChunk> };
+const audioFailed = (e: unknown) => mediaError('DECODE_ERROR', `The audio could not be decoded: ${(e as Error).message}`);
+/** The WebCodecs path, or null where the WASM decoder takes the track. The chunks' generator disposes the input when it ends. */
+async function webcodecsAudio(blob: Blob, options: DecodeOptions): Promise<AudioStream | null> {
   ensureAc3();
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryAudioTrack().catch(() => null);
-    if (!options.forceWasm && track && await track.canDecode()) {
-      // Samples are placed by their timestamps: priming before t = 0 (edit lists, encoder delay) is dropped.
-      const chunks: { at: number; planes: Float32Array[] }[] = [], rate = track.sampleRate;
-      for await (const sample of new AudioSampleSink(track).samples()) {
-        try {
-          chunks.push({ at: Math.round(sample.timestamp * rate), planes: Array.from({ length: sample.numberOfChannels }, (_, k) => {
-            const plane = new Float32Array(sample.numberOfFrames); sample.copyTo(plane, { planeIndex: k, format: 'f32-planar' }); return plane;
-          }) });
-        } finally { sample.close(); }
-      }
-      let total = 0; for (const c of chunks) total = Math.max(total, c.at + c.planes[0].length);
-      const channels = track.numberOfChannels, data = Array.from({ length: channels }, () => new Float32Array(total));
-      for (const c of chunks) c.planes.forEach((p, k) => { const skip = Math.max(0, -c.at); if (skip < p.length) data[k].set(p.subarray(skip), Math.max(0, c.at)); });
-      return { sampleRate: rate, channels, data, source: 'webcodecs' };
+    if (options.forceWasm || !track || !await track.canDecode()) { input.dispose(); return null; }
+    const rate = track.sampleRate;
+    async function* chunks(): AsyncGenerator<PcmChunk> {
+      try {
+        for await (const sample of new AudioSampleSink(track!).samples()) {
+          // Samples are placed by their timestamps: priming before t = 0 (edit lists, encoder delay) is dropped.
+          let chunk: PcmChunk;
+          try {
+            chunk = { at: Math.round(sample.timestamp * rate), planes: Array.from({ length: sample.numberOfChannels }, (_, k) => {
+              const plane = new Float32Array(sample.numberOfFrames); sample.copyTo(plane, { planeIndex: k, format: 'f32-planar' }); return plane;
+            }) };
+          } finally { sample.close(); }
+          yield chunk;
+        }
+      } finally { input.dispose(); }
     }
-  } finally { input.dispose(); }
+    return { sampleRate: rate, channels: track.numberOfChannels, source: 'webcodecs', chunks: chunks() };
+  } catch (e) { input.dispose(); throw e; }
+}
+/** The WASM path: frames are contiguous (no timestamps), so `at` is the running total, as decodeLibavAudio places them. */
+async function libavAudio(blob: Blob): Promise<AudioStream> {
+  const open = async () => { const frames = (await wasm()).libavAudioFrames(blob); return { frames, first: await frames.next() }; };
+  let opened: Awaited<ReturnType<typeof open>>;
+  try { opened = await open(); } catch (e) { throw audioFailed(e); }
+  const { frames, first } = opened;
+  async function* chunks(): AsyncGenerator<PcmChunk> {
+    try { for (let r = first, at = 0; !r.done; r = await frames.next()) { yield { at, planes: r.value.planes }; at += r.value.planes[0].length; } }
+    catch (e) { throw audioFailed(e); }
+    finally { await frames.return(undefined); }
+  }
+  // The first frame gives the rate and channels (decodeLibavAudio: channels from the first frame).
+  return { sampleRate: first.done ? 0 : first.value.sampleRate, channels: first.done ? 0 : first.value.planes.length, source: 'wasm', chunks: chunks() };
+}
+/** The primary audio track as a stream of chunks: WebCodecs first, the WASM decoder second. Iterate `chunks` to the end or break. */
+export async function openAudio(blob: Blob, options: DecodeOptions = {}): Promise<AudioStream> {
+  return await webcodecsAudio(blob, options) ?? await libavAudio(blob);
+}
+/** The primary audio track as planar float PCM (AC-3 / E-AC-3 through the registered extension). Whole-track, for T19's callers. */
+export async function decodeAudio(blob: Blob, options: DecodeOptions = {}): Promise<RawAudio> {
+  const audio = await webcodecsAudio(blob, options);
+  if (audio) {
+    const chunks: PcmChunk[] = [];
+    for await (const c of audio.chunks) chunks.push(c);
+    return { sampleRate: audio.sampleRate, channels: audio.channels, data: wholeTrack(chunks, audio.channels), source: 'webcodecs' };
+  }
   try { return await (await wasm()).decodeLibavAudio(blob); }
-  catch (e) { throw mediaError('DECODE_ERROR', `The audio could not be decoded: ${(e as Error).message}`); }
+  catch (e) { throw audioFailed(e); }
 }

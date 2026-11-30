@@ -85,8 +85,8 @@ async function toRaw(av: LibAV, f: Frame, tb: number, colour: LibavVideo['colour
   return { timestamp: ts(f.pts, f.ptshi) * tb, width: w, height: h, bitDepth: wide ? 10 : 8, chroma: log2w === 0 ? '444' : log2h === 0 ? '422' : '420',
     y: plane(0, h), u: plane(1, ch), v: plane(2, ch), yStride: layout[0].stride / (wide ? 2 : 1), cStride: layout[1].stride / (wide ? 2 : 1), colour, fullRange: colour.fullRange, source: 'wasm' };
 }
-/** Decode the primary audio stream to planar float PCM. */
-export async function decodeLibavAudio(blob: Blob): Promise<RawAudio> {
+/** The primary audio stream's decoded frames in order, as planar float PCM (decode.ts streams them, audit F-06). */
+export async function* libavAudioFrames(blob: Blob): AsyncGenerator<{ sampleRate: number; planes: Float32Array[] }> {
   const av = await loadLibav();
   const mount = `in-${crypto.randomUUID()}`, name = await av.mkworkerfsfile(mount, blob);
   const [fmt, streams] = await av.ff_init_demuxer_file(name);
@@ -94,24 +94,25 @@ export async function decodeLibavAudio(blob: Blob): Promise<RawAudio> {
     const stream = streams.find(s => s.codec_type === av.AVMEDIA_TYPE_AUDIO);
     if (!stream) throw new Error('no audio track');
     const [, c, pkt, frame] = await av.ff_init_decoder(stream.codec_id, { codecpar: stream.codecpar, time_base: [stream.time_base_num, stream.time_base_den] });
-    const chunks: Float32Array[][] = [];
-    let sampleRate = 0;
     try {
       for (let done = false; !done;) {
         const [result, packets] = await av.ff_read_frame_multi(fmt, pkt, { limit: 4 << 20 });
         done = result === av.AVERROR_EOF;
-        for (const f of await av.ff_decode_multi(c, pkt, frame, packets[stream.index] ?? [], { fin: done })) {
-          sampleRate = f.sample_rate!;
-          chunks.push(await toFloatPlanes(av, f));
-        }
+        for (const f of await av.ff_decode_multi(c, pkt, frame, packets[stream.index] ?? [], { fin: done })) yield { sampleRate: f.sample_rate!, planes: await toFloatPlanes(av, f) };
       }
     } finally { await av.ff_free_decoder(c, pkt, frame); }
-    const channels = chunks[0]?.length ?? 0, total = chunks.reduce((n, p) => n + (p[0]?.length ?? 0), 0);
-    const data = Array.from({ length: channels }, () => new Float32Array(total));
-    let at = 0;
-    for (const p of chunks) { for (let k = 0; k < channels; k++) data[k].set(p[k], at); at += p[0].length; }
-    return { sampleRate, channels, data, source: 'wasm' };
   } finally { await av.avformat_close_input_js(fmt); await av.unlinkworkerfsfile(mount); }
+}
+/** Decode the primary audio stream to planar float PCM. */
+export async function decodeLibavAudio(blob: Blob): Promise<RawAudio> {
+  const chunks: Float32Array[][] = [];
+  let sampleRate = 0;
+  for await (const f of libavAudioFrames(blob)) { sampleRate = f.sampleRate; chunks.push(f.planes); }
+  const channels = chunks[0]?.length ?? 0, total = chunks.reduce((n, p) => n + (p[0]?.length ?? 0), 0);
+  const data = Array.from({ length: channels }, () => new Float32Array(total));
+  let at = 0;
+  for (const p of chunks) { for (let k = 0; k < channels; k++) data[k].set(p[k], at); at += p[0].length; }
+  return { sampleRate, channels, data, source: 'wasm' };
 }
 async function toFloatPlanes(av: LibAV, f: Frame): Promise<Float32Array[]> {
   const fmt = (await av.av_get_sample_fmt_name(f.format)) as string, n = f.nb_samples!;
