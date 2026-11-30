@@ -99,7 +99,7 @@ export class PreviewAudio {
     this.doc = doc;
     const n = Math.min(N, end - frame);
     this.rendering = this.render(doc, k, frame, n)
-      .catch(() => { this.hooks.failed?.(); this.chunks.push({ k, frame, frames: n, buffer: null, g: this.limiter.g, node: null, when: NaN }); }) // skipped, silent
+      .catch(() => { this.hooks.failed?.(); this.chunks.push({ k, frame, frames: n, buffer: null, g: this.limiter.g, node: null, when: this.base === null ? NaN : this.base + (frame - this.first) / MIX_RATE }); }) // skipped, silent
       .finally(() => { this.rendering = null; this.pump(); });
   }
   /** Drops the chunks that have finished playing, but the latest (its limiter gain and index carry on). */
