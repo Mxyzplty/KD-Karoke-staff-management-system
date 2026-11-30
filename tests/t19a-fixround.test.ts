@@ -129,6 +129,13 @@ describe('search.ts: request validation and batched span embedding', () => {
     }
   });
 
+  it('rejects a request with no options with INVALID_SEARCH_REQUEST, not a bare TypeError (T19a F11)', async () => {
+    const index = new FootageIndex(async () => { throw new Error('embed must not be called'); });
+    const rejection = index.search({ query: 'x', mode: 'general' } as unknown as SearchRequest);
+    await expect(rejection).rejects.toBeInstanceOf(AnalysisError);
+    await expect(rejection).rejects.toMatchObject({ code: 'INVALID_SEARCH_REQUEST', message: 'Expected general search, a known threshold and a positive integer limit.' });
+  });
+
   it('embeds the query once and all matched spans in exactly one further batch call', async () => {
     const calls: string[][] = [];
     const embed = vi.fn(async (texts: string[]) => { calls.push(texts); return texts.map(() => [1, 0]); });
