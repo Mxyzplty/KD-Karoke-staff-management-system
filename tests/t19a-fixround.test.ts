@@ -294,3 +294,25 @@ describe('models.ts: retry and VAD window seams', () => {
     expect(mergeRegions[0][1]).toBeCloseTo(10.5, 2);
   });
 });
+
+describe('beats.ts F6: onset strengths are normalised per file, 1.0 = the strongest onset', () => {
+  it('on the dense path, onsets divide by the strongest onset, not by the tracker strengths', () => {
+    // 14 one-frame clicks 0.2 s apart (dense: median interval < 0.28 s), all 0.5 except click 5 at 0.9.
+    // The stubbed tracker strengths peak at 4, far above any onset novelty.
+    const rate = 16000, hop = 80, count = 14, samples = new Float32Array(rate * 3);
+    const times = Array.from({ length: count }, (_, k) => 0.1 + 0.2 * k);
+    for (let k = 0; k < count; k++) {
+      const at = (20 + 40 * k) * hop, amplitude = k === 5 ? 0.9 : 0.5;
+      for (let j = 0; j < hop; j++) samples[at + j] = j % 2 ? amplitude : -amplitude;
+    }
+    const strengths = times.map((_, k) => 1 + (k % 4));
+    const result = detectBeats({ sampleRate: rate, channels: 1, data: [samples] }, 'audio', true, 'clicks', { times, strengths });
+    expect(result.tab.beats.map(([, s]) => s)).toEqual(strengths.map(s => s / 4));
+    const onsets = result.tab.onsets.map(([, s]) => s);
+    expect(onsets).toHaveLength(count);
+    expect(Math.max(...onsets)).toBe(1);
+    expect(onsets.filter(s => s === 1)).toHaveLength(1);
+    expect(onsets[5]).toBe(1);
+    onsets.forEach((s, k) => { if (k !== 5) expect(s).toBeCloseTo(5 / 9, 5); });
+  });
+});
