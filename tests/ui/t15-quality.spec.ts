@@ -84,6 +84,11 @@ test('default display: the playing canvas follows the formula for every quality 
 
 test('paused and seeked frames are pixel-identical across qualities and at the project size', async ({ page }) => {
   await open(page);
+  // Decider 30 Nov (S): a proxy published during the loop switches the paused frame's source (mediaKey, render/sources.ts:27-28) and splits
+  // the hashes. So the proxy step must be final first (the 60 s poll of :113); it is read before and after the loop and must not change.
+  const proxyStep = () => page.evaluate(async () => { const p = '/src/store/database.ts'; const { projectStore } = await import(p); return (await projectStore.library()).assets.map((a: { processing_steps?: Record<string, string> }) => a.processing_steps?.proxy); });
+  await expect.poll(async () => { const s = await proxyStep(); return s.length === 1 && (s[0] === 'complete' || s[0] === 'unavailable' || s[0] === 'failed'); }, { timeout: 60_000, message: 'the proxy step is final' }).toBe(true);
+  const before = await proxyStep();
   const hashes: string[] = [];
   for (const q of ['full', 'half', 'quarter'] as const) {
     await setQuality(page, q);
@@ -92,6 +97,9 @@ test('paused and seeked frames are pixel-identical across qualities and at the p
     expect(await canvasSizeOf(page), `quality ${q}`).toEqual({ width: 1080, height: 1920 });
     hashes.push(await canvasHash(page));
   }
+  const after = await proxyStep();
+  test.info().annotations.push({ type: 'proxy step', description: `before=${JSON.stringify(before)} after=${JSON.stringify(after)}` });
+  expect(after, 'the proxy step is unchanged by the loop').toEqual(before);
   expect(new Set(hashes).size, 'one frame hash for all qualities').toBe(1);
 });
 
