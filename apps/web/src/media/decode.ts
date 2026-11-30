@@ -116,14 +116,23 @@ async function libavAudio(blob: Blob): Promise<AudioStream> {
   const open = async () => { const frames = (await wasm()).libavAudioFrames(blob); return { frames, first: await frames.next() }; };
   let opened: Awaited<ReturnType<typeof open>>;
   try { opened = await open(); } catch (e) { throw audioFailed(e); }
-  const { frames, first } = opened;
+  const { frames, first } = opened, channels = first.done ? 0 : first.value.planes.length;
   async function* chunks(): AsyncGenerator<PcmChunk> {
-    try { for (let r = first, at = 0; !r.done; r = await frames.next()) { yield { at, planes: r.value.planes }; at += r.value.planes[0].length; } }
+    try {
+      for (let r = first, at = 0; !r.done; r = await frames.next()) {
+        // decodeLibavAudio's placement (libav.ts:112 at 769eabf): planes past the first frame's count are ignored, and a
+        // missing plane throws the TypeError its data[k].set(p[k], at) throws there.
+        const planes = r.value.planes;
+        if (planes.length < channels) new Float32Array(0).set(planes[planes.length], 0);
+        const n = planes[0].length; // a frame with no planes throws here, as its at += p[0].length does there
+        yield { at, planes: planes.slice(0, channels) }; at += n;
+      }
+    }
     catch (e) { throw audioFailed(e); }
     finally { await frames.return(undefined); }
   }
   // The first frame gives the rate and channels (decodeLibavAudio: channels from the first frame).
-  return { sampleRate: first.done ? 0 : first.value.sampleRate, channels: first.done ? 0 : first.value.planes.length, source: 'wasm', chunks: chunks() };
+  return { sampleRate: first.done ? 0 : first.value.sampleRate, channels, source: 'wasm', chunks: chunks() };
 }
 /** The primary audio track as a stream of chunks: WebCodecs first, the WASM decoder second. Iterate `chunks` to the end or break. */
 export async function openAudio(blob: Blob, options: DecodeOptions = {}): Promise<AudioStream> {
