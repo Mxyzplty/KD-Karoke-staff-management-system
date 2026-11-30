@@ -4,7 +4,7 @@
 // tracks, keyframed volume), speed, remap and keep pitch (mix.ts), through the always-on output limiter (limiter.ts), over
 // the originals decoded in 8 s blocks by the export's own source worker (source.ts). A call that continues the previous
 // one (the pipeline's next chunk) keeps the grid frame and the limiter's gain, so the chunks join as one pass
-// (audio/stage.ts audioChunks).
+// (audio/stage.ts audioChunks). A range export's calls pass `after`, so the final flush feeds silence past the range end.
 import type { ProjectStore } from '../store/database';
 import type { Asset, ProjectDocument, RecordData } from '../store/model';
 import { Limiter } from '../audio/limiter';
@@ -21,7 +21,12 @@ export const CHUNKED_ABOVE_S = 300;
 /** Planar stereo PCM at 48 kHz: data[0] left, data[1] right, same length. */
 export type Pcm = { sampleRate: typeof SAMPLE_RATE; channels: 2; data: [Float32Array, Float32Array] };
 /** Timeline ms [startMs, startMs + frames / 48 kHz) of `doc` (unshifted project time) → PCM of exactly `frames` samples. */
-export type AudioStage = (doc: ProjectDocument, range: { startMs: number; frames: number }) => Promise<Pcm>;
+export type AudioStage = (doc: ProjectDocument, range: {
+  startMs: number; frames: number;
+  /** The export frames after this call; the lookahead past them is silence (the rule's final flush, findings §7 l.109).
+   *  Absent: the lookahead is the real mix. */
+  after?: number;
+}) => Promise<Pcm>;
 
 const AUDIBLE = new Set(['video', 'audio']);
 /** The stored static volume: the property's default value, else details.volume, else 1 (the remux check, remux.ts). */
@@ -47,10 +52,11 @@ export function exportSource(source: AudioSource): AudioSource {
 /** The stage over `source`: each call the limited mix of its range. */
 export function mixStage(source: AudioSource): AudioStage {
   let limiter = new Limiter(SAMPLE_RATE), next: number | null = null;
-  return async (doc, { startMs, frames }) => {
+  return async (doc, { startMs, frames, after }) => {
     const at = startMs * PER_MS, start = next !== null && Math.abs(at - next) < 1 ? next : Math.round(at);
     if (start !== next) limiter = new Limiter(SAMPLE_RATE);
     const [left, right] = await mixFrames(doc, start, frames + limiter.look, { source, end: start + frames });
+    if (after !== undefined) { const keep = frames + Math.max(0, after); left.fill(0, keep); right.fill(0, keep); }
     limiter.process(left, right, frames);
     next = start + frames;
     return { sampleRate: SAMPLE_RATE, channels: 2, data: [left.slice(0, frames), right.slice(0, frames)] };

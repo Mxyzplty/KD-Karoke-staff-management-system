@@ -78,6 +78,12 @@ export const audioFailure = (e: unknown) => {
   if (code === 'UNSUPPORTED_INPUT') return new ExportError('UNSUPPORTED_INPUT', message);
   return new ExportError('AUDIO_FAILED', `Audio mix failed: ${message}`);
 };
+/** The range of the audio-stage call that starts at pcmStart (feedAudio). A range export passes `after`, the export frames
+ *  after this call, in every call; a whole-timeline export passes none. */
+export function stageRange(baseMs: number, pcmStart: number, totalAudio: number, chunkFrames: number, ranged: boolean): { startMs: number; frames: number; after?: number } {
+  const frames = Math.min(chunkFrames, totalAudio - pcmStart), startMs = baseMs + pcmStart / SAMPLE_RATE * 1000;
+  return ranged ? { startMs, frames, after: totalAudio - pcmStart - frames } : { startMs, frames };
+}
 
 /** Runs one export to the first sink that takes it (handle → OPFS → memory) and returns the file. */
 export async function runExport(o: ExportOptions): Promise<ExportResult> {
@@ -150,7 +156,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     });
     encoder.configure(negotiated.config);
 
-    // ---- Audio, about 1 s ahead of the video.
+    // ---- Audio, about 1 s ahead of the video. A range export's calls pass `after`, so the final flush feeds silence past the range end.
     const totalAudio = Math.round(durationS * SAMPLE_RATE), chunkFrames = durationS > CHUNKED_ABOVE_S ? CHUNK_S * SAMPLE_RATE : totalAudio;
     const baseMs = planTime(plan, plan.first);
     let pcm: Pcm | null = null, pcmStart = 0, audioDone = 0;
@@ -159,8 +165,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
       while (audioDone < Math.min(until, totalAudio)) {
         if (!pcm || audioDone >= pcmStart + pcm.data[0].length) {
           pcmStart = audioDone;
-          const frames = Math.min(chunkFrames, totalAudio - audioDone), endMs = baseMs + (pcmStart + frames) / SAMPLE_RATE * 1000;
-          try { pcm = await mix(doc, { startMs: baseMs + pcmStart / SAMPLE_RATE * 1000, frames }); } catch (e) { throw audioFailure(e); }
+          const range = stageRange(baseMs, pcmStart, totalAudio, chunkFrames, !!o.range), endMs = baseMs + (pcmStart + range.frames) / SAMPLE_RATE * 1000;
+          try { pcm = await mix(doc, range); } catch (e) { throw audioFailure(e); }
           stats.audioChunks++;
           mix.release?.(new Set(withCellItems(doc.items).filter(i => i.display.to > endMs).map(i => String(i.metadata?.assetId))));
         }
