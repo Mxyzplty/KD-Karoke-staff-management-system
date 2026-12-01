@@ -6,9 +6,11 @@
 // Encode-path tests run on every browser (Opus is the audio fallback, Q-F) and assert the audio codec for the branch the browser takes
 // (probe-gated, never a skip); the remux itself copies AAC packets and needs no encoder.
 import { test, expect, type Page } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
+import { deltaE2000, lab, referencePixel } from '../colour-reference';
 import { ffmpegAvailable, media } from '../media-fixtures';
 import { skipTour } from './t02-support';
-import { aacSupported, completed, expectOpus, ff, fixture, formatOf, genMedia, haveFile, hasStore, makeAudioClip, makeClip, mkDoc, NO_STORE, OPUS_MESSAGE, packets, rectShape, runExport, setup, streams, videoFrames } from './t16a-support';
+import { aacSupported, completed, expectOpus, ff, fixture, formatOf, genMedia, haveFile, hasStore, makeAudioClip, makeClip, mkDoc, NO_STORE, OPUS_MESSAGE, packets, rectShape, rms, runExport, setup, streams, videoFrames } from './t16a-support';
 
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the source media and reads the exported file back');
 test.setTimeout(180_000);
@@ -118,15 +120,17 @@ test('N5 remux: a failure in the setup (exportFaults.failSetup) fails the export
 
 // ---- L10: fallback formats, no helper ----------------------------------------------------------------------------------------------
 // One test per format. The S5 file from the fixture store is used when the store has it (Windows gate); otherwise the
-// media-fixtures stand-in (ffmpeg-made, Ubuntu gate). S5b (HDR10 PQ) has no stand-in and skips without the store.
+// media-fixtures stand-in (ffmpeg-made, Ubuntu gate). Every entry has a stand-in, so none skips without the store.
 const probeMs = (file: string) => Math.round(Number(formatOf(file).duration) * 1000);
 const FORMATS: { name: string; s5: string; stand?: string }[] = [
   { name: 'HEVC 10-bit SDR', s5: 'S5i-hevc10-sdr.mp4', stand: 'hevc10-sdr.mp4' },
-  { name: 'HEVC 10-bit HDR10 (PQ)', s5: 'S5b-hdr10-pq-hevc10.mp4' },
+  { name: 'HEVC 10-bit HDR10 (PQ)', s5: 'S5b-hdr10-pq-hevc10.mp4', stand: 'hevc10-pq.mp4' },
   { name: 'ProRes 422', s5: 'S5h-prores422.mov', stand: 'prores.mov' },
   { name: 'VFR H.264', s5: 'S5a-vfr.mp4', stand: 'vfr.mp4' },
   { name: 'Matroska container', s5: 'S5g-container.mkv', stand: 'h264-opus.mkv' },
   { name: 'AC-3 audio', s5: 'S5e-ac3-audio.mp4', stand: 'ac3.mp4' },
+  { name: 'E-AC-3 audio', s5: 'S5f-eac3-audio.mp4', stand: 'eac3.mp4' },
+  { name: 'HEVC 10-bit HLG', s5: 'S5c-hlg-hevc10.mp4', stand: 'hevc10-hlg.mp4' },
 ];
 for (const f of FORMATS) {
   test(`L10 formats, ${f.name} (${f.s5}): exports to a valid H.264 MP4 with no helper running; audio is AAC-LC, or Opus + OPUS_MESSAGE where this browser has no AAC-LC (written-spec oracle: findings §7 l.100, Q-F; ffprobe ground truth for the result)`, async ({ page }) => {
@@ -151,5 +155,83 @@ for (const f of FORMATS) {
     // The picture is not black: a decoded frame from the middle of the export has some spread of luma.
     const mid = ff('ffmpeg', ['-v', 'error', '-i', run.file!, '-vf', `select=eq(n\\,${Math.floor(expected / 2)})`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], 'buffer') as Buffer;
     expect(Math.max(...mid) - Math.min(...mid)).toBeGreaterThan(20);
+  });
+}
+
+// ---- T14 audit F-15: deferred T14 acceptance (l.81) owned by T16 --------------------------------------------------------------------
+type Rgb = { width: number; height: number; rgb: Uint8Array };
+/** Worst ΔE2000 over 8 × 4 patch means, and PSNR (copied from t14-review.spec.ts). */
+function compare(a: Rgb, b: Rgb) {
+  expect([a.width, a.height]).toEqual([b.width, b.height]);
+  let worst = 0, se = 0;
+  for (let py = 0; py < 4; py++) for (let px = 0; px < 8; px++) {
+    const sa = [0, 0, 0], sb = [0, 0, 0]; let n = 0;
+    for (let y = Math.floor(py * a.height / 4) + 1; y < Math.floor((py + 1) * a.height / 4) - 1; y++) for (let x = Math.floor(px * a.width / 8) + 1; x < Math.floor((px + 1) * a.width / 8) - 1; x++) {
+      const o = (y * a.width + x) * 3; for (let c = 0; c < 3; c++) { sa[c] += a.rgb[o + c] / 255; sb[c] += b.rgb[o + c] / 255; } n++;
+    }
+    if (n) worst = Math.max(worst, deltaE2000(lab(sa.map(v => v / n)), lab(sb.map(v => v / n))));
+  }
+  for (let i = 0; i < a.rgb.length; i++) se += (a.rgb[i] - b.rgb[i]) ** 2;
+  return { worstDeltaE: worst, psnr: 10 * Math.log10(255 * 255 / (se / a.rgb.length || 1e-9)) };
+}
+/** referencePixel of ffmpeg's yuv420p10le decode of source frame k (built as t14-review.spec.ts F13 l.150-155 does). */
+function hdrReference(file: string, k: number, transfer: 'pq' | 'hlg', w: number, h: number): Rgb {
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${k})`, '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-'], { maxBuffer: 64 << 20 });
+  const raw = r.stdout as Buffer, Y = new Uint16Array(raw.buffer, raw.byteOffset, w * h), U = new Uint16Array(raw.buffer, raw.byteOffset + w * h * 2, w * h / 4), V = new Uint16Array(raw.buffer, raw.byteOffset + w * h * 2.5, w * h / 4);
+  const rgb = new Uint8Array(w * h * 3); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = (y >> 1) * (w >> 1) + (x >> 1); referencePixel(Y[y * w + x], U[c], V[c], transfer).forEach((v, i) => { rgb[(y * w + x) * 3 + i] = Math.round(v * 255); }); }
+  return { width: w, height: h, rgb };
+}
+/** f32 48 kHz mono of the first audio stream: the channel mean. Not `-ac 1`: for float audio ffmpeg mixes stereo as 0.707·(L + R),
+ *  so a mono source upmixed to stereo would read +3 dB (t14-review.spec.ts F13 uses the same mean). */
+function monoPcm(file: string) {
+  const n = Number(streams(file).find(s => s.codec_type === 'audio').channels), mean = `pan=mono|c0=${Array.from({ length: n }, (_, i) => `${1 / n}*c${i}`).join('+')}`;
+  const buf = ff('ffmpeg', ['-v', 'error', '-i', file, '-vn', '-af', mean, '-ar', '48000', '-f', 'f32le', '-c:a', 'pcm_f32le', '-'], 'buffer') as Buffer;
+  return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length - (buf.length % 4)));
+}
+
+// Item 1: the E-AC-3 source keeps its sound through export, not only an audio stream. Oracle: ffmpeg ground truth (both files decoded
+// by ffmpeg). Span: from 0.1 s to (exported length − 0.1 s), the same sample range in both decodes; the first and last 0.1 s are left
+// out for encoder priming. Works for the AAC and the Opus branch.
+test('F-15 E-AC-3 export: the exported audio RMS is within 1 dB of ffmpeg\'s decode of the source over 0.1 s to (exported length − 0.1 s) (ffmpeg ground truth)', async ({ page }) => {
+  const f = FORMATS.find(x => x.name === 'E-AC-3 audio')!, s5 = hasStore ? fixture('synthetic', f.s5) : '';
+  const file = s5 && haveFile(s5) ? s5 : media(f.stand!), ms = Math.min(1000, probeMs(file));
+  test.info().annotations.push({ type: 'source', description: file });
+  test.setTimeout(600_000); // as L10: a harness wait, not a bound
+  expect(streams(file).some(s => s.codec_type === 'audio'), 'the source has an audio stream').toBe(true);
+  const { id } = await setup(page, mkDoc([{ id: 'vid', from: 0, to: ms, sourceDuration: probeMs(file) }], { fps: 30, size: SIZE }), { vid: file }, 'T16a fixture', 480_000);
+  const run = await runExport(page, id);
+  completed(run);
+  const out = monoPcm(run.file!), src = monoPcm(file), edge = Math.round(0.1 * 48000);
+  // The span ends at the exported length − 0.1 s; a source decode shorter than that ends it there instead (rms() needs real samples).
+  const end = Math.min(out.length - edge, src.length);
+  expect(end, 'the span holds samples').toBeGreaterThan(edge);
+  const rOut = rms(out, edge, end), rSrc = rms(src, edge, end), dB = 20 * Math.log10(rOut / rSrc);
+  console.log(`F-15 E-AC-3: span ${(edge / 48000).toFixed(3)}-${(end / 48000).toFixed(3)} s; RMS export ${rOut.toFixed(5)}, source ${rSrc.toFixed(5)}; difference ${dB.toFixed(3)} dB`);
+  expect(rSrc, 'the source is not silent over the span').toBeGreaterThan(0);
+  expect(Math.abs(dB), 'exported RMS vs source RMS, dB').toBeLessThanOrEqual(1);
+});
+
+// Item 4 (second branch of l.81: G-10 was not stored): the exported HDR frame matches our tone map. Oracle: referencePixel
+// (tests/colour-reference.ts, the written reference) of ffmpeg's decode of source frame k, built as F13 does; the exported frame k
+// decoded by ffmpeg. The canvas is the source's size (320×180, SIZE), so pixels map 1:1 whatever the fit mode.
+const HDR_EXPORTS = [{ name: 'PQ', stand: 'hevc10-pq.mp4', transfer: 'pq' }, { name: 'HLG', stand: 'hevc10-hlg.mp4', transfer: 'hlg' }] as const;
+for (const h of HDR_EXPORTS) {
+  test(`F-15 HDR export tone map, ${h.name} (${h.stand}): exported frame 15 within ΔE2000 3 of referencePixel(…, '${h.transfer}') of source frame 15 on 8 × 4 patch means (formula oracle: colour-reference; ffmpeg ground truth for both frames)`, async ({ page }) => {
+    const file = media(h.stand), k = 15, ms = Math.min(1000, probeMs(file)); // frame 15 = 500 ms on the 30 fps timeline and in the 30 fps source
+    test.setTimeout(600_000); // as L10: T14 sends HDR sources down its WASM path, so the ingest wait is 480 s (a harness wait, not a bound)
+    const { id } = await setup(page, mkDoc([{ id: 'vid', from: 0, to: ms, sourceDuration: probeMs(file) }], { fps: 30, size: SIZE }), { vid: file }, 'T16a fixture', 480_000);
+    const run = await runExport(page, id);
+    completed(run);
+    const v = streams(run.file!).find(s => s.codec_type === 'video');
+    expect(v).toMatchObject({ width: SIZE.width, height: SIZE.height });
+    // The export's own colour tags are honoured; an untagged matrix or range is decoded as BT.709 limited range (findings §2), since
+    // ffmpeg's converter would take BT.601 for an untagged stream.
+    const tagged = (x?: string) => !!x && x !== 'unknown';
+    const scale = `scale=in_color_matrix=${tagged(v.color_space) ? 'auto' : 'bt709'}:in_range=${tagged(v.color_range) ? 'auto' : 'tv'}`;
+    const rgb = ff('ffmpeg', ['-v', 'error', '-i', run.file!, '-vf', `select=eq(n\\,${k}),${scale}`, '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], 'buffer') as Buffer;
+    expect(rgb.length, 'one exported frame').toBe(SIZE.width * SIZE.height * 3);
+    const c = compare({ ...SIZE, rgb }, hdrReference(file, k, h.transfer, SIZE.width, SIZE.height));
+    console.log(`F-15 HDR export ${h.name}: tags ${v.color_space ?? '-'}/${v.color_transfer ?? '-'}/${v.color_primaries ?? '-'}/${v.color_range ?? '-'} (${scale}); frame ${k} ΔE ${c.worstDeltaE.toFixed(2)} PSNR ${c.psnr.toFixed(1)} dB`);
+    expect(c.worstDeltaE, `${h.name} exported frame ΔE2000`).toBeLessThanOrEqual(3);
   });
 }
