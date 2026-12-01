@@ -129,8 +129,27 @@ test('a 1080x1920 frame with three video panels renders however long the boot an
   // per-frame watchdog"; with outputSince removed from mg/sandbox-entry.tsx, "exceeded the per-frame execution budget".
   const client = await page.context().newCDPSession(page);
   await client.send('Emulation.setCPUThrottlingRate', { rate: 3 });
+  // CI-1: a fast host renders this frame in under 2 s even at 3x (CI build 127: 1,989.2 ms), so the sandbox's output phase
+  // gets a wall-clock floor: once the frame is serialised, the sandbox waits until OUTPUT_FLOOR_MS have passed since its
+  // mg:out. A slower frame is past the floor already and waits 0 ms, so no budget sees more than it does today.
+  const OUTPUT_FLOOR_MS = 2000;
+  await page.addInitScript(floor => {
+    if (self.origin !== 'null') return;
+    const post = MessagePort.prototype.postMessage, serialise = XMLSerializer.prototype.serializeToString, now = performance.now.bind(performance), apply = Reflect.apply;
+    let outAt: number | undefined;
+    MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown, ...rest: unknown[]) {
+      const result = apply(post, this, [message, ...rest]);
+      if ((message as { type?: unknown } | null)?.type === 'mg:out') outAt = now();
+      return result;
+    };
+    XMLSerializer.prototype.serializeToString = function (this: XMLSerializer, node: Node) {
+      const xml = apply(serialise, this, [node]);
+      if (outAt !== undefined) while (now() - outAt < floor) { /* the output floor */ }
+      return xml;
+    };
+  }, OUTPUT_FLOOR_MS);
   const video = 'data:video/mp4;base64,' + readFileSync(counterVideo()).toString('base64');
-  const r = await page.evaluate(async src => {
+  const render = () => page.evaluate(async src => {
     const modulePath = '/src/mg/index.ts'; const { createMotionGraphicRenderer } = await import(/* @vite-ignore */ modulePath);
     const renderer = createMotionGraphicRenderer();
     const panel = (top: number) => `<OffthreadVideo src={getAssetUrl('clip')} style={{position:'absolute',left:0,top:${top},width:1080,height:640}} muted={true} volume={0} />`;
@@ -142,13 +161,25 @@ test('a 1080x1920 frame with three video panels renders however long the boot an
     const elapsed = performance.now() - started; renderer.dispose();
     return { error, message, elapsed, png: image.startsWith('data:image/png;base64,') };
   }, video);
+  // D126 (Author, 26 Nov): if render 1 fails with the sandbox's 8 s serialisation message (mg/sandbox-entry.tsx:148), the
+  // frame renders once more at the same rate (before the rate is reset) and that render is asserted; a second 8 s message
+  // fails. Only that exact message is matched, so the host's 10 s output message (mg/watchdog.ts:19) fails at once. The
+  // same rule runs on every machine.
+  const SANDBOX_SERIALISE_8S = 'Motion graphic frame did not serialise within the 8 second budget.';
+  const r1 = await render();
+  const rerender = r1.message === SANDBOX_SERIALISE_8S;
+  // The measured annotation records the re-render, so the slow tail stays visible: render 1's result at the top level,
+  // the asserted render's number and the re-render's result under render2 (null without one). It is pushed before the
+  // re-render and updated after it (Playwright reads it at test end), so render 1's numbers stay if the re-render hangs.
+  const measured: typeof r1 & { rerender: boolean; asserted: 1 | 2; render2: typeof r1 | null } = { ...r1, rerender, asserted: rerender ? 2 : 1, render2: null };
+  const annotation = { type: 'measured', description: JSON.stringify(measured) };
+  test.info().annotations.push(annotation);
+  const r = rerender ? await render() : r1;
   await client.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-  const report = JSON.stringify(r);
-  test.info().annotations.push({ type: 'measured', description: report });
+  if (rerender) { measured.render2 = r; annotation.description = JSON.stringify(measured); }
+  const report = annotation.description;
   // The regression is exactly this: the frame charged to the graphic's budget, whichever side counted it.
   expect(r.message, report).not.toMatch(/per-frame watchdog|per-frame execution budget/);
-  // A machine so slow that the throttled serialisation runs past its own budget proves nothing either way.
-  test.skip(/did not serialise/.test(r.message), 'the throttled frame outran the serialisation budget on this machine');
   expect(r.error, report).toBe('');
   expect(r.png, report).toBe(true);
   // The frame has to have taken longer than the budget it used to be charged to, or it proves nothing.
