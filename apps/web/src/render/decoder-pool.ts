@@ -3,8 +3,9 @@
 // together on first use; request caching, in-flight reuse and timeouts. A source sticks to one worker so its stream stays
 // open. Decoded frames are kept in a byte-budget LRU, each valid for the request interval of its pick (§53.3.1).
 // Provisional, not Xapp parity: the 5 s / 8 s reading (5 s per request, 8 s for a source's first request, which opens it),
-// the cache budget, and the timeout message. A timeout or a worker failure restarts the worker; the requests it fails carry
-// details.transient, so a caller may ask once more (the restarted worker reopens the source).
+// the cache budget, and the timeout message. A timeout or a worker failure restarts the worker and fails its waiting
+// requests with details.transient. decodeFrame asks once more itself, as export/decoders.ts frame() does (the restarted
+// worker reopens the source). A second failure goes to the caller (D115-DW1).
 import { mediaError } from '../media/codes';
 import { mergeStackedAlpha } from './merge-pool';
 import type { DecodeReply, DecodeRequest } from './decoder.worker';
@@ -107,7 +108,7 @@ export async function decodeFrame(src: SourceRef, ms: number): Promise<Frame> {
   const job = (async () => {
     if (!forceWasm) forceWasm = (await import('../media/worker-client')).forceWasm;
     if (decoderFaults.poolDelayMs) await (paced = paced.then(() => new Promise(r => setTimeout(r, decoderFaults.poolDelayMs))));
-    const r = await request(src, ms / 1000);
+    const r = await request(src, ms / 1000).catch(e => { if (transientDecodeError(e)) return request(src, ms / 1000); throw e; });
     let { bitmap, width, height } = r;
     if (src.stackedAlpha) ({ bitmap, width, height } = await mergeStackedAlpha(r.data!, width, height));
     if (rotations.get(src.key) !== src.rotation) return { bitmap: bitmap!, width, height, ts: r.ts }; // an old rotation: not cached

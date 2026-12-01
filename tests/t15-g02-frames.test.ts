@@ -131,7 +131,7 @@ describe.skipIf(!hasStore)('G-02 frames: round trip through the real session (se
     expect(r.status).toBe('failed');
   }, T);
 
-  // Two hangs fail the first frame's request and its one retry (sources.ts picture; decoder-pool.ts request), so F1-0 is drawn grey.
+  // Two hangs fail the first frame's request and its one retry (decoder-pool.ts decodeFrame and request), so F1-0 is drawn grey.
   it('4. a compare-side decode failure is a C00 diff ending .notRendered that names the timeout, not a pixel or counter diff', async () => {
     const r = await run(ref, 'out-fault', { decodeTimeouts: 2 });
     const diffs = frameSteps(r).find(s => s.id === 'C00')!.diffs, d = diffs.find(x => x.path.endsWith('.notRendered'));

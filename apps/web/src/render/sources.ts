@@ -8,7 +8,7 @@ import type { Asset, RecordData } from '../store/model';
 import { mediaError } from '../media/codes';
 import { previewProxy, resolveSource, usesProxy } from '../media/resolver';
 import { clearGraphics, graphicPicture } from '../mg/frames';
-import { decodeFrame, transientDecodeError } from './decoder-pool';
+import { decodeFrame } from './decoder-pool';
 import type { SourceRef } from './decoder-pool';
 import type { Source } from './compositor';
 import { isStackedAlpha } from './model';
@@ -124,8 +124,9 @@ function failure(d: Draw, e: unknown): Source {
   return { failed: { text: `${kind} '${String(d.item.details?.name ?? kind)}' (${d.item.id}) could not be decoded: ${code}: ${message}`, code, category, recovery, message } };
 }
 /** The exact picture of one draw (paused preview, seek, capture). A decode or fetch error is 'failed' (grey), for capture
- *  with its failure; a timeout or worker restart is asked once more first (provisional, the coordinator's rule of 1 Nov
- *  2026, not Xapp parity), and the error reported is the last try's. purpose 'capture': a motion graphic's capture retry rule
+ *  with its failure; the decoder pool asks once more after a timeout or worker restart (decoder-pool.ts decodeFrame;
+ *  provisional, the coordinator's rule of 1 Nov 2026, not Xapp parity), and the error reported is the last try's.
+ *  purpose 'capture': a motion graphic's capture retry rule
  *  (mg/frames.ts graphicPicture) and a failure carried with its error; the export calls it so and draws the failure grey,
  *  discarding the error. assetOf: a layout's cell assets by stored id (T07). */
 export async function picture(store: ProjectStore, d: Draw, asset: Asset | undefined, purpose: 'preview' | 'capture' = 'preview', assetOf?: (id: string) => Asset | undefined): Promise<Source> {
@@ -139,7 +140,7 @@ export async function picture(store: ProjectStore, d: Draw, asset: Asset | undef
       return { image: b, width: b.width, height: b.height };
     }
     const m = await itemMedia(store, d.item, asset);
-    const f = await decodeFrame(m.ref, d.sourceMs).catch(e => { if (transientDecodeError(e)) return decodeFrame(m.ref, d.sourceMs); throw e; });
+    const f = await decodeFrame(m.ref, d.sourceMs);
     return { image: f.bitmap, width: m.fit?.width ?? f.width, height: m.fit?.height ?? f.height };
   } catch (e) { return purpose === 'capture' ? failure(d, e) : 'failed'; }
 }

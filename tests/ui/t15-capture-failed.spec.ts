@@ -7,7 +7,7 @@
 // Fault: decoderFaults.timeouts = 2 makes both tries of picture() time out through the real path (the first is transient, the retry fails too), so the
 // source fails for that capture: the same persistent failure as t15-decode-retry. Only frames not in the decoder cache make a request, so the clip
 // opens, the first paused frame (frame 0) is shown, and the capture asks for frame 90, never decoded. While paused nothing else calls the pool.
-// The error the real path ends on is the retry's (sources.ts:101): the first try runs on the slot that opened the source for frame 0, so it times out
+// The error the real path ends on is the retry's (decoder-pool.ts decodeFrame): the first try runs on the slot that opened the source for frame 0, so it times out
 // at REQUEST_TIMEOUT_MS; the restart (decoder-pool.ts:47-53) drops that slot and its affinity, so the retry goes to a slot that never opened the source
 // and times out at OPEN_TIMEOUT_MS = 8000 (:13, :62). Its text is "Frame decoding timed out after 8 s." (:67), raised as
 // mediaError('DECODE_ERROR', text, { transient: true }) (:52): code DECODE_ERROR, category system_error, recovery our_bug (media/codes.ts:10, :48-50).
