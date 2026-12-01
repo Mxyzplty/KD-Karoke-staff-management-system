@@ -61,12 +61,12 @@ export async function itemMedia(store: ProjectStore, item: RecordData, _asset?: 
   return m;
 }
 /** The settled source itemMedia last resolved for what the item asks for (the store's row, as itemMedia). `asset`, the host's
- *  row, is only a change signal: when its video metadata differs from the row the source was built from, nothing is ready and
- *  the caller's itemMedia reads the store again (T14 audit F-15-b: the playing loop kept an SDR source after the probe). No
- *  row is no signal. */
+ *  row, is only a change signal: when it carries video metadata that differs from the row the source was built from, nothing
+ *  is ready and the caller's itemMedia reads the store again (T14 audit F-15-b: the playing loop kept an SDR source after the
+ *  probe). A row without video metadata (one the host has not refreshed since the probe) or no row is no signal. */
 export const readyMedia = (item: RecordData, asset?: Asset) => {
-  const key = current.get(wanted(item));
-  if (key === undefined || asset && builtFrom.get(key) !== JSON.stringify(asset.media?.video ?? null)) return undefined;
+  const key = current.get(wanted(item)), video = asset?.media?.video;
+  if (key === undefined || video && builtFrom.get(key) !== JSON.stringify(video)) return undefined;
   return ready.get(key);
 };
 
