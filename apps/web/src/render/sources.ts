@@ -60,8 +60,15 @@ export async function itemMedia(store: ProjectStore, item: RecordData, _asset?: 
   }
   return m;
 }
-/** The settled source itemMedia last resolved for what the item asks for (the store's row, as itemMedia; `_asset` is unused). */
-export const readyMedia = (item: RecordData, _asset?: Asset) => { const key = current.get(wanted(item)); return key === undefined ? undefined : ready.get(key); };
+/** The settled source itemMedia last resolved for what the item asks for (the store's row, as itemMedia). `asset`, the host's
+ *  row, is only a change signal: when its video metadata differs from the row the source was built from, nothing is ready and
+ *  the caller's itemMedia reads the store again (T14 audit F-15-b: the playing loop kept an SDR source after the probe). No
+ *  row is no signal. */
+export const readyMedia = (item: RecordData, asset?: Asset) => {
+  const key = current.get(wanted(item));
+  if (key === undefined || asset && builtFrom.get(key) !== JSON.stringify(asset.media?.video ?? null)) return undefined;
+  return ready.get(key);
+};
 
 /** The stored SVG bytes as a data URL: an object URL taints the canvas when the SVG has a foreignObject (D97). */
 async function svgDataUrl(blob: Blob) {
