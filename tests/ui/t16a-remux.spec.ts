@@ -228,7 +228,7 @@ for (const h of HDR_EXPORTS) {
     // ffmpeg's converter would take BT.601 for an untagged stream.
     const tagged = (x?: string) => !!x && x !== 'unknown';
     const scale = `scale=in_color_matrix=${tagged(v.color_space) ? 'auto' : 'bt709'}:in_range=${tagged(v.color_range) ? 'auto' : 'tv'}`;
-    const rgb = ff('ffmpeg', ['-v', 'error', '-i', run.file!, '-vf', `select=eq(n\\,${k}),${scale}`, '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], 'buffer') as Buffer;
+    const rgb = ff('ffmpeg', ['-v', 'error', '-i', run.file!, '-vf', `select=eq(n\\,${k}),${scale},format=rgb24`, '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], 'buffer') as Buffer;
     expect(rgb.length, 'one exported frame').toBe(SIZE.width * SIZE.height * 3);
     const c = compare({ ...SIZE, rgb }, hdrReference(file, k, h.transfer, SIZE.width, SIZE.height));
     console.log(`F-15 HDR export ${h.name}: tags ${v.color_space ?? '-'}/${v.color_transfer ?? '-'}/${v.color_primaries ?? '-'}/${v.color_range ?? '-'} (${scale}); frame ${k} ΔE ${c.worstDeltaE.toFixed(2)} PSNR ${c.psnr.toFixed(1)} dB`);
