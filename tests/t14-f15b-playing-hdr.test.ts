@@ -67,4 +67,14 @@ describe('T14 F-15-b: while playing, the preview source follows the HDR metadata
     expect(c, 'paint 3: the same ItemMedia object').toBe(a);
     expect(store.media.read, 'the original bytes read once').toHaveBeenCalledTimes(1);
   });
+
+  // Lane A 1 Dec 12:45: a source built from the store row after the probe is newer than a host row that has no media yet (the
+  // host refreshes on a timer, editor/shell.tsx:57-58; media is written once, at the probe, media/prepare.ts:155): no signal.
+  it('guard: a source built from the store row after the probe, the host row still without media: readyMedia keeps that source', async () => {
+    const { store, publish } = fakeStore();
+    publish(probed());
+    const built = await itemMedia(store, item);
+    expect(built.hdr, 'built from the probed store row: the HDR source').toBe(true);
+    expect(readyMedia(item, pending()), 'the host row before its refresh (no media): the built source').toBe(built);
+  });
 });
