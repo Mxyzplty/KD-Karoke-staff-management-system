@@ -22,6 +22,8 @@ type ImageDecode = { bitmap: Promise<ImageBitmap | 'failed'>; error?: unknown };
 const media = new Map<string, Promise<ItemMedia>>(), images = new Map<string, ImageDecode>(), urls = new Map<string, string>();
 /** Settled media and images, for the synchronous draw while playing. */
 const ready = new Map<string, ItemMedia>(), readyImages = new Map<string, ImageBitmap | 'failed'>();
+/** mediaKey → the asset row's video metadata (JSON) the cached source was built from. */
+const builtFrom = new Map<string, string>();
 
 /** The identity of the picture source: asset, proxy or original, and whether the frames are stacked-alpha merged. */
 export const mediaKey = (item: RecordData, asset: Asset | undefined) =>
@@ -31,14 +33,16 @@ const current = new Map<string, string>();
 const wanted = (item: RecordData) => `${item.metadata?.assetId}:${usesProxy(item)}:${isStackedAlpha(item)}`;
 /** The item's preview source. The key and the value come from one asset row read from the store, never from the caller's row,
  *  which can lag it (T15 audit F10: a row without its proxy yet cached the proxy under '<id>:original'). `_asset` is unused,
- *  kept for the callers. */
+ *  kept for the callers. A source is built again when the row's video metadata differs from the one it was built from (T14
+ *  audit F-15: a read before the probe published `media` kept hdr false and no fit under the same key). */
 export async function itemMedia(store: ProjectStore, item: RecordData, _asset?: Asset): Promise<ItemMedia> {
   const id = item.metadata?.assetId as string | undefined, asset = id ? await store.row<Asset>('assets', id) : undefined;
-  const key = mediaKey(item, asset);
+  const key = mediaKey(item, asset), meta = JSON.stringify(asset?.media?.video ?? null);
   current.set(wanted(item), key);
   let m = media.get(key);
+  if (m && builtFrom.get(key) !== meta) { m = undefined; ready.delete(key); }
   if (!m) {
-    m = (async () => {
+    const build = async (): Promise<ItemMedia> => {
       const s = await resolveSource(store, item, 'preview', asset), v = asset?.media?.video, original = s.kind === 'original', stacked = isStackedAlpha(item);
       const w = v?.displayWidth ?? s.width, h = v?.displayHeight ?? s.height;
       const result: ItemMedia = {
@@ -47,11 +51,12 @@ export async function itemMedia(store: ProjectStore, item: RecordData, _asset?: 
         type: original ? asset?.mimeType ?? s.blob.type : asset?.proxy ? `video/${asset.proxy.container}` : s.blob.type,
         url: () => { let u = urls.get(key); if (!u) urls.set(key, u = URL.createObjectURL(s.blob)); return u; },
       };
-      ready.set(key, result);
+      if (media.get(key) === own) ready.set(key, result); // a build replaced by a newer row writes nothing
       return result;
-    })();
-    media.set(key, m);
-    m.catch(() => media.delete(key)); // a failure is retried on the next request
+    };
+    const own = m = build();
+    media.set(key, own); builtFrom.set(key, meta);
+    own.catch(() => { if (media.get(key) === own) media.delete(key); }); // a failure is retried on the next request
   }
   return m;
 }
@@ -135,6 +140,6 @@ export async function picture(store: ProjectStore, d: Draw, asset: Asset | undef
 export function clearSources() {
   for (const u of urls.values()) URL.revokeObjectURL(u);
   for (const b of readyImages.values()) if (b !== 'failed') b.close();
-  media.clear(); images.clear(); urls.clear(); ready.clear(); readyImages.clear(); current.clear();
+  media.clear(); images.clear(); urls.clear(); ready.clear(); readyImages.clear(); current.clear(); builtFrom.clear();
   clearGraphics();
 }
