@@ -55,14 +55,15 @@ for (const c of CLIPS) {
     page.on('pageerror', e => errors.push(e.message));
     // The project is the source's size (videoDoc defaults to 1080×1920), so the ΔE log below runs on the 320×180 stand-ins.
     const p = ffprobe(file), v = p.streams.find(s => s.codec_type === 'video')!, src = { ms: Math.round(Number(p.format.duration) * 1000) }, size = { width: Number(v.width), height: Number(v.height) };
-    // useProxy false: by default the preview takes T14's SDR proxy (media/resolver.ts:9), and the stage marks only an original HDR (render/sources.ts:38).
+    // useProxy false: by default the preview takes T14's SDR proxy (media/resolver.ts:12, :18), and the stage marks only an original HDR (render/sources.ts:46).
     await openWithVideos(page, videoDoc([{ id: 'vid', to: src.ms, sourceDuration: src.ms, details: { useProxy: false } }], { duration: src.ms, size }), { vid: { path: file } }, 'T15 HDR');
     await expect.poll(() => page.evaluate(async () => { const p = '/src/store/database.ts'; const { projectStore } = await import(p); return (await projectStore.library()).assets.every((a: { processing_status: string }) => a.processing_status === 'ready' || a.processing_status === 'failed'); }), { timeout: store ? 480_000 : 90_000 }).toBe(true);
     await seekMs(page, 500); // frame 15 at 30 fps
     await shown(page, 15, 0, store ? 60_000 : 15000);
     // Precondition: the HDR original was painted, not only requested. itemMedia returns the cached ItemMedia per mediaKey
-    // (render/sources.ts:27-31), so with the stage's own store, document item and asset (editor/preview-stage.tsx:58, 89) it is
-    // the object the stage drew from; readyMedia is set only once the stage's request resolved (sources.ts:42).
+    // (render/sources.ts:27-28, :37-39) and reads the asset row from the store itself, ignoring its asset argument (:35-36),
+    // so with the stage's own store and document item (editor/preview-stage.tsx:58, 90) it is the object the stage drew from;
+    // readyMedia is set only once the stage's request resolved (sources.ts:50 sets it, :59 reads it).
     const painted = await page.evaluate(async () => {
       const s = '/src/render/sources.ts', d = '/src/store/database.ts', e = '/src/editor.tsx';
       const [{ itemMedia, readyMedia }, { projectStore }, { activeSession }] = await Promise.all([import(s), import(d), import(e)]);
