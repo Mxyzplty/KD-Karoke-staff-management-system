@@ -72,6 +72,14 @@ function request(src: SourceRef, timeS: number): Promise<DecodeReply & { ok: tru
 }
 
 const lookup = (key: string, ms: number) => entries.find(e => e.key === key && e.from <= ms && ms < e.to);
+/** key → the rotation of its newest request. A request with another rotation (a read before the probe published it, T14
+ *  audit F-15-c) drops the key's frames; a decode still running for the old rotation is neither shared nor cached. */
+const rotations = new Map<string, number>();
+function useRotation(src: SourceRef) {
+  if (rotations.get(src.key) === src.rotation) return;
+  if (rotations.has(src.key)) dropFrames(src.key);
+  rotations.set(src.key, src.rotation);
+}
 function insert(e: Entry) {
   entries.push(e); bytes += e.bytes;
   // Least recently used first; the KEEP newest stay (the frames being drawn are among them).
@@ -89,9 +97,10 @@ export function cachedFrame(key: string, ms: number): Frame | undefined {
 }
 /** The source frame shown at source time `ms` (the export pick). */
 export async function decodeFrame(src: SourceRef, ms: number): Promise<Frame> {
+  useRotation(src);
   const hit = lookup(src.key, ms);
   if (hit) { hit.used = ++clock; decoderStats.hits++; return hit; }
-  const flight = `${src.key}@${ms}`, running = inflight.get(flight);
+  const flight = `${src.key}@${ms}@${src.rotation}`, running = inflight.get(flight);
   if (running) { decoderStats.reused++; return running; }
   const job = (async () => {
     if (!forceWasm) forceWasm = (await import('../media/worker-client')).forceWasm;
@@ -99,6 +108,7 @@ export async function decodeFrame(src: SourceRef, ms: number): Promise<Frame> {
     const r = await request(src, ms / 1000);
     let { bitmap, width, height } = r;
     if (src.stackedAlpha) ({ bitmap, width, height } = await mergeStackedAlpha(r.data!, width, height));
+    if (rotations.get(src.key) !== src.rotation) return { bitmap: bitmap!, width, height, ts: r.ts }; // an old rotation: not cached
     // Another request may have filled the same interval meanwhile.
     const again = lookup(src.key, ms);
     if (again) { bitmap!.close(); again.used = ++clock; return again; }
@@ -120,5 +130,5 @@ export function dropFrames(key?: string) {
 export function closeDecoderPool() {
   dropFrames();
   for (const s of slots) { s.worker.terminate(); for (const w of s.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('The decoder pool was closed.')); } }
-  slots = []; affinity.clear(); decoderStats.workers = 0;
+  slots = []; affinity.clear(); rotations.clear(); decoderStats.workers = 0;
 }
