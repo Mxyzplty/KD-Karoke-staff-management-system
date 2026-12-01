@@ -10,6 +10,7 @@
 // results.jsonl line each.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -251,9 +252,17 @@ describe('G-13 replay: argument checks and the CLI (parity --golden G-13 …)', 
     const assets = path.join(root, 'assets.json'); await writeFile(assets, JSON.stringify(f.assets));
     return ['--golden', 'G-13', '--xapp-ref', f.dir, '--assets', assets, '--parallel', path.join(f.dir, 'parallel.json'), '--output', f.out, ...extra];
   };
+  // T18 8a red check (D115): the CLI's G-13 server (parity/cli.ts:106, no cacheDir) keeps Vite's client dependency step on, which
+  // writes <repo>/node_modules/.vite/deps/_metadata.json (Vite 8.3.5: cacheDir node.js:37800-37803, deps folder :28884-28898,
+  // commit :28658-28672). The SSR runner (:107) does not use it. No other test file writes this path (they set a temp cacheDir;
+  // Vitest's own server disables the optimizer). Red only from a cold or stale cache; a warm cache written by this CLI stays unchanged.
+  const META = path.resolve('node_modules/.vite/deps/_metadata.json');
+  const meta = () => { const s = statSync(META, { throwIfNoEntry: false }); return s ? `${s.birthtimeMs}/${s.mtimeMs}/${s.size}` : 'absent'; };
   it('8a. exit 2 (uncompared) and the JSON report is printed', async () => {
-    const f = await folder(); const r = cli(await args(f));
+    const f = await folder(); const a = await args(f); const before = meta(); const r = cli(a); const after = meta();
     expect(r.status, r.stderr).toBe(2); expect(JSON.parse(r.stdout)).toMatchObject({ golden: 'G-13', status: 'uncompared', failed: 0, passed: 21, uncompared: 8 });
+    const change = before === after ? 'unchanged' : before === 'absent' ? 'created' : after === 'absent' ? 'removed' : 'rewritten';
+    expect(change, `the CLI child ran Vite's client dependency step on ${META} (before ${before}, after ${after})`).toBe('unchanged');
   });
   it('8b. exit 1 when a step fails', async () => {
     const f = await folder(); await edit(f.dir, 'T03', j => { j.code = 'TRACK_OVERLAP'; });
