@@ -103,7 +103,7 @@ async function main() {
     const ref = option('--xapp-ref'), assets = option('--assets'), parallel = option('--parallel');
     if (!ref) throw Error(usage);
     const { createServer, createServerModuleRunner } = await import('vite');
-    const server = await createServer({ configFile: false, root: path.resolve(import.meta.dirname, '..'), logLevel: 'error', appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false } });
+    const server = await createServer({ configFile: false, root: path.resolve(import.meta.dirname, '..'), logLevel: 'error', appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true } });
     const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
     try {
       const { runG13 } = await runner.import<typeof import('./g13')>(path.join(import.meta.dirname, 'g13.ts'));
