@@ -177,6 +177,7 @@ function compare(a: Rgb, b: Rgb) {
 /** referencePixel of ffmpeg's yuv420p10le decode of source frame k (built as t14-review.spec.ts F13 l.150-155 does). */
 function hdrReference(file: string, k: number, transfer: 'pq' | 'hlg', w: number, h: number): Rgb {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${k})`, '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-'], { maxBuffer: 64 << 20 });
+  if (r.status !== 0) throw new Error(String(r.stderr));
   const raw = r.stdout as Buffer, Y = new Uint16Array(raw.buffer, raw.byteOffset, w * h), U = new Uint16Array(raw.buffer, raw.byteOffset + w * h * 2, w * h / 4), V = new Uint16Array(raw.buffer, raw.byteOffset + w * h * 2.5, w * h / 4);
   const rgb = new Uint8Array(w * h * 3); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = (y >> 1) * (w >> 1) + (x >> 1); referencePixel(Y[y * w + x], U[c], V[c], transfer).forEach((v, i) => { rgb[(y * w + x) * 3 + i] = Math.round(v * 255); }); }
   return { width: w, height: h, rgb };
@@ -201,6 +202,7 @@ test('F-15 E-AC-3 export: the exported audio RMS is within 1 dB of ffmpeg\'s dec
   const { id } = await setup(page, mkDoc([{ id: 'vid', from: 0, to: ms, sourceDuration: probeMs(file) }], { fps: 30, size: SIZE }), { vid: file }, 'T16a fixture', 480_000);
   const run = await runExport(page, id);
   completed(run);
+  expect(streams(run.file!).some(s => s.codec_type === 'audio'), 'the export has an audio stream').toBe(true);
   const out = monoPcm(run.file!), src = monoPcm(file), edge = Math.round(0.1 * 48000);
   // The span ends at the exported length − 0.1 s; a source decode shorter than that ends it there instead (rms() needs real samples).
   const end = Math.min(out.length - edge, src.length);

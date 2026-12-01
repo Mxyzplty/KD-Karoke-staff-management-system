@@ -6,7 +6,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { ffmpegAvailable, media } from '../media-fixtures';
-import { createProject, intents, setViewState, skipTour, TINY_PNG, watchIntents } from './t02-support';
+import { createProject, intents, notices, setViewState, skipTour, TINY_PNG, watchIntents } from './t02-support';
 import { liveDoc, undoEntries } from './t03-support';
 import { videoDoc } from './t15-support';
 
@@ -53,8 +53,10 @@ test('F-15 stock-video tile click, V1 empty and one clip on V2 ending at E: one 
   await page.getByRole('tab', { name: 'Videos', exact: true }).click(); await page.getByLabel('Search videos').fill('sea'); await page.getByLabel('Search videos').press('Enter');
   const tiles = page.getByRole('list', { name: 'Video results' }).getByRole('listitem'); await expect(tiles).toHaveCount(15);
   await tiles.first().getByRole('button').click();
+  await expect(notices(page)).toContainText('Video added to the project footage'); // download and store first, as t14-panels.spec.ts l.65
   await expect.poll(async () => (await liveDoc(page)).items.length).toBe(2);
   const doc = await liveDoc(page), added = doc.items.filter((i: any) => i.id !== 'onV2');
+  expect(doc.tracks.map((t: any) => t.id), 'no new track').toEqual(['v1', 'v2']);
   expect(added).toHaveLength(1); expect(added[0].trackId).toBe('v2'); near(added[0].display.from, E, 'new item start');
   expect(doc.items.filter((i: any) => i.trackId === 'v1')).toEqual([]);
   expect(await undoEntries(page)).toEqual([ADD]);
@@ -72,7 +74,7 @@ test('F-15 footage placement 19,999.78 → 49,999.78 → 89,999.78 ms: a 30 s th
   await footage.getByRole('button', { name: 'Add thirty.mp4 to the timeline' }).click();
   await expect.poll(async () => (await liveDoc(page)).items.length).toBe(2);
   let doc = await liveDoc(page); const first = doc.items.filter((i: any) => i.metadata?.assetId === a30);
-  expect(first).toHaveLength(1); expect(first[0].trackId).toBe('v1');
+  expect(first).toHaveLength(1); expect(first[0].trackId).toBe('v1'); expect(doc.tracks.map((t: any) => t.id), 'no new track').toEqual(['v1']);
   near(first[0].display.from, 19999.78, '30 s item start'); near(first[0].display.to, 49999.78, '30 s item end');
   expect(await undoEntries(page)).toEqual([ADD]);
   // The drop lands on the V1 lane at the x of 5 s (timeline.tsx msAt: (clientX − lanes left) / zoom).
@@ -89,7 +91,7 @@ test('F-15 footage placement 19,999.78 → 49,999.78 → 89,999.78 ms: a 30 s th
   expect(drop.intent).toMatchObject({ type: 'drop', trackId: 'v1', below: false, payload: { kind: 'assets', items: [{ assetId: a40 }] } }); expect(drop.outcome).toEqual({ ok: true });
   expect(Math.abs(drop.intent.timeMs - 5000), 'the drop time is 5 s, within one pixel').toBeLessThanOrEqual(1 / zoom);
   doc = await liveDoc(page); const second = doc.items.filter((i: any) => i.metadata?.assetId === a40);
-  expect(second).toHaveLength(1); expect(second[0].trackId).toBe('v1');
+  expect(second).toHaveLength(1); expect(second[0].trackId).toBe('v1'); expect(doc.tracks.map((t: any) => t.id), 'no new track').toEqual(['v1']);
   near(second[0].display.from, 49999.78, '40 s item start'); near(second[0].display.to, 89999.78, '40 s item end');
   expect(await undoEntries(page)).toEqual([ADD, ADD]);
 });
