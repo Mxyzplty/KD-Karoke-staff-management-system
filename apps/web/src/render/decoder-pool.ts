@@ -89,8 +89,10 @@ function insert(e: Entry) {
     entries.splice(entries.indexOf(old), 1); bytes -= old.bytes; old.bitmap.close(); decoderStats.evicted++;
   }
 }
-/** The source frame shown at source time `ms` if it is decoded already (synchronous, for the playback paint; not counted). */
-export function cachedFrame(key: string, ms: number): Frame | undefined {
+/** The source frame shown at source time `ms` if it is decoded already (synchronous, for the playback paint; not counted).
+ *  With a rotation, a key whose newest request had another one has nothing (T14 audit F-15-c, the playing path). */
+export function cachedFrame(key: string, ms: number, rotation?: number): Frame | undefined {
+  if (rotation !== undefined && rotations.get(key) !== rotation) return undefined;
   const hit = lookup(key, ms);
   if (hit) hit.used = ++clock;
   return hit;

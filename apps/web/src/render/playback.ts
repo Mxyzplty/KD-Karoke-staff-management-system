@@ -308,7 +308,7 @@ function decodeAhead(item: RecordData, m: ItemMedia, n: number, fps: number, end
     const ft = frameTime(k, fps);
     if (ft >= end) break;
     const ms = sourceTime(item, ft - item.display.from);
-    if (cachedFrame(m.ref.key, ms)) continue;
+    if (cachedFrame(m.ref.key, ms, m.ref.rotation)) continue;
     missing++; void decodeFrame(m.ref, ms).catch(() => {});
   }
   return missing;
@@ -318,7 +318,7 @@ const latest = new Map<string, { frame: Frame | 'failed'; ms: number }>(), infli
  *  mounted or parked at the start, so it comes from the decoder pool, with no drift entry (the clock is not its time). */
 const extended = (d: Draw) => d.local < 0 || d.local >= d.item.display.to - d.item.display.from;
 function poolPicture(d: Draw, m: ItemMedia): Source {
-  const id = d.item.id, fps = fpsOf(host!.doc()), hit = cachedFrame(m.ref.key, d.sourceMs), held = latest.get(id)?.frame;
+  const id = d.item.id, fps = fpsOf(host!.doc()), hit = cachedFrame(m.ref.key, d.sourceMs, m.ref.rotation), held = latest.get(id)?.frame;
   // The cache's LRU closes the bitmaps it evicts (width 0), which then draw nothing: such a frame is decoded again.
   if (held && held !== 'failed' && !held.bitmap.width) latest.delete(id);
   if (hit) latest.set(id, { frame: hit, ms: d.sourceMs });
@@ -365,7 +365,7 @@ function remapPicture(d: Draw, m: ItemMedia): Source | undefined {
  *  element never settles within ½ frame; without this the pool's offset grew to seconds (T15 notes, gate 3 drift). */
 function poolBehind(c: Clip, d: Draw, m: ItemMedia): boolean {
   const el = c.el, have = latest.get(d.item.id);
-  if (el.paused || el.seeking || el.readyState < 2 || !el.videoWidth || !have || have.frame === 'failed' || cachedFrame(m.ref.key, d.sourceMs)) return false;
+  if (el.paused || el.seeking || el.readyState < 2 || !el.videoWidth || !have || have.frame === 'failed' || cachedFrame(m.ref.key, d.sourceMs, m.ref.rotation)) return false;
   const expected = sourceTime(d.item, Math.max(0, paintClock - d.item.display.from)) / 1000, pool = Math.abs(have.frame.ts - expected);
   return pool > 1 / fpsOf(host!.doc()) && Math.abs(el.currentTime - expected) < pool;
 }
