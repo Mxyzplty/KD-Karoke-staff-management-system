@@ -50,9 +50,9 @@ function fixtureFiles(): string[] {
 }
 
 /** Only the long TextGrid words tier is needed; declared counts/ordinals prevent silent parse omissions. */
-function readUtterance(file: string): Utterance {
+function parseUtterance(file: string, text: string): Utterance {
   const source = path.relative(path.join(ROOT, 'extracted'), file).replaceAll('\\', '/');
-  const context = `R4 TextGrid ${source}`, text = readFileSync(file, 'utf8');
+  const context = `R4 TextGrid ${source}`;
   const parts = text.split(/^\s*item \[\d+\]:/m);
   const tiers = parts.slice(1).filter(tier => /^\s*name = "words"\s*$/m.test(tier));
   if (!text.startsWith('File type = "ooTextFile"') || !/^Object class = "TextGrid"\s*$/m.test(text) || tiers.length !== 1)
@@ -81,8 +81,20 @@ function readUtterance(file: string): Utterance {
   return { ...span, source, chapter: path.posix.dirname(source), words, intervals };
 }
 
-let loaded: Utterance[] | undefined;
-const corpus = () => loaded ??= fixtureFiles().map(readUtterance);
+async function loadUtterances(
+  files: readonly string[],
+  read: (file: string) => Promise<string> = async file => readFileSync(file, 'utf8'),
+): Promise<Utterance[]> {
+  const utterances: Utterance[] = [];
+  for (const file of files) utterances.push(parseUtterance(file, await read(file)));
+  return utterances;
+}
+
+let loaded: Promise<Utterance[]> | undefined;
+const corpus = () => loaded ??= loadUtterances(fixtureFiles()).catch(error => {
+  loaded = undefined;
+  throw error;
+});
 
 /** Exhaustive checks with a first counterexample, avoiding millions of Vitest assertion objects. */
 function checkGrid(input: Word[], options: ChunkOptions, label: string, spans: Map<string, Span>): number {
@@ -128,8 +140,8 @@ describe.skipIf(!available)('T09 F-A LibriSpeech test-clean: 100% external word-
     expect(fixtureFiles()).toHaveLength(EXPECTED.utterances);
   });
 
-  it('R2 + R4: every utterance at all 80 options preserves occurrences, limits, sources and raw timings', () => {
-    const utterances = corpus();
+  it('R2 + R4: every utterance at all 80 options preserves occurrences, limits, sources and raw timings', async () => {
+    const utterances = await corpus();
     let grids = 0, chunks = 0;
     for (const utterance of utterances) {
       const spans = new Map([[utterance.source, utterance]]);
@@ -143,9 +155,9 @@ describe.skipIf(!available)('T09 F-A LibriSpeech test-clean: 100% external word-
     console.log(`[T09 F-A R2] ${utterances.length} utterances, ${grids} grids, ${chunks} chunks; no sampling`);
   });
 
-  it('R3 + R4: every chapter at all 80 options, cumulative utterance offsets and source hard breaks', () => {
+  it('R3 + R4: every chapter at all 80 options, cumulative utterance offsets and source hard breaks', async () => {
     const chapters = new Map<string, Utterance[]>();
-    for (const utterance of corpus()) {
+    for (const utterance of await corpus()) {
       const group = chapters.get(utterance.chapter) ?? [];
       group.push(utterance); chapters.set(utterance.chapter, group);
     }
@@ -172,9 +184,10 @@ describe.skipIf(!available)('T09 F-A LibriSpeech test-clean: 100% external word-
     console.log(`[T09 F-A R3] ${chapters.size} chapters, ${sources} sources, ${grids} grids, ${chunks} chunks; no sampling`);
   });
 
-  it('R4: all source intervals are finite, ordered and in range; silence and unknown labels are accounted for', () => {
+  it('R4: all source intervals are finite, ordered and in range; silence and unknown labels are accounted for', async () => {
+    const utterances = await corpus();
     let words = 0, silence = 0, unknown = 0;
-    for (const utterance of corpus()) {
+    for (const utterance of utterances) {
       const context = `R4 dataset timing ${utterance.source}`;
       if (utterance.startMs !== 0 || !Number.isFinite(utterance.endMs) || utterance.endMs <= 0)
         fail(context, `invalid utterance range ${utterance.startMs}..${utterance.endMs}`);
@@ -190,7 +203,48 @@ describe.skipIf(!available)('T09 F-A LibriSpeech test-clean: 100% external word-
       }
     }
     expect({ words, silence, unknown }).toEqual({ words: EXPECTED.words, silence: EXPECTED.silence, unknown: EXPECTED.unknown });
-    expect(corpus().reduce((sum, utterance) => sum + utterance.words.length, 0)).toBe(words);
+    expect(utterances.reduce((sum, utterance) => sum + utterance.words.length, 0)).toBe(words);
     console.log(`[T09 F-A R4] ${words} nonempty occurrences retained (including ${unknown} <unk>); skipped non-word labels: empty silence=${silence}; other labels skipped=0`);
   });
+});
+
+it('T09 TextGrid reader starts four reads before waiting and keeps source order', async () => {
+  const sources = ['001', '002', '003', '004', '005'].map(id => `test-clean/example/${id}.TextGrid`);
+  const paths = sources.map(source => path.join(ROOT, 'extracted', source));
+  const text = [
+    'File type = "ooTextFile"',
+    'Object class = "TextGrid"',
+    'xmin = 0',
+    'xmax = 1',
+    'item [1]:',
+    'class = "IntervalTier"',
+    'name = "words"',
+    'xmin = 0',
+    'xmax = 1',
+    'intervals: size = 1',
+    'intervals [1]:',
+    'xmin = 0',
+    'xmax = 1',
+    'text = "word"',
+  ].join('\n');
+  const started: string[] = [];
+  let releaseReads!: () => void;
+  const readsHeld = new Promise<void>(resolve => { releaseReads = resolve; });
+  const pending = loadUtterances(paths, async file => {
+    started.push(file);
+    await readsHeld;
+    return text;
+  });
+  const startedWhileHeld = started.slice();
+  releaseReads();
+  const utterances = await pending;
+
+  expect(startedWhileHeld).toEqual(paths.slice(0, 4));
+  expect(started).toEqual(paths);
+  expect(utterances.map(utterance => utterance.source)).toEqual(sources);
+  const failure = new Error('TextGrid read failed');
+  await expect(loadUtterances(paths, async file => {
+    if (file === paths[0]) throw failure;
+    return text;
+  })).rejects.toBe(failure);
 });
