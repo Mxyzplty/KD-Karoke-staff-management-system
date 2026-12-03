@@ -5,6 +5,7 @@
 // The 22 Oct timing-contract amendment distinguishes raw chunkWords holds from caller item-end clipping:
 // raw end = last word end + 500 ms, capped only by the next chunk of the SAME source (not the item/range end).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { chunkWords } from '../apps/web/src/captions/chunker';
@@ -83,10 +84,18 @@ function parseUtterance(file: string, text: string): Utterance {
 
 async function loadUtterances(
   files: readonly string[],
-  read: (file: string) => Promise<string> = async file => readFileSync(file, 'utf8'),
+  read: (file: string) => Promise<string> = file => readFile(file, 'utf8'),
 ): Promise<Utterance[]> {
   const utterances: Utterance[] = [];
-  for (const file of files) utterances.push(parseUtterance(file, await read(file)));
+  const readLimit = 4;
+  for (let offset = 0; offset < files.length; offset += readLimit) {
+    const group = files.slice(offset, offset + readLimit);
+    const contents = await Promise.allSettled(group.map(read));
+    for (const [index, result] of contents.entries()) {
+      if (result.status === 'rejected') throw result.reason;
+      utterances.push(parseUtterance(group[index], result.value));
+    }
+  }
   return utterances;
 }
 
