@@ -55,6 +55,11 @@ export const ASSET_CACHES = ['thumbnails', 'waveforms', 'preparations', 'transcr
  *  (vendor behaviour, not verified), so the libav path is NOT in the inventory: it fails the gate as unsupported. probe.ts:214 (exifr)
  *  is for images only. */
 export const IMPORT_INVENTORY = ['/src/store/database.ts', '/src/store/model.ts', '/src/store/media.ts', '/src/media/codes.ts', '/src/media/files.ts', '/src/media/locks.ts', '/src/media/sha256.ts', '/src/media/probe.ts', '/src/media/bigtiff.ts', '/src/media/heif.ts'] as const;
+/** The /@fs/ prefix under which Vite serves this repo's files outside its root 'apps/web' (vite.config.ts:33), as #7b run1 saw it
+ *  (27 Nov): '/@fs/' + the repo root, taken at run time from this module's location (as MANIFEST below), with forward slashes, an
+ *  upper-case drive letter and no leading or trailing slash. The Linux form (a POSIX root drops its leading slash) is NOT verified:
+ *  #7b runs only on Windows. A root with characters that a URL path percent-encodes would not match, and fails the gate closed. */
+export const REPO_FS_PREFIX = `/@fs/${fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').replace(/^[a-z]:/, d => d.toUpperCase())}`;
 /** Pre-bundled bare imports (vite.config.ts:33 optimizeDeps.include has mediabunny). The deps file names under Vite 8.3.5 are NOT
  *  verified: an unexpected name fails the gate closed, and then this list needs a reviewed revision, never a silent widening. */
 const DEP = /^\/node_modules\/\.vite\/deps\/(mediabunny\.js|chunk-[\w-]+\.js)$/;
