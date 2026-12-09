@@ -13,7 +13,9 @@ import { completed, decodeRgba, mkDoc, runExport, setup } from './t16a-support';
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the source clip');
 test.setTimeout(120_000);
 test.beforeEach(async ({ page }) => { await skipTour(page); });
-test.use({ channel: 'chromium', launchOptions: { args: ['--enable-unsafe-webgpu'] } });
+// T16_GPU=1 (set only by the R28 GPU kit): the confirmed GPU launch, gpu-probe project probe-spec-args as recorded (headed, its three args, no channel); the t12-oracle.spec.ts l.15 pattern. Unset: as before.
+const gpu = process.env.T16_GPU === '1';
+test.use(gpu ? { headless: false, launchOptions: { args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--force_high_performance_gpu'] } } : { channel: 'chromium', launchOptions: { args: ['--enable-unsafe-webgpu'] } });
 
 test.describe('R28 / O10 device loss', () => {
   // The default test Chromium has no WebGPU: this group runs the browser as t10-render-webgpu.spec.ts does and skips when the page's effect
@@ -23,6 +25,9 @@ test.describe('R28 / O10 device loss', () => {
     const doc = mkDoc([{ id: 'fx', type: 'image', from: 0, to: 3000, effects: [grayscale()] }], { fps: 30, size: { width: 160, height: 90 } });
     const { id } = await setup(page, doc, { fx: media('pattern.png') });
     const probe = await page.evaluate(async () => { const e = '/src/render/effects.ts', fx = await import(e); return { backend: await fx.setEffectsBackend('auto') as string | null, refusal: fx.webgpuRefusal() as string | null }; });
+    // T16_GPU=1: the row's own adapter, requestAdapter() with no options (as effects.ts l.63), recorded before the skip as annotation 'gpu-adapter'; never thrown.
+    const adapter = gpu ? await page.evaluate(async () => { try { const a = await (navigator as unknown as { gpu?: { requestAdapter(): Promise<{ info?: { vendor?: string; architecture?: string } } | null> } }).gpu?.requestAdapter(); return a ? { vendor: a.info?.vendor ?? null, architecture: a.info?.architecture ?? null } : { error: a === undefined ? 'no navigator.gpu' : 'no adapter' }; } catch (e) { return { error: String(e) }; } }) : null;
+    if (adapter) test.info().annotations.push({ type: 'gpu-adapter', description: JSON.stringify(adapter) });
     test.skip(probe.backend !== 'webgpu', `the effect stage does not run on WebGPU here (backend ${probe.backend}, refusal ${probe.refusal})`);
     const hook = `
       const f = '/src/render/effects.ts', fx = await import(f);
