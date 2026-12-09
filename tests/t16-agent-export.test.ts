@@ -15,7 +15,7 @@ vi.mock('../apps/web/src/settings/meter', () => ({ countExport: () => undefined 
 // The real editor job store is read through useExportJob; useSyncExternalStore has no server snapshot, so read the client one.
 vi.mock('react', async importOriginal => ({ ...(await importOriginal<typeof import('react')>()), useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
 
-import { validate } from '../apps/helper/src/schemas';
+import { TOOLS, validate } from '../apps/helper/src/schemas';
 import { BACKGROUND_WARNING, CANCELLED_ERROR, NO_PROJECT_OPEN, START_MESSAGE, exportProject, exportStatus, xappTime } from '../apps/web/src/agent/export';
 import { Executor } from '../apps/web/src/agent/executor';
 import type { Call } from '../apps/web/src/agent/executor';
@@ -49,6 +49,14 @@ describe('schema (helper validate)', () => {
   it('contract l.443–446 (3 params only): filename passes; bitrate, range and any extra field are refused ADDITIONALPROPERTIES', () => {
     expect(validate('exportProject', { filename: 'My Cut' })).toBeNull();
     for (const extra of ['bitrate', 'range', 'extra']) expect(validate('exportProject', { [extra]: 1 }), extra).toMatchObject({ code: 'INVALID_TOOL_INPUT', details: { errors: [{ path: `$.${extra}`, code: 'ADDITIONALPROPERTIES' }] } });
+  });
+  it('contract l.443–445 as corrected (lane A ruling, 28 Nov): each description names the real default; filename research 5.8 §4, never the project title; format and resolution Author, 14 Nov (last-used.ts:1-4, 31-33)', () => {
+    const props = TOOLS.find(t => t.name === 'exportProject')?.inputSchema.properties as Record<string, { description?: string }>;
+    expect({ filename: props.filename.description, format: props.format.description, resolution: props.resolution.description }).toEqual({
+      filename: 'Name without extension (default: the name given to the last export started in this page load, else export_<ms>; never the project title)',
+      format: 'Container (default: the container of the last export started in this page load, else mp4)',
+      resolution: 'Output size (default: the size of the last export started in this page load, else original)',
+    });
   });
   it('contract l.488: getExportStatus requires renderId', () => {
     expect(validate('getExportStatus', {})).toMatchObject({ code: 'INVALID_TOOL_INPUT', details: { errors: [{ path: '$.renderId', code: 'REQUIRED' }] } });
