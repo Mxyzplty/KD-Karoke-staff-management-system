@@ -48,7 +48,7 @@ function mk() {
 afterEach(async () => { for (const s of opened.splice(0)) await s.close(); });
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 /** Real upload + attach through the product store, as uploadAsset does in the page (t15-support.ts:34-40). */
-async function upload(store: ProjectStore, projectId: string, bytes: Uint8Array, name: string, type = 'video/mp4') {
+async function upload(store: ProjectStore, projectId: string, bytes: Uint8Array<ArrayBuffer>, name: string, type = 'video/mp4') {
   const a = await store.upload(new File([bytes], name, { type })); await store.attach(projectId, a.id); return a.id;
 }
 const MANIFEST_MD = fileURLToPath(new URL('../fixtures/Cutframe test fixtures (C).md', import.meta.url));
