@@ -67,6 +67,7 @@ describe('T16 post-encode integrity check (ticket oracle: T16 / G-03)', () => {
   it('with durationS the expected count is ceil(duration × fps)', async () => {
     expect(expectedFrames(1.001, 30)).toBe(31);
     expect(expectedFrames(1, 30)).toBe(30);
+    expect(expectedFrames(8.3, 30)).toBe(250); // 8.3 × 30 = 249.00000000000003: no slack, as Xapp (lane R RC 12.2; review r4 R4-3)
     const { decode } = okDecode();
     await expect(verifyOutput(await fakeMp4(30), { frames: 99, fps: 30, durationS: 1, decode })).resolves.toBeUndefined();
     await expect(verifyOutput(await fakeMp4(30), { frames: 99, fps: 30, durationS: 1.001, decode })).rejects.toMatchObject({ code: 'ENCODE_ERROR', message: expect.stringContaining('expected 31') });

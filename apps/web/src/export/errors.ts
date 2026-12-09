@@ -68,7 +68,8 @@ export function classifyExportError(error: unknown): ExportFailure {
   const name = typeof e?.name === 'string' ? e.name : '', text = typeof e?.message === 'string' ? e.message : String(error);
   const i = EXPORT_FAILURES.findIndex(r => r.code === code);
   const row = i < 0 ? EXPORT_FAILURES.find(r => r.match?.(name, text)) ?? UNKNOWN : EXPORT_FAILURES[i > OOM && EXPORT_FAILURES[OOM].match!(name, text) ? OOM : i];
-  // Review r3 R3-4: the detail is the error's message, or a thrown string; any other throwable has none ("[object Object]" is not shown).
-  const detail = typeof e?.message === 'string' ? e.message : typeof error === 'string' ? error : '';
+  // Review r3 R3-4 / r4 R4-2: the detail is the throwable's string message, as Xapp reads error.message; anything else, a thrown string
+  // included, has none ("[object Object]" is not shown).
+  const detail = typeof e?.message === 'string' ? e.message : '';
   return { code: row.code, category: row.category, kind: row.kind, message: row.text, detail, ...(error instanceof ExportError && error.data ? { data: error.data } : {}) };
 }

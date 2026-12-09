@@ -41,7 +41,7 @@ test('B9 dialog: choosing WebM changes the format note, the footer and the filen
   await f.format.selectOption('webm');
   await expect(f.format.locator('option:checked')).toHaveText('WebM');
   await expect(note).toHaveText(WEBM_NOTE); await expect(d.getByText(MP4_NOTE, { exact: true })).toHaveCount(0);
-  await expect(est).toHaveText('WEBM · ~50 MB'); // the footer uppercases the format (lane R s4) await expect(f.filename).toHaveAttribute('placeholder', `${TITLE}.webm`);
+  await expect(est).toHaveText('WEBM · ~50 MB'); await expect(f.filename).toHaveAttribute('placeholder', `${TITLE}.webm`); // the footer uppercases the format (lane R s4)
   expect(await shown(page)).toEqual({ preset: 'instagram', resolution: '1080p', bitrate: '20', slider: '20' }); // the format changes nothing else
   await f.filename.fill('Other'); await expect(f.filename).toHaveAttribute('placeholder', `${TITLE}.webm`); await expect(f.filename).toHaveValue('Other');
   await f.format.selectOption('mp4');

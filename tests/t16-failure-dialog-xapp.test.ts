@@ -113,9 +113,10 @@ describe('the body text (lane A, 07:58)', () => {
     user('u-2'); await end('u-2', failure('UNKNOWN', ''));
     expect(text(dialog())).toContain('Export failed. Please try again.');
   });
-  // Review r3 R3-4 (lane C): a non-Error throwable showed String(error), e.g. "[object Object]".
+  // Review r3 R3-4 (lane C): a non-Error throwable showed String(error), e.g. "[object Object]". Review r4 R4-2: a thrown string has no
+  // .message, so it gets the fallback too (Xapp reads error.message; getExportStatus says 'Unknown error').
   it.each([
-    ['a thrown non-empty string shows the string', 'the muxer gave up', 'the muxer gave up'],
+    ['a thrown non-empty string gets the fallback (R4-2)', 'the muxer gave up', 'Export failed. Please try again.'],
     ['a thrown object gets the fallback, not "[object Object]"', { reason: 'x' }, 'Export failed. Please try again.'],
     ['a thrown number gets the fallback', 42, 'Export failed. Please try again.'],
     ['a thrown empty string gets the fallback', '', 'Export failed. Please try again.'],
@@ -124,6 +125,18 @@ describe('the body text (lane A, 07:58)', () => {
     user('u-4'); await end('u-4', { status: 'failed', error: classifyExportError(thrown) });
     const p = /<p data-testid="export-error"[^>]*>([^<]*)<\/p>/.exec(dialog())?.[1];
     expect(p).toBe(shown);
+  });
+  // Lane R (C l.11464 yfe @41313): a thrown string is still classified by its own text; only its detail is gone (R4-2). An object's string
+  // message shows for UNKNOWN only (the D26 pick); a known code shows its fixed text.
+  it.each([
+    ['a thrown string that matches a pattern gets that code\'s fixed text', 'the render timed out', 'TIMEOUT'],
+    ['an object with a string message and no code: UNKNOWN shows the message', { message: 'worker said no' }, 'UNKNOWN'],
+    ['an object with a known code and a message: the code\'s fixed text', { code: 'ENCODE_ERROR', message: 'raw encoder text' }, 'ENCODE_ERROR'],
+  ])('%s (lane R, R4-2)', async (_, thrown, code) => {
+    user('u-5'); await end('u-5', { status: 'failed', error: classifyExportError(thrown) });
+    const m = /<p data-testid="export-error" data-code="([^"]*)"[^>]*>([^<]*)<\/p>/.exec(dialog());
+    expect(m?.[1]).toBe(code);
+    expect(m?.[2]).toBe(code === 'UNKNOWN' ? 'worker said no' : classifyExportError(Object.assign(new Error('x'), { code })).message);
   });
   it('a known code keeps its §12 text, not the original text', async () => {
     user('u-3'); await end('u-3', failure('ENCODE_ERROR', 'raw encoder text'));
