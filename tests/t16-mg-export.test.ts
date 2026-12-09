@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// T16 W9 MG export (graphic.ts, mg/cache.ts, mg/frames.ts graphicCache, pipeline.ts wiring), the parts that need no browser.
+// T16 W9 MG export (graphic.ts, mg/cache.ts, mg/frames.ts graphicCache), the parts that need no browser.
+// The pipeline.ts wiring (frame retry, one source at a time, graphicRetries, 'capture') is t16-mg-frame-retry.test.ts.
 // Oracles:
 //   "T16 R21 (T08 notes, master plan §1b)" = a frame whose graphic still fails after T08's retry is drawn once more, its sources
 //                     one at a time; only MG_RENDER_FAILED is retried, a second failure fails the export, any other error at once
 //   "master plan §1b" = the MG frame cache holds <= 64 MB, evicted oldest first, and the export reports its peak
 //   "T08 renderAgain" = a capture render asked again once on MG_WATCHDOG (static only on a preview frame)
-import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { ExportError } from '../apps/web/src/export/errors';
 import { graphicBitmap, graphicFaults, oneAtATime, withGraphicRetry } from '../apps/web/src/export/graphic';
@@ -162,11 +162,5 @@ describe('capture purpose (T08 renderAgain)', () => {
     let n = 0;
     expect(await renderWithRetry(async () => { if (n++ === 0) throw new MotionGraphicError('MG_WATCHDOG', 't'); return 'ok'; }, 'capture')).toBe('ok');
     expect(n).toBe(2);
-  });
-  it('pipeline source text (no browser): drawSource passes \'capture\' to graphicPicture, and the frame loop wraps sources in withGraphicRetry', () => {
-    const src = readFileSync(new URL('../apps/web/src/export/pipeline.ts', import.meta.url), 'utf8');
-    expect(src).toContain("graphicPicture(store, d, 'capture', graphicBitmap)");
-    expect(src).toContain('withGraphicRetry(');
-    expect(src).toContain('oneAtATime(draws, source)');
   });
 });
