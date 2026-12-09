@@ -64,17 +64,19 @@ test('A12 the filename placeholder is "<project title>.mp4" and the field starts
   await f.filename.fill('Other'); await expect(f.filename).toHaveAttribute('placeholder', 'Summer Cut.mp4'); // typing does not change the hint
 });
 
-test('A12 the typed name is the downloaded file name, and a blank one gives "<project title>.mp4" (provisional: OQ8, D57; observed as the download, startExport is not stubbed)', async ({ page }) => {
+test('A12 the typed name is the downloaded file name, and a blank one gives "<project title>.mp4" (provisional: OQ8, D57; observed on the Download Video link, startExport is not stubbed)', async ({ page }) => {
   // A text-only 2 s doc: no media asset to read, so the real export can run. Not run here: if the encoder is unavailable in the runner,
   // the download never arrives and this test is the one to look at first.
   const doc = richDoc({ duration: 2000, items: richDoc().items.filter(i => i.id === 'title').map(i => ({ ...i, display: { from: 0, to: 2000 }, trim: { from: 0, to: 2000 } })), markers: [] });
   for (const [typed, expected] of [['My Export', 'My Export.mp4'], ['', 'Plain Title.mp4']] as const) {
     await openDialog(page, doc, 'Plain Title'); const f = field(page);
     if (typed) await f.filename.fill(typed);
-    const download = page.waitForEvent('download', { timeout: 60_000 });
+    // W5: nothing downloads by itself; the file is offered by the "Download Video" link of the "Rendering Success!" dialog (part 3 §44.8).
     await dialogOf(page).getByRole('button', { name: 'Export', exact: true }).click();
     await expect(dialogOf(page)).toHaveCount(0);
-    expect((await download).suggestedFilename()).toBe(expected);
+    const success = page.getByRole('dialog', { name: 'Rendering Success!' }); await expect(success).toBeVisible({ timeout: 60_000 });
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), success.getByRole('link', { name: 'Download Video' }).click()]);
+    expect(download.suggestedFilename()).toBe(expected);
   }
 });
 

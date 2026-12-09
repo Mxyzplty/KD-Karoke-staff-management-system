@@ -8,6 +8,7 @@ import { StoreError } from '../store/model';
 import { classifyExportError, ExportError } from './errors';
 import type { ExportFailure } from './errors';
 import { verifyOutput } from './integrity';
+import { exportRecord, recordExport } from './job';
 import { runExport } from './pipeline';
 import type { ExportOptions, ExportResult, Progress } from './pipeline';
 
@@ -37,7 +38,11 @@ export function startExport(options: ExportOptions & { format?: ExportFormat; pr
     // a caller of runExport directly gets an unchecked result.
     async result => { await verifyOutput(result.blob, { frames: result.frames, fps: result.fps }); return result; },
   ).then(
-    result => { state.status = 'completed'; state.result = result; state.downloadUrl = URL.createObjectURL(result.blob); countExport(); return state; },
+    async result => {
+      // Every finished export is recorded in Library → Exports (ticket l.185, T16 W5); a failed write never fails the export.
+      await recordExport(options.store, exportRecord(id, projectKey, options.title ?? '', result, new Date())).catch(e => console.warn('Export record not saved', e));
+      state.status = 'completed'; state.result = result; state.downloadUrl = URL.createObjectURL(result.blob); countExport(); return state;
+    },
     // An aborted job fails as its abort reason (USER_CANCELLED, SUPERSEDED), also when a hung decode then times out.
     e => { state.status = 'failed'; state.error = classifyExportError(controller.signal.aborted ? controller.signal.reason : e); return state; },
   ).finally(() => { if (active.get(projectKey) === id) active.delete(projectKey); });

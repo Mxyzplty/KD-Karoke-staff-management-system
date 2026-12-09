@@ -5,13 +5,15 @@ import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { projectStore } from '../store/database';
 import type { ProjectDocument } from '../store/model';
-import { awaitExport, startExport } from '../export';
+import { startExport } from '../export';
+import { durationLabel } from '../export/job';
+import { trackExport } from './export-job';
 import {
   MIN_BITRATE, PRESETS, RESOLUTIONS, RANGE_STEP, applyPreset, bitrateCap, defaultFilename, defaultSettings, estimateLabel, isWholeRange,
   outputDimensions, rangeKeyDelta, setBitrate, setEnd, setResolution, setStart,
 } from '../export/settings';
 import type { ExportSettings, PresetId, Resolution } from '../export/settings';
-import { Dialog, notify } from '../ui';
+import { Dialog } from '../ui';
 
 export const RESOLUTION_NAMES: Record<Resolution, string> = { '4k': '4K', '1440p': '1440p', original: 'Original', '1080p': '1080p', '720p': '720p', '480p': '480p' };
 /** Third part of a preset's subtitle. YouTube Shorts has none: Xapp's "60fps ready" is cosmetic (the output follows the timeline's
@@ -25,10 +27,7 @@ export const FORMAT_LABEL = { name: 'MP4', note: 'H.264 · Best compatibility' }
 
 const dims = (d: { width: number; height: number }) => `${d.width}×${d.height}`;
 /** m:ss.d (the range readout, findings l.118). */
-export function clock(seconds: number): string {
-  const t = Math.round(seconds * 10), m = Math.floor(t / 600), s = (t % 600) / 10;
-  return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
-}
+export const clock = durationLabel;
 /** Preset subtitle: the resolution and bitrate come from the preset itself. */
 export const presetSubtitle = (id: PresetId, fps: number): string => {
   const p = PRESETS.find(x => x.id === id)!;
@@ -53,15 +52,9 @@ export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; titl
   };
   const run = () => {
     const range = whole ? undefined : { startS: s.start, endS: s.end };
-    const id = startExport({ store: projectStore, doc, title, filename: s.filename, resolution: s.resolution, bitrate: s.bitrate * 1_000_000, range });
+    const job = trackExport(title);
+    job.start(startExport({ store: projectStore, doc, title, filename: s.filename, resolution: s.resolution, bitrate: s.bitrate * 1_000_000, range, onProgress: job.progress }));
     close();
-    notify('Export started.');
-    void awaitExport(id).then(st => {
-      if (st.status === 'completed' && st.downloadUrl && st.result) {
-        const a = document.createElement('a'); a.href = st.downloadUrl; a.download = st.result.filename; a.click();
-        notify(`Export finished: ${st.result.filename}`);
-      } else if (st.error) notify(`Export failed: ${st.error.message}`);
-    });
   };
   return <Dialog title="Export Video" close={close}>
     <div className="export-dialog">
