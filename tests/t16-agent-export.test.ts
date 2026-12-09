@@ -20,7 +20,7 @@ import { BACKGROUND_WARNING, CANCELLED_ERROR, NO_PROJECT_OPEN, START_MESSAGE, ex
 import { Executor } from '../apps/web/src/agent/executor';
 import type { Call } from '../apps/web/src/agent/executor';
 import { READ_ONLY, SERVED_TOOLS, TIMELINE_GATED } from '../apps/web/src/agent/protocol';
-import { awaitExport, cancelExport, classifyExportError, startExport } from '../apps/web/src/export/index';
+import { awaitExport, cancelExport, startExport } from '../apps/web/src/export/index';
 import { trackExport, useExportJob } from '../apps/web/src/editor/export-job';
 import { ExportError } from '../apps/web/src/export/errors';
 import { StoreError } from '../apps/web/src/store/model';
@@ -157,9 +157,8 @@ describe('exportStatus over a real job (stored G-13, RC 5.7 §2; contract l.491,
     run.mockRejectedValue(err);
     const other = exportProject({ doc: mkDoc(), store }, {}) as unknown as { renderId: string };
     await awaitExport(other.renderId); await flush();
-    const text = classifyExportError(err).message;
-    expect((exportStatus({ renderId: other.renderId }) as unknown as { error: string }).error).toBe(text.slice(0, 500));
-    expect(text).not.toBe('Export cancelled');
+    // Xapp client (C l.11464): the original message, not the failure dialog text (t16-agent-export-failed.test.ts).
+    expect((exportStatus({ renderId: other.renderId }) as unknown as { error: string }).error).toBe('encoder died');
   });
   it('stored G-13: completed has the 9 keys: blob URL, error null, integer size, frames/fps seconds, "WxH", completedAt', async () => {
     const { renderId } = exportProject({ doc: mkDoc(), store }, {}) as unknown as { renderId: string };
@@ -176,13 +175,12 @@ describe('exportStatus over a real job (stored G-13, RC 5.7 §2; contract l.491,
     await awaitExport(renderId); await flush();
     expect((exportStatus({ renderId }) as unknown as { durationSeconds: number }).durationSeconds).toBe(Number((100 / 30).toPrecision(15)));
   });
-  it('stored G-13: failed is still success:true; error is the failure text cut to 500; URL, size, duration null; resolution still the preset; no code', async () => {
-    const err = new ExportError('ENCODE_ERROR', 'encoder died');
+  it('stored G-13: failed is still success:true; error is the original message cut to 500 (Xapp client C l.11464); URL, size, duration null; resolution still the preset; no code', async () => {
+    const text = 'x'.repeat(600), err = new ExportError('ENCODE_ERROR', text);
     run.mockRejectedValue(err);
     const { renderId } = exportProject({ doc: mkDoc(), store }, { resolution: '720p' }) as unknown as { renderId: string };
     await awaitExport(renderId); await flush();
-    const st = exportStatus({ renderId }), text = classifyExportError(err).message;
-    expect(text.length).toBeGreaterThan(50);
+    const st = exportStatus({ renderId });
     expect(Object.keys(st).sort()).toEqual([...KEYS].sort());
     expect(st).toEqual({ success: true, status: 'failed', downloadUrl: null, error: text.slice(0, 500), fileSizeBytes: null, durationSeconds: null, resolution: '720p', startedAt: expect.stringMatching(ISO), completedAt: expect.stringMatching(ISO) });
     expect(st).not.toHaveProperty('code');
@@ -220,7 +218,7 @@ describe('exportProject drives the editor job UI (RC 5.7 §3)', () => {
     const start = vi.fn((_o: unknown) => { calls.push('start'); return 'render_t'; });
     exportProject({ doc: mkDoc(), store, start: start as never, track }, { filename: 'Reel' });
     expect(calls).toEqual(['track(Reel)', 'start', 'job.start(render_t)']);
-    expect(track).toHaveBeenCalledTimes(1); expect(track).toHaveBeenCalledWith('Reel');
+    expect(track).toHaveBeenCalledTimes(1); expect(track).toHaveBeenCalledWith('Reel', expect.any(Function)); // the dialog's retry (t16-agent-export-retry.test.ts)
     expect((start.mock.calls[0][0] as { title: string }).title).toBe('Reel');
     expect((start.mock.calls[0][0] as { onProgress: unknown }).onProgress).toBe(onProgress);
     expect(jobStart).toHaveBeenCalledTimes(1); expect(jobStart).toHaveBeenCalledWith('render_t');

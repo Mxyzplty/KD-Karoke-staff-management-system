@@ -181,6 +181,53 @@ test('B7 / R1 after success Library → Exports has a row with the file name and
   expect(download.suggestedFilename()).toBe('Reel Two.mp4');
 });
 
+// Review r2 N2: Library → Exports follows releases (export/index.ts watchExports), and a click on a link that went stale before the
+// list re-rendered is cancelled (library.tsx ExportsList onClick re-reads getExportStatus). The stale click is made in the same task as
+// the release, so the list cannot have re-rendered in between; a window listener (after React's root listener) reads defaultPrevented.
+test('B7 / N2 two exports of one project: Library → Exports shows the newer with a live link, the older "File not kept in this tab" without the revoked URL, and a click on a link released under the list is cancelled with no download (review r2 N2; D26 lane C, F9)', async ({ page }) => {
+  await openEditor(page, textDoc(2000), TITLE);
+  const exportAs = async (name: string) => {
+    await startFromDialog(page, name); await expect(successOf(page)).toBeVisible({ timeout: 90_000 });
+    const href = await successOf(page).getByRole('link', { name: 'Download Video' }).getAttribute('href'); expect(href).toMatch(/^blob:/);
+    await successOf(page).getByRole('button', { name: 'Close', exact: true }).click(); await expect(successOf(page)).toHaveCount(0);
+    return href!;
+  };
+  const oldUrl = await exportAs('Hold One'), newUrl = await exportAs('Hold Two');
+  const ids = await page.evaluate(async () => { const s = '/src/store/database.ts', j = '/src/export/job.ts'; const { projectStore } = await import(s), { listExports } = await import(j);
+    return Object.fromEntries((await listExports(projectStore)).map((r: { filename: string; renderId: string }) => [r.filename, r.renderId])) as Record<string, string>; });
+  expect(Object.keys(ids).sort()).toEqual(['Hold One.mp4', 'Hold Two.mp4']);
+  // F9: the second completion released the first (same project), and the agent row agrees.
+  expect(await agentRow(page, ids['Hold One.mp4'])).toMatchObject({ status: 'completed', downloadUrl: null });
+  expect(await agentRow(page, ids['Hold Two.mp4'])).toMatchObject({ status: 'completed', downloadUrl: newUrl });
+
+  await page.getByRole('button', { name: 'Back to home' }).click(); await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Library' }).click();
+  await page.getByRole('tab', { name: 'Exports', exact: true }).click();
+  const list = page.locator('[aria-label="Exports"]'), rowOf = (name: string) => list.locator('article').filter({ hasText: name });
+  await expect(rowOf('Hold One.mp4')).toContainText('File not kept in this tab'); await expect(rowOf('Hold One.mp4').getByRole('link')).toHaveCount(0);
+  await expect(page.locator(`a[href="${oldUrl}"]`)).toHaveCount(0); // the revoked URL is offered nowhere
+  const live = rowOf('Hold Two.mp4').getByRole('link', { name: 'Download', exact: true });
+  await expect(live).toHaveAttribute('href', newUrl);
+  let downloads = 0; page.on('download', () => { downloads++; });
+  const [download] = await Promise.all([page.waitForEvent('download'), live.click()]);
+  expect(download.suggestedFilename()).toBe('Hold Two.mp4'); expect(downloads).toBe(1);
+
+  // Release the live export and click its link in the same task: the rendered href is now revoked.
+  const stale = await page.evaluate(async id => {
+    const e = '/src/export/index.ts', ex = await import(e);
+    const a = [...document.querySelectorAll<HTMLAnchorElement>('[aria-label="Exports"] a.export-download')].find(x => x.download === 'Hold Two.mp4')!;
+    let prevented: boolean | null = null;
+    const seen = (ev: MouseEvent) => { prevented = ev.defaultPrevented; ev.preventDefault(); }; // after React's handler; never navigates
+    window.addEventListener('click', seen);
+    const href = a.href; ex.releaseExport(id); a.click();
+    window.removeEventListener('click', seen);
+    return { href, prevented, url: (ex.getExportStatus(id).downloadUrl ?? null) as string | null };
+  }, ids['Hold Two.mp4']);
+  expect(stale).toEqual({ href: newUrl, prevented: true, url: null }); // the click was cancelled by the page itself
+  await page.waitForTimeout(1500); expect(downloads).toBe(1); // no "No file" download started
+  // The list then follows the release: the row shows "File not kept in this tab" without a reload.
+  await expect(rowOf('Hold Two.mp4')).toContainText('File not kept in this tab'); await expect(rowOf('Hold Two.mp4').getByRole('link')).toHaveCount(0);
+});
+
 test.describe('B10 forced codec fallback', () => {
   test.skip(!ffmpegAvailable(), 'ffmpeg makes the audio source media');
   test.setTimeout(180_000);

@@ -4,8 +4,8 @@
 //   "Author, 14 Nov" = the last-used ruling (typed as literals in t16-last-used.test.ts): the call's value, else last-used, else
 //                      original / mp4 / "export_<ms>" / 20 Mbps / the whole timeline; not cleared when another project opens.
 //   "D26 (lane C, r1)" = the defaults lane C set until lane R answers: a blank or whitespace filename is no value (F6, lane A
-//                      accepted); a generated export_<ms> is not stored as last-used (M2); a last-used range that does not fit the
-//                      open timeline is dropped and the whole timeline is exported (F4 / M3).
+//                      accepted); a last-used range that does not fit the open timeline is dropped and the whole timeline is
+//                      exported (F4 / M3). M2 is replaced by (d): Xapp's client stores the generated export_<ms> (lane A, 15 Nov 08:21).
 // Module state lives for the page load, so every test re-imports fresh modules (vi.resetModules).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,17 +53,17 @@ describe('F6 (D26, lane C r1; lane A accepted): a blank or whitespace filename i
   });
 });
 
-describe('M2 (D26, lane C r1): a generated export_<ms> is not stored as last-used; a given name is', () => {
-  it('exportProject {} twice: export_1000, then a fresh export_2000 (not the first one again)', async () => {
+describe('(d) (Xapp client, lane A 15 Nov 08:21): the agent\'s generated export_<ms> is stored as last-used, as a given name is', () => {
+  it('exportProject {} twice: export_1000, then export_1000 again (the stored name, not a fresh one)', async () => {
     const m = await fresh();
     at(1000); expect(call(m).sent.filename).toBe('export_1000');
-    expect(m.lastUsed()?.filename).not.toBe('export_1000');
-    at(2000); expect(call(m).sent.filename).toBe('export_2000');
+    expect(m.lastUsed()?.filename).toBe('export_1000');
+    at(2000); expect(call(m).sent.filename).toBe('export_1000');
   });
-  it('the rest of the started export is still last-used (resolution from the call, 20 Mbps)', async () => {
+  it('the rest of the started export is last-used with it (resolution from the call, 20 Mbps)', async () => {
     const m = await fresh(); at(1000); call(m, { resolution: '1080p' });
-    expect(m.lastUsed()).toMatchObject({ resolution: '1080p', format: 'mp4', bitrate: 20 });
-    at(2000); expect(call(m).sent).toMatchObject({ resolution: '1080p', filename: 'export_2000' });
+    expect(m.lastUsed()).toMatchObject({ resolution: '1080p', format: 'mp4', bitrate: 20, filename: 'export_1000' });
+    at(2000); expect(call(m).sent).toMatchObject({ resolution: '1080p', filename: 'export_1000' });
   });
   it('an agent-given name is stored: {filename: "clip"}, then {} reuses "clip"', async () => {
     const m = await fresh(); call(m, { filename: 'clip' });

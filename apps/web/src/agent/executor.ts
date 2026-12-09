@@ -161,7 +161,7 @@ const analysisDeps = async (): Promise<AnalysisDeps> => {
 };
 const storeExportDeps = async (): Promise<Omit<ExportDeps, 'doc'>> => {
   const [{ projectStore }, { trackExport }] = await Promise.all([import('../store/database'), import('../editor/export-job')]);
-  return { store: projectStore, track: title => trackExport(title, undefined, { modal: false }) };
+  return { store: projectStore, track: (title, retry) => trackExport(title, retry, { modal: false }) };
 };
 
 export class Executor {

@@ -18,10 +18,11 @@ import type { ToolResult } from './protocol';
 export const EXPORT_TOOLS: ReadonlySet<string> = new Set(['exportProject', 'getExportStatus']);
 export const AGENT_RESOLUTIONS = ['original', '720p', '1080p', '1440p', '4k'] as const;
 
-/** track: the editor's job UI for this export (editor/export-job.tsx trackExport, modal off); none in tests. */
+/** track: the editor's job UI for this export (editor/export-job.tsx trackExport, modal off), given the failure dialog's retry;
+ *  none in tests. */
 export type ExportDeps = {
   doc: ProjectDocument; store: ProjectStore; start?: (o: ExportOptions & { format?: ExportFormat }) => string;
-  track?: (title: string) => { progress: (p: Progress) => void; start: (renderId: string) => void };
+  track?: (title: string, retry?: () => void) => { progress: (p: Progress) => void; start: (renderId: string) => void };
 };
 /** What getExportStatus shows of the exports started here beyond the job: the requested preset and the start and end times. */
 const rows = new Map<string, { resolution: string; startedAt: string; completedAt?: string }>();
@@ -49,14 +50,17 @@ export function exportProject(deps: ExportDeps, input: Record<string, unknown>):
   // The bitrate is lowered to the resolution's cap, as the dialog's resolution change does (D26 default, not from contract).
   const settings = { ...s, bitrate: clampBitrate(s.resolution, s.bitrate) }, { resolution, format, filename, range } = settings;
   // The file is <base>.<format>; the Library row and the top bar show the same base.
-  const title = exportFilename(filename, undefined, format).slice(0, -(format.length + 1)), job = deps.track?.(title);
+  const suggestedName = exportFilename(filename, undefined, format), title = suggestedName.slice(0, -(format.length + 1));
+  const options = { store: deps.store, doc: deps.doc, title, filename, format, resolution, range, bitrate: settings.bitrate * 1_000_000 };
+  // The failure dialog's retry (Xapp client, lane A pick 2): the same export again with the save picker forced, as a UI export's.
+  const retry = () => { void import('../editor/export-job').then(m => m.launchExport(options, { estimate: 0, suggestedName, force: true })); };
+  const job = deps.track?.(title, retry);
   let renderId: string;
   try {
-    renderId = (deps.start ?? startExport)({ store: deps.store, doc: deps.doc, title, filename, format, resolution, range,
-      bitrate: settings.bitrate * 1_000_000, onProgress: job?.progress });
+    renderId = (deps.start ?? startExport)({ ...options, onProgress: job?.progress });
   } catch (e) { return failure(e); }
-  // A generated export_<ms> is not remembered, so the next call gets a fresh one; a given name is (r1 M2, D26 default until lane R answers).
-  rememberExport({ ...settings, filename: given });
+  // The name sent is remembered, a generated export_<ms> too, as Xapp's client does ((d), lane A 15 Nov 08:21; replaces r1 M2).
+  rememberExport(settings);
   job?.start(renderId);
   const row: { resolution: string; startedAt: string; completedAt?: string } = { resolution, startedAt: xappTime(new Date()) };
   rows.set(renderId, row);
@@ -80,7 +84,7 @@ export function exportStatus(input: Record<string, unknown>): ToolResult {
   return {
     success: true, status: st.status,
     downloadUrl: st.status === 'completed' ? st.downloadUrl ?? null : null,
-    error: st.status === 'failed' ? (st.error?.code === 'USER_CANCELLED' ? CANCELLED_ERROR : st.error?.message || 'Unknown error').slice(0, 500) : null,
+    error: st.status === 'failed' ? (st.error?.code === 'USER_CANCELLED' ? CANCELLED_ERROR : st.errorMessage || 'Unknown error').slice(0, 500) : null,
     fileSizeBytes: r ? st.fileSizeBytes ?? null : null,
     durationSeconds: r ? Number((r.frames / r.fps).toPrecision(15)) : null,
     resolution: r ? `${r.size.width}x${r.size.height}` : row?.resolution ?? null,

@@ -12,8 +12,8 @@ import { AssetPoster, analysisFailed, useDuplicateChoice, useFilePick } from './
 import { clipRange, isRange, searchFootage } from './analysis/footage';
 import type { SearchResponse, SearchRow } from './analysis/types';
 import { TemplateLibrary } from './templates/ui';
-import { getExportStatus } from './export';
-import { durationLabel, listExports, sizeLabel } from './export/job';
+import { getExportStatus, watchExports } from './export';
+import { durationLabel, sizeLabel } from './export/job';
 import type { ExportRecord } from './export/job';
 
 /** One notice per batch: stored / reused / skipped counts and each failure's code. */
@@ -209,14 +209,15 @@ export function LibraryBrowser({ picker = false, selected: supplied, onSelected 
 /** Library → Exports (ticket l.185, T01): every finished export, newest first. The file stays downloadable while this tab holds it. */
 function ExportsList({ search, view }: { search: string; view: string }) {
   const [records, setRecords] = useState<ExportRecord[]>();
-  useEffect(() => { void listExports(projectStore).then(setRecords).catch(e => { setRecords([]); reportError(e); }); }, []);
+  // Review r2 N2: reloaded after each completed or released export (export/index.ts watchExports), so a new row shows and a revoked link goes.
+  useEffect(() => watchExports(projectStore, setRecords, e => { setRecords([]); reportError(e); }), []);
   if (!records) return <p role="status">Loading…</p>;
   const shown = records.filter(r => r.filename.toLowerCase().includes(search.trim().toLowerCase()));
   if (!records.length) return <div className="empty"><h2>No exports yet</h2><p>Finished exports will appear here.</p></div>;
   const link = (r: ExportRecord) => { try { return getExportStatus(r.renderId).downloadUrl; } catch { return undefined; } };
   return <div className={`asset-grid ${view}`} aria-label="Exports">{shown.map(r => { const url = link(r); return <article key={r.id} className="asset" data-export-id={r.renderId}>
     <strong>{r.filename}</strong><small>{r.width}×{r.height} · {durationLabel(r.durationS)} · {sizeLabel(r.bytes)}</small><small>{new Date(r.created_at).toLocaleString()}</small>
-    <div className="asset-actions">{url ? <a className="export-download" href={url} download={r.filename}>Download</a> : <small>File not kept in this tab</small>}</div>
+    <div className="asset-actions">{url ? <a className="export-download" href={url} download={r.filename} onClick={e => { if (link(r) !== url) e.preventDefault(); }}>Download</a> : <small>File not kept in this tab</small>}</div>
   </article>; })}</div>;
 }
 export function Preview({ asset, start = 0, close }: { asset: Asset; start?: number; close: () => void }) {

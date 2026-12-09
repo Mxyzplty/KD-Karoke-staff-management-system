@@ -8,7 +8,9 @@ import { StoreError } from '../store/model';
 import { classifyExportError, ExportError } from './errors';
 import type { ExportFailure } from './errors';
 import { verifyOutput } from './integrity';
-import { exportRecord, recordExport } from './job';
+import { exportRecord, listExports, recordExport } from './job';
+import type { ExportRecord } from './job';
+import type { ProjectStore } from '../store/database';
 import { runExport } from './pipeline';
 import type { ExportOptions, ExportResult, Progress } from './pipeline';
 import { deferRelease, keepExportFile, releaseExportFile, removeExportFile } from './sinks';
@@ -20,6 +22,8 @@ export type ExportStatus = {
   result?: ExportResult;
   /** The finished file's size in bytes, set at completion. */
   fileSizeBytes?: number;
+  /** On failure: the thrown error's own message, '' when it has none (getExportStatus's agent row, Xapp client C l.11464). */
+  errorMessage?: string;
 };
 type Job = { id: string; projectKey: string; controller: AbortController; state: ExportStatus; done: Promise<ExportStatus> };
 const jobs = new Map<string, Job>();
@@ -70,10 +74,14 @@ export function startExport(options: ExportOptions & { format?: ExportFormat; pr
       // Review r1 F9 (D26, lane A): each project keeps its latest completed file; the one it replaces is released.
       const older = completed.get(projectKey); completed.set(projectKey, id);
       if (older) releaseExport(older);
+      changed();
       return state;
     },
     // An aborted job fails as its abort reason (USER_CANCELLED, SUPERSEDED), also when a hung decode then times out.
-    e => { state.status = 'failed'; state.error = classifyExportError(controller.signal.aborted ? controller.signal.reason : e); return state; },
+    e => {
+      const cause = controller.signal.aborted ? controller.signal.reason : e, message = (cause as { message?: unknown } | null)?.message;
+      state.status = 'failed'; state.error = classifyExportError(cause); state.errorMessage = typeof message === 'string' ? message : ''; return state;
+    },
   ).finally(() => { if (active.get(projectKey) === id) active.delete(projectKey); });
   jobs.set(id, { id, projectKey, controller, state, done });
   return id;
@@ -107,6 +115,22 @@ export function releaseExport(id: string) {
   // The released result keeps every field but the blob, so the file's memory is freed; its size stays in fileSizeBytes.
   const { blob: _blob, ...kept } = result;
   job.state.result = kept as ExportResult;
+  changed();
+}
+
+/** Listeners that follow completed and released exports (Library → Exports; review r2 N2). */
+const watchers = new Set<() => void>();
+function changed() { for (const l of watchers) l(); }
+/** Library → Exports: onRecords gets the records now and again after each completed or released export, so the list shows a new row
+ *  and drops a revoked link without a reload (review r2 N2). Only the latest load is passed on. Returns the unsubscribe. */
+export function watchExports(store: Pick<ProjectStore, 'rows'>, onRecords: (records: ExportRecord[]) => void, onError: (e: unknown) => void) {
+  let live = true, seq = 0;
+  const load = () => {
+    const n = ++seq;
+    void listExports(store).then(r => { if (live && n === seq) onRecords(r); }, e => { if (live && n === seq) onError(e); });
+  };
+  watchers.add(load); load();
+  return () => { live = false; watchers.delete(load); };
 }
 export { runExport, classifyExportError };
 export type { ExportOptions, ExportResult, Progress };
