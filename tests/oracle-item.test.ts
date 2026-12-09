@@ -227,6 +227,12 @@ describe('§53 item render model', () => {
     const range = exportPlan(P([item('a', 'video', 'V1')], { duration: 10000 }), { startS: 1, endS: 2 });
     expect([range.first, range.first + range.count - 1, range.shiftMs]).toEqual([30, 59, 0]);
     near(encodedTime(range, 30), 0, 4); near(encodedTime(range, 59), 0.9667, 4);
+    // T16 review F5: float noise in start × fps / end × fps is absorbed (8.3 × 30 = 249.00000000000003 is frame 249, not 250).
+    const at = (fps: number, startS: number, endS: number) => exportPlan(P([item('a', 'video', 'V1')], { fps, duration: 60000 }), { startS, endS });
+    expect([at(30, 0, 8.3).first, at(30, 0, 8.3).count]).toEqual([0, 249]);
+    expect(at(30, 8.3, 10).first).toBe(249);
+    expect(at(25, 0, 2.2).count).toBe(55);
+    expect(at(24, 0, 0.1).count).toBe(3);
     const empty = renderFrame(P([], { background: { type: 'color', value: '#ff0000' } }), 0, deps());
     expect(px(empty, 1, 1)).toEqual([0, 0, 0, 255]);
   });

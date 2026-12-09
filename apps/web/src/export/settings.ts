@@ -6,6 +6,7 @@ import type { ProjectDocument } from '../store/model';
 import { outputSize } from './prep';
 import type { Resolution } from './prep';
 import { exportFilename } from './pipeline';
+import { rangeFrameSpan } from '../render/model';
 import type { Container as ExportFormat } from './webm';
 
 export type { Resolution, ExportFormat };
@@ -91,10 +92,10 @@ export function rangeKeyDelta(key: string): number {
 
 /** True when the range is the whole timeline: then no range is sent. */
 export const isWholeRange = (s: ExportSettings, durationSeconds: number) => s.start <= 0 && s.end >= durationSeconds;
-/** Frames [floor(start × fps), ceil(end × fps) − 1]; 1e-9 absorbs float noise such as 0.7 × 30 = 21.000000000000004. */
+/** Frames [floor(start × fps), ceil(end × fps) − 1], by the export plan's own rounding (render/model rangeFrameSpan, review F5). */
 export function rangeFrames(startS: number, endS: number, fps: number): { first: number; last: number } {
   if (!(endS > startS)) throw new Error(`Export range is empty: ${startS} to ${endS} s`);
-  return { first: Math.floor(startS * fps + 1e-9), last: Math.ceil(endS * fps - 1e-9) - 1 };
+  return rangeFrameSpan(startS, endS, fps);
 }
 
 /** Name offered in the dialog and sent: the typed name, else the project title (plan OQ8, D57), with .mp4 (.webm for WebM). */

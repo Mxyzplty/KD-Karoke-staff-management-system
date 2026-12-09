@@ -219,7 +219,8 @@ export const syncedDuration = (p: Project) => p.items.length ? Math.max(...p.ite
 export const frameTime = (n: number, fps: number) => n / fps * 1000;
 export function exportPlan(p: Project, range?: { startS: number; endS: number }) {
   const fps = fpsOf(p);
-  if (range) { const first = Math.floor(range.startS * fps); return { fps, first, count: Math.ceil(range.endS * fps) - first, shiftMs: 0 }; }
+  // [floor(start × fps), ceil(end × fps) − 1]; 1e-9 absorbs float noise such as 8.3 × 30 = 249.00000000000003 (T16 review F5).
+  if (range) { const first = Math.floor(range.startS * fps + 1e-9), last = Math.ceil(range.endS * fps - 1e-9) - 1; return { fps, first, count: last + 1 - first, shiftMs: 0 }; }
   const exported = new Set(flattenLayers(p).filter(l => !l.hidden).map(l => l.track.id));
   const starts = p.items.filter(i => exported.has(i.trackId)).map(i => i.display.from);
   const earliest = starts.length ? Math.min(...starts) : 0, shiftMs = earliest > 1 ? earliest : 0;
