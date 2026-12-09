@@ -8,12 +8,12 @@
 //   EX-P01  F3 l.250 / l.259: MP4 isom, H.264 High, yuv420p, tv range, BT.709 × 3, 30/1 CFR, 1080 × 1920; AAC-LC 48 kHz stereo at
 //           192 kb/s ±2 %. Where this Chromium cannot encode AAC-LC (T16a open item O2) the Opus branch is asserted (expectOpus).
 //   EX-P02  F3 l.259: 3 canvases × Original / 1080p / 720p / 480p on 0–3 s → W × H from the file and 90 frames (lane C ruling Q5:
-//           real exports for the 12 exact cells, 1440p / 4K by rule only, tests/t16-dialog-rules.test.ts). 16:9 at 720p is already
-//           exported and its 1280 × 720 asserted by tests/ui/t16-agent-export.spec.ts:128–136, so it is cited and not exported again.
-//   EX-P04  F3 l.256 / l.259: 418 frames in full; 150 for 3–8 s and 150 for 6–11 s; range frame k = full frame start + k. Two encodes
-//           are never pixel-identical (F3 l.257 records encoder noise between two renders), so "= full frame start + k" is read as frame
-//           alignment: range frame k against full frame start + k at SSIM >= MIN_SSIM on sampled k, and at the hard cut (between full
-//           frames 298 and 299, fixture provenance) the 6–11 s range's frame 119 matches full 299, not 298.
+//           real exports for all 12 exact cells, 1440p / 4K by rule only, tests/t16-dialog-rules.test.ts).
+//   EX-P04  F3 l.256 / l.259: 418 frames in full; 150 for 3–8 s and 150 for 6–11 s; range frame k = full frame start + k. A range
+//           encode and a full encode differ in key-frame placement, so they are not pixel-identical; EX-P04 is gated as frame alignment
+//           (lane A ruling Q1; F3 l.256, l.259): range frame k against full frame start + k at SSIM >= MIN_SSIM on sampled k, and at the
+//           hard cut (between full frames 298 and 299, fixture provenance) the 6–11 s range's frame 119 matches full 299, not 298. Lane A
+//           ruling Q2: SSIM(full 298, full 299) < MIN_SSIM is asserted first as a precondition, and the row fails if it does not hold.
 //   EX-P05  F3 l.259, T16 notes l.290 (golden-export.ts, D54 C-12): AAC 0 <= audio end − video end < 21.4 ms; any other codec
 //           |audio − video| <= 1 frame; audio start − video start within 1 frame (ticket l.187).
 //   EX-P06  F3 l.250 / l.259: key frames exactly at 0, 5, 10 s (frames 0, 150, 300), no B-frames.
@@ -30,7 +30,8 @@
 //           on our export, by RC 5.2's text-box method (the runner's own functions), caption 1's ink box against the box the fixture
 //           publishes (measuredChecks: "x 243-832, y 1384-1448"), ±4 px per edge; each caption has a box on exactly its displayed
 //           frames (89–145, 224–275) and "Heading" is present on exactly 0–149.
-// Heavy (D43): every OT-6 row skips unless CUTFRAME_HEAVY=1 (W15's rule): 9 exports of 1080 × 1920 (2 full, 5 ranges of 150 frames)
+// Heavy (D43): every OT-6 row skips unless CUTFRAME_HEAVY=1 (W15's rule): 7 exports of OT-6 (2 full: beforeAll and EX-P10; 5 ranges of
+// 150 frames: 2 in EX-P04, 3 in EX-P07)
 // and a 418-frame decode. The EX-P02 cells are small (90 frames each) and are not heavy-gated. Fonts: Open Sans from the fixture store
 // (parity/t16-store-fonts.ts, lane A ruling 24 Nov 01:56), never the network. Not run by the author (lane A LIGHTS HOLD).
 // Everything that needs parity/t16-ot6-export, parity/golden-export or parity/ot6-fade (the OT-6 document and layout, stream facts,
@@ -69,7 +70,7 @@ function measure<T>(timeout: number, mode: string, ...args: string[]): T {
   return JSON.parse(r.stdout, (_k, v) => v === 'Infinity' || v === '-Infinity' || v === 'NaN' ? Number(v) : v) as T;
 }
 
-// ---- EX-P02: the 12 exact cells (11 exported here) ---------------------------------------------------------------------------------
+// ---- EX-P02: the 12 exact cells, all exported here -----------------------------------------------------------------------------------
 type Res = 'original' | '1080p' | '720p' | '480p';
 /** F3 l.259, verbatim sizes per canvas. */
 const CELLS: { canvas: string; size: { width: number; height: number }; want: Record<Res, [number, number]> }[] = [
@@ -77,8 +78,6 @@ const CELLS: { canvas: string; size: { width: number; height: number }; want: Re
   { canvas: '1:1', size: { width: 1080, height: 1080 }, want: { original: [1080, 1080], '1080p': [1920, 1920], '720p': [1280, 1280], '480p': [854, 854] } },
   { canvas: '9:16', size: { width: 1080, height: 1920 }, want: { original: [1080, 1920], '1080p': [1080, 1920], '720p': [720, 1280], '480p': [480, 854] } },
 ];
-/** Cells an existing spec already exports with W × H asserted (lane C ruling Q5: cite, don't export again). */
-const COVERED: Record<string, string> = { '16:9 720p': 'tests/ui/t16-agent-export.spec.ts:128–136 (exportProject 720p → 1280 × 720 on a 160 × 90 canvas)' };
 
 test.describe('EX-P02 resolution map on export', () => {
   test.setTimeout(600_000);
@@ -87,7 +86,6 @@ test.describe('EX-P02 resolution map on export', () => {
     const { id } = await setup(page, imageDoc(4000, 30, cell.size), { img: media('pattern.png') }, `T16 EX-P02 ${cell.canvas}`);
     for (const res of Object.keys(cell.want) as Res[]) {
       const label = `${cell.canvas} ${res}`;
-      if (COVERED[label]) { note(`EX-P02 ${label}`, `not exported here: ${COVERED[label]}`); continue; }
       const run = await runExport(page, id, { resolution: res, range: { startS: 0, endS: 3 } });
       expect.soft(run.status, `${label}: ${run.error?.code} ${run.error?.detail ?? run.error?.message ?? ''}`).toBe('completed');
       if (run.status !== 'completed') continue;
@@ -194,6 +192,10 @@ test.describe('OT-6 EX-P rows', () => {
   });
 
   test('EX-P04 frame counts: 418 in full, 150 for 3–8 s and 6–11 s; range frame k aligns with full frame start + k (SSIM on sampled k; the hard cut 298 | 299 falls on range 6–11 frames 118 | 119) (ffprobe / ffmpeg ground truth; F3 l.256 / l.259)', async () => {
+    // Lane A ruling Q2: the hard-cut check means something only if full 298 | 299 is a cut on our export. Hard expect: fails, never skips.
+    const [cut] = ssims([{ a: full.file!, fa: 298, b: full.file!, fb: 299 }]);
+    note('EX-P04 precondition', `full 298 vs full 299: SSIM ${cut.toFixed(4)} (must be < ${MIN_SSIM})`);
+    expect(cut, 'precondition (lane A Q2): full 298 | 299 is a hard cut').toBeLessThan(MIN_SSIM);
     expect.soft(completed(full).frames).toBe(418);
     expect.soft(videoFrames(full.file!).length, 'full export frames (ffprobe)').toBe(418);
     for (const [s, e, first] of [[3, 8, 90], [6, 11, 180]] as const) {
@@ -219,10 +221,12 @@ test.describe('OT-6 EX-P rows', () => {
   });
 
   test('EX-P05 A/V offset of the full OT-6 export: AAC 0 <= audio end − video end < 21.4 ms (else |·| <= 1 frame); start offset within 1 frame (ffprobe ground truth; F3 l.259, T16 notes l.290)', () => {
-    const { offsets: o } = measure<{ offsets: { audioMinusVideoMs: number; startOffsetMs: number } | null; audioCodec: string | null }>(120_000, 'av', full.file!);
+    const { offsets: o, audioCodec } = measure<{ offsets: { audioMinusVideoMs: number; startOffsetMs: number } | null; audioCodec: string | null }>(120_000, 'av', full.file!);
     expect(o, 'start_time and duration of both streams').not.toBeNull();
-    note('EX-P05', `audio − video ${o!.audioMinusVideoMs} ms (RC 5.3 Xapp: 18.667), start offset ${o!.startOffsetMs} ms, ${aac ? 'AAC' : 'not AAC'}`);
-    if (aac) { expect.soft(o!.audioMinusVideoMs).toBeGreaterThanOrEqual(0); expect.soft(o!.audioMinusVideoMs).toBeLessThan(K.AAC_WINDOW_MS); }
+    // The window follows the written file's audio codec (golden-export.ts avDiffs, T16 notes l.290), not what the browser offers.
+    const fileAac = audioCodec === 'aac';
+    note('EX-P05', `audio − video ${o!.audioMinusVideoMs} ms (RC 5.3 Xapp: 18.667), start offset ${o!.startOffsetMs} ms, file audio ${audioCodec}`);
+    if (fileAac) { expect.soft(o!.audioMinusVideoMs).toBeGreaterThanOrEqual(0); expect.soft(o!.audioMinusVideoMs).toBeLessThan(K.AAC_WINDOW_MS); }
     else expect.soft(Math.abs(o!.audioMinusVideoMs)).toBeLessThanOrEqual(1000 / FPS);
     expect.soft(Math.abs(o!.startOffsetMs), 'audio start − video start (ms)').toBeLessThanOrEqual(1000 / FPS);
   });
@@ -294,6 +298,7 @@ test.describe('OT-6 EX-P rows', () => {
     });
     const c1 = L.captions.findIndex(c => c.id === 'c1-caption-1'), c1Offsets = m.captions.find(x => x.id === 'c1-caption-1')!.offsets;
     const offsets = rangeOf(L.captions[c1].shown).map(f => c1Offsets[f] ?? Infinity);
+    note('EX-P11 caption 1 box', 'lane R: fixture box = white fill, no stroke; a comparison of two derived boxes, not a proof (24 Nov)');
     note('EX-P11 caption 1', `fixture box ${JSON.stringify(CAPTION1_BOX)}; ours on frame ${L.captions[c1].shown[0]} ${JSON.stringify(caps[c1][L.captions[c1].shown[0]])}; max offset ${Math.max(...offsets)} px`);
     expect.soft(Math.max(...offsets), `caption 1: largest edge offset to the fixture box over its displayed frames (gate ${K.BOX_TOLERANCE_PX} px)`).toBeLessThanOrEqual(K.BOX_TOLERANCE_PX);
     const h = m.heading, shownH = new Set(rangeOf(L.heading.shown));
