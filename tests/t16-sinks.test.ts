@@ -77,6 +77,31 @@ describe('R40 cleanStaleExports (written-spec oracle: D30 Q-G l.374)', () => {
   });
 });
 
+// Lane A ruling, 17 Nov 04:20 (W11's G-07 diagnosis, Q3): until its writer closes, an export file keeps its creation time, so an
+// export longer than 2 min looks stale to the sweep. Chromium's write lock refuses the delete; this fake's removeEntry does not,
+// so the rows below hold only when sinks.ts itself skips the file. "provisional" = the skip ends at finish or abort.
+describe('R40 the sweep skips a file an open sink is still writing (provisional: lane A, 17 Nov 04:20)', () => {
+  const LATER = NOW + 3 * 60_000, name = `export-${NOW}.mp4`, swap = `${name}.crswap`;
+  it('more than 2 min after it opened, the file and its swap file survive a sweep; after abort both are swept', async () => {
+    const sink = await openSink({ estimate: 1, now: NOW });
+    files.set(swap, NOW);
+    expect(await cleanStaleExports(LATER)).toEqual([]);
+    expect([...files.keys()]).toEqual([name, swap]);
+    await sink.abort();
+    expect(await cleanStaleExports(LATER)).toEqual([name, swap]);
+  });
+  it('a second sink that opens more than 2 min into the first export leaves the first export\'s file', async () => {
+    const first = await openSink({ estimate: 1, now: NOW }), second = await openSink({ estimate: 1, now: LATER });
+    expect([...files.keys()]).toEqual([name, `export-${LATER}.mp4`]);
+    await first.abort(); await second.abort();
+  });
+  it('after finish the file is the sweep\'s again: old and not kept, it is removed', async () => {
+    const sink = await openSink({ estimate: 1, now: NOW });
+    expect((await sink.finish()).name).toBe(name);
+    expect(await cleanStaleExports(LATER)).toEqual([name]);
+  });
+});
+
 describe('R40 export/index.ts keeps the OPFS file while its download link lives (provisional: T16 W4)', () => {
   const resultOf = (sink: string, sinkName?: string) => ({ blob: new Blob([new Uint8Array(8)]), filename: 'Cut.mp4', frames: 30, fps: 30, size: { width: 640, height: 360 }, codec: 'avc1', messages: [], sink, sinkName });
   const doc = { id: 'doc-w4' } as never;

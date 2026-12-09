@@ -27,6 +27,9 @@ export type SinkOptions = { handle?: WritableHandle | null; estimate: number; no
 const liveFiles = new Set<string>();
 export const keepExportFile = (name: string) => { liveFiles.add(name); };
 export const releaseExportFile = (name: string) => { liveFiles.delete(name); };
+/** OPFS export files an open sink is still writing: until its writer closes, a file keeps its creation time, so an export longer
+ *  than 2 min looks stale (lane A, 17 Nov 04:20). Added at open, removed at finish or abort. */
+const writing = new Set<string>();
 
 /** Exports the open success modal shows (editor/export-job.tsx; review r1 F9 × F12, D26 lane C): a release asked for while one is
  *  held waits until the modal lets go of it. Kept here, not in export/index.ts, so the editor's tests that mock that module still hold. */
@@ -48,7 +51,7 @@ export async function cleanStaleExports(now = Date.now()): Promise<string[]> {
   const dir = await exportsDir(), removed: string[] = [];
   for await (const [name, entry] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
     if (entry.kind !== 'file' || !/^export-.*\.mp4(\.crswap)?$/.test(name)) continue;
-    if (liveFiles.has(name)) continue;
+    if (liveFiles.has(name) || writing.has(name.replace(/\.crswap$/, ''))) continue;
     const file = await (entry as FileSystemFileHandle).getFile().catch(() => null);
     if (file && now - file.lastModified > STALE_MS && await dir.removeEntry(name).then(() => true, () => false)) removed.push(name);
   }
@@ -111,7 +114,9 @@ export async function openSink(o: SinkOptions): Promise<Sink> {
       const now = o.now ?? Date.now(); await cleanStaleExports(now);
       const dir = await exportsDir(), name = `export-${now}.mp4`, fh = await dir.getFileHandle(name, { create: true });
       const writable = await fh.createWritable() as unknown as WritableStream<StreamTargetChunk>;
-      return streamSink('opfs', writable, SINK_LINES.opfs(name), async () => ({ kind: 'opfs', name, blob: await fh.getFile() }), () => dir.removeEntry(name));
+      const sink = streamSink('opfs', writable, SINK_LINES.opfs(name), async () => ({ kind: 'opfs', name, blob: await fh.getFile() }), () => dir.removeEntry(name));
+      writing.add(name);
+      return { ...sink, finish: () => sink.finish().finally(() => writing.delete(name)), abort: (r?: boolean) => sink.abort(r).finally(() => writing.delete(name)) };
     } catch { /* OPFS refused: memory below */ }
   }
   const target = new BufferTarget();
