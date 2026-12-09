@@ -100,6 +100,54 @@ test('B9 dialog caps: in WebM the field and the slider follow MP4\'s per-resolut
   await expect(field(page).format).toHaveValue('webm'); // presets never change the format
 });
 
+// ---- Review r1 F8 and F10, with the save picker forced (storage estimate 0, so OPFS has no room; output.ts). The picker is a stub
+// that records what it is offered and whether the click's transient activation still holds when it is called
+// (navigator.userActivation.isActive: the real showSaveFilePicker needs it). The activation lasts 5 s in Chromium
+// (third_party/blink/public/common/frame/user_activation_state.h, kActivationLifespan = base::Seconds(5); HTML "transient
+// activation duration", expected to be at most a few seconds), so the codec probe before the picker must stay well inside it:
+// the bound here is 1 s from the click. The stub then answers "cancelled" (after `delayMs`), so the dialog stays open.
+type Pick = { suggestedName: string; types: { accept: Record<string, string[]> }[]; active: boolean; ms: number };
+const forcePicker = (page: Page, refuse: string[], delayMs = 0) => page.addInitScript(([refuse, delayMs]) => {
+  const isSupported = VideoEncoder.isConfigSupported.bind(VideoEncoder);
+  VideoEncoder.isConfigSupported = async c => refuse.some(p => c.codec.startsWith(p)) ? { supported: false, config: c } : isSupported(c);
+  navigator.storage.estimate = async () => ({ quota: 0, usage: 0 });
+  const w = window as unknown as { __pick: Pick[]; __clickAt: number; showSaveFilePicker: unknown };
+  w.__pick = [];
+  document.addEventListener('click', () => { w.__clickAt = performance.now(); }, true);
+  w.showSaveFilePicker = async (o: Pick) => {
+    w.__pick.push({ suggestedName: o.suggestedName, types: o.types, active: navigator.userActivation.isActive, ms: performance.now() - w.__clickAt });
+    await new Promise(r => setTimeout(r, delayMs));
+    throw new DOMException('cancelled', 'AbortError');
+  };
+}, [refuse, delayMs] as const);
+const picks = (page: Page) => page.evaluate(() => (window as unknown as { __pick: Pick[] }).__pick);
+
+for (const [label, refuse, name, accept] of [
+  ['no VP9 or AV1 encoder: "Dialog Reel.mp4" with the MP4 type', ['vp09', 'av01'], `${TITLE}.mp4`, { 'video/mp4': ['.mp4'] }],
+  ['VP9 encodes: "Dialog Reel.webm" with the WebM type', [], `${TITLE}.webm`, { 'video/webm': ['.webm'] }],
+] as const) {
+  test(`r1 F8 dialog: WebM with the picker forced, ${label}, called inside the click's activation within 1 s`, async ({ page }) => {
+    await forcePicker(page, [...refuse]); await openDialog(page);
+    await field(page).format.selectOption('webm');
+    await dialogOf(page).getByRole('button', { name: 'Export', exact: true }).click();
+    await expect.poll(async () => (await picks(page)).length).toBe(1);
+    const [p] = await picks(page);
+    expect(p).toMatchObject({ suggestedName: name, types: [{ accept }], active: true });
+    expect(p.ms).toBeLessThan(1000);
+    await expect(dialogOf(page)).toBeVisible(); // the picker was cancelled: nothing started
+  });
+}
+
+test('r1 F10 dialog: a double-click on Export opens the picker once', async ({ page }) => {
+  await forcePicker(page, [], 1500); await openDialog(page);
+  await field(page).format.selectOption('webm');
+  await dialogOf(page).getByRole('button', { name: 'Export', exact: true }).dblclick();
+  await expect.poll(async () => (await picks(page)).length).toBe(1);
+  await page.waitForTimeout(2500); // past the first picker's answer, so a queued second start would have shown
+  expect(await picks(page)).toHaveLength(1);
+  await expect(dialogOf(page)).toBeVisible();
+});
+
 test('B9 dialog export: WebM chosen in the dialog gives a ".webm" download that is a WebM file (CR; the EBML magic 1A 45 DF A3; startExport is not stubbed)', async ({ page }) => {
   // A text-only 2 s doc, as t16-dialog A12: no media asset to read, so the real export can run. If Chromium in the runner encodes
   // neither VP9 nor AV1, the export falls back to H.264/MP4 (findings §7 step 3) and this test reads ".mp4": look there first.

@@ -17,7 +17,7 @@ import * as webmModule from '../apps/web/src/export/webm';
 import {
   WEBM_CODECS, WEBM_NOTE, av1Codec, av1Level, negotiateContainerAudio, negotiateOutput, outputFormat, typedBlob, vp9Codec, vp9Level,
 } from '../apps/web/src/export/webm';
-import { OPUS_MESSAGE } from '../apps/web/src/export/probe';
+import { AUDIO, OPUS, OPUS_MESSAGE } from '../apps/web/src/export/probe';
 import { classifyExportError } from '../apps/web/src/export/errors';
 import { exportFilename } from '../apps/web/src/export/pipeline';
 import * as settingsModule from '../apps/web/src/export/settings';
@@ -255,8 +255,10 @@ describe('T16 W8 outputFormat with the real Mediabunny muxer (written-spec oracl
     for (const c of ['vp9', 'av1'] as const) expect(() => webm().addVideoTrack(new EncodedVideoPacketSource(c), { frameRate: 30 }), c).not.toThrow();
     expect(() => webm().addAudioTrack(new EncodedAudioPacketSource('opus'))).not.toThrow();
   });
-  it('webm accepts an Opus AudioSampleSource (the exporter\'s audio source type)', () => {
-    expect(() => webm().addAudioTrack(new AudioSampleSource({ codec: 'opus', bitrate: 192_000 }))).not.toThrow();
+  it('webm accepts an Opus AudioSampleSource at the product\'s audio settings: AUDIO and OPUS are 192 kb/s, 2 ch, 48 kHz (written-spec oracle, lane C round spec)', () => {
+    // Review r1: the bitrate comes from the product constant (pipeline.ts builds its AudioSampleSource with AUDIO.bitrate), so a change there turns this red.
+    for (const c of [AUDIO, OPUS]) expect(c).toMatchObject({ bitrate: 192_000, numberOfChannels: 2, sampleRate: 48_000 });
+    expect(() => webm().addAudioTrack(new AudioSampleSource({ codec: 'opus', bitrate: AUDIO.bitrate }))).not.toThrow();
   });
   it('webm refuses H.264 video as well (the negotiation never pairs them)', () => {
     expect(() => webm().addVideoTrack(new EncodedVideoPacketSource('avc'), { frameRate: 30 })).toThrow(/cannot be contained within/i);
@@ -286,19 +288,19 @@ describe('T16 W8 file names (provisional: plan OQ8, D57; the extension follows t
     expect(exportFilename('', 'My Reel')).toBe('My Reel.mp4');
     expect(exportFilename(undefined, undefined, 'webm')).toBe('Untitled.webm');
   });
-  it('a typed .webm is not doubled; a typed .mp4 in webm gets .webm added; a typed .mp4 in mp4 is not doubled', () => {
+  it('a typed .webm or .mp4 is replaced by the container written, never doubled (review r1 F8, D26)', () => {
     expect(exportFilename('clip.webm', 'T', 'webm')).toBe('clip.webm');
     expect(exportFilename('clip.WEBM', 'T', 'webm')).toBe('clip.webm');
-    expect(exportFilename('clip.mp4', 'T', 'webm')).toBe('clip.mp4.webm');
+    expect(exportFilename('clip.mp4', 'T', 'webm')).toBe('clip.webm');
     expect(exportFilename('clip.mp4', 'T')).toBe('clip.mp4');
-    expect(exportFilename('clip.webm', 'T')).toBe('clip.webm.mp4');
+    expect(exportFilename('clip.webm', 'T')).toBe('clip.mp4');
   });
   it('defaultFilename follows settings.format; no format means mp4', () => {
     expect(defaultFilename({ filename: '', format: 'webm' }, 'My Reel')).toBe('My Reel.webm');
     expect(defaultFilename({ filename: '', format: 'mp4' }, 'My Reel')).toBe('My Reel.mp4');
     expect(defaultFilename({ filename: '', format: undefined }, 'My Reel')).toBe('My Reel.mp4');
     expect(defaultFilename({ filename: 'clip.webm', format: 'webm' }, 'My Reel')).toBe('clip.webm');
-    expect(defaultFilename({ filename: 'clip.mp4', format: 'webm' }, 'My Reel')).toBe('clip.mp4.webm');
+    expect(defaultFilename({ filename: 'clip.mp4', format: 'webm' }, 'My Reel')).toBe('clip.webm');
   });
 });
 

@@ -72,13 +72,15 @@ export type PacketCodec = 'avc' | 'vp9' | 'av1';
 export type NegotiatedOutput = { container: Container; packet: PacketCodec; config: VideoEncoderConfig; profile: string; messages: string[] };
 type Supported = (c: VideoEncoderConfig) => Promise<boolean>;
 const isSupported: Supported = async c => !!(await VideoEncoder.isConfigSupported(c)).supported;
+const webmConfig = (c: (typeof WEBM_CODECS)[number], t: VideoTarget): VideoEncoderConfig =>
+  ({ codec: c.codec(t), width: t.width, height: t.height, framerate: t.fps, bitrate: t.bitrate, bitrateMode: 'variable', latencyMode: 'quality' });
 /** MP4: H.264 (probe.ts). WebM: the first of VP9, AV1 this browser encodes at the real settings, else H.264 in MP4 with a
  *  message; throws (as negotiateVideo) when H.264 cannot be encoded either. */
 export async function negotiateOutput(container: Container, t: VideoTarget, supported: Supported = isSupported): Promise<NegotiatedOutput> {
   const messages: string[] = [];
   if (container === 'webm') {
     for (const c of WEBM_CODECS) {
-      const config: VideoEncoderConfig = { codec: c.codec(t), width: t.width, height: t.height, framerate: t.fps, bitrate: t.bitrate, bitrateMode: 'variable', latencyMode: 'quality' };
+      const config = webmConfig(c, t);
       if (await supported(config).catch(() => false)) return { container, packet: c.packet, config, profile: c.name, messages };
       messages.push(`${c.name} is not supported by this browser at ${t.width}×${t.height}, ${t.fps} fps, ${t.bitrate / 1e6} Mb/s; trying the next codec.`);
     }
@@ -86,6 +88,13 @@ export async function negotiateOutput(container: Container, t: VideoTarget, supp
   }
   const h264 = await negotiateVideo(t, supported);
   return { container: 'mp4', packet: 'avc', config: h264.config, profile: h264.profile, messages: [...messages, ...h264.messages] };
+}
+/** The container negotiateOutput will write, with the same probes: asked before the save picker opens, so the picked file gets
+ *  that container's type and extension (review r1 F8). WebM falls back to MP4 when neither VP9 nor AV1 encodes. */
+export async function finalContainer(container: Container, t: VideoTarget, supported: Supported = isSupported): Promise<Container> {
+  if (container !== 'webm') return container;
+  for (const c of WEBM_CODECS) if (await supported(webmConfig(c, t)).catch(() => false)) return 'webm';
+  return 'mp4';
 }
 
 /** MP4: AAC-LC, else Opus with its message (probe.ts). WebM: Opus, else AAC, which the WebM muxer then refuses

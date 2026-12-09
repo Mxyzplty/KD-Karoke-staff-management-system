@@ -14,21 +14,25 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { ffmpegAvailable, media } from '../media-fixtures';
 import { skipTour } from './t02-support';
-import { completed, formatOf, imageDoc, makeAudioClip, mkDoc, runExport, setup, streams } from './t16a-support';
+import { completed, ff, formatOf, imageDoc, makeAudioClip, mkDoc, rectShape, runExport, setup, streams, videoFrames } from './t16a-support';
 
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the source media and ffprobe reads the exported file');
 test.setTimeout(180_000);
 test.beforeEach(async ({ page }) => { await skipTour(page); });
 
-/** Logs every VideoEncoder isConfigSupported and configure; `refuse` makes isConfigSupported answer false for codecs that start with it. */
-const encoderLog = (refuse: string[] = []) => `
-  const configure = VideoEncoder.prototype.configure, isSupported = VideoEncoder.isConfigSupported.bind(VideoEncoder);
-  window.__webm = { probes: [], configs: [] };
-  VideoEncoder.prototype.configure = function (c) { window.__webm.configs.push(c); return configure.call(this, c); };
+/** Logs every VideoEncoder isConfigSupported, configure and encode, and every AudioEncoder configure; `refuse` makes
+ *  isConfigSupported answer false for codecs that start with it; `software` forces the software video encoder (as t16-d47). */
+const encoderLog = (refuse: string[] = [], software = false) => `
+  const configure = VideoEncoder.prototype.configure, encode = VideoEncoder.prototype.encode, isSupported = VideoEncoder.isConfigSupported.bind(VideoEncoder);
+  const audioConfigure = AudioEncoder.prototype.configure;
+  window.__webm = { probes: [], configs: [], encodes: [], audio: [] };
+  VideoEncoder.prototype.configure = function (c) { const used = ${software} ? { ...c, hardwareAcceleration: 'prefer-software' } : c; window.__webm.configs.push(used); return configure.call(this, used); };
+  VideoEncoder.prototype.encode = function (frame, options) { window.__webm.encodes.push({ timestamp: frame.timestamp, keyFrame: !!options?.keyFrame }); return encode.call(this, frame, options); };
   VideoEncoder.isConfigSupported = async c => { window.__webm.probes.push(c.codec); return ${JSON.stringify(refuse)}.some(p => c.codec.startsWith(p)) ? { supported: false, config: c } : isSupported(c); };
+  AudioEncoder.prototype.configure = function (c) { window.__webm.audio.push(c); return audioConfigure.call(this, c); };
   return {};
 `;
-type Log = { probes: string[]; configs: VideoEncoderConfig[] };
+type Log = { probes: string[]; configs: VideoEncoderConfig[]; encodes: { timestamp: number; keyFrame: boolean }[]; audio: AudioEncoderConfig[] };
 const log = (page: Page) => page.evaluate(() => (window as unknown as { __webm: Log }).__webm);
 const video = (file: string) => streams(file).find(s => s.codec_type === 'video');
 const clampText = /at most 1080p|WebM exports use/;
@@ -118,12 +122,57 @@ test('B9 no bitrate limit: 40 Mb/s and 1 Mb/s reach the encoder unchanged, with 
   }
 });
 
-test('B9 Opus audio: a clip with AAC sound exports to WebM with one Opus 48 kHz stereo stream and no remux (CR; ffprobe)', async ({ page }) => {
+test('B9 Opus audio: a clip with AAC sound exports to WebM with one Opus 48 kHz stereo stream at 192 kb/s (the AudioEncoder config) and no remux (CR; ffprobe)', async ({ page }) => {
   const { id } = await setup(page, mkDoc([{ id: 'vid', from: 0, to: 2000, sourceDuration: 3000 }], { fps: 30, size: { width: 320, height: 180 } }), { vid: makeAudioClip(3) });
   const run = await runExport(page, id, { format: 'webm' }, encoderLog());
   const r = completed(run), all = streams(run.file!), a = all.find(s => s.codec_type === 'audio');
   expect(all.map(s => s.codec_type).sort()).toEqual(['audio', 'video']);
   expect(a).toMatchObject({ codec_name: 'opus', sample_rate: '48000', channels: 2 });
+  // Review r1: the encoder config the export actually used, so a change to probe.ts AUDIO.bitrate turns this red.
+  expect((await log(page)).audio.map(c => ({ codec: c.codec, bitrate: c.bitrate, sampleRate: c.sampleRate, numberOfChannels: c.numberOfChannels })))
+    .toEqual([{ codec: 'opus', bitrate: 192_000, sampleRate: 48_000, numberOfChannels: 2 }]);
   expect(r.audioCodec).toBe('opus');
   expect(r.stats.remuxSkipped).toBe('WebM output is always encoded');
 });
+
+// ---- D47 priming on VP9 and AV1 (review r1, "Possible risk"): prime.ts feeds one warm-up copy of frame 0 at −1 frame (timestamp
+// −33 333 µs) and drops every chunk before frame 0. S0 proved it on H.264 only. Chromium's VP9 and AV1 encoders run with
+// g_lag_in_frames = 0 (output in input order) and give libvpx / libaom their own pts, not the frame's timestamp
+// (media/video/vpx_video_encoder.cc, av1_video_encoder.cc), so dropping by timestamp should hold there too. These rows check it.
+// Oracle: the warm-up never reaches the file (ceil(duration × fps) frames, the first at pts 0 and a key frame), and frames 0–2
+// decode within ±1 of the settled frame 29 on a flat #ff3366 1080p frame (the D47 defect was frames 0–2 off the settled colour).
+// D35's (255,35,88) is recorded per frame as an annotation, not asserted: that target was measured on H.264.
+const W = 1920, H = 1080;
+const flatDoc = (ms: number) => {
+  const p = (v: unknown) => ({ defaultValue: v, keyframes: [] }), s = rectShape('s', 'o1', { from: 0, to: ms }, '#ff3366');
+  s.details = { ...s.details, path: `M 0,0 L ${W},0 L ${W},${H} L 0,${H} Z`, points: [{ anchor: { x: 0, y: 0 } }, { anchor: { x: W, y: 0 } }, { anchor: { x: W, y: H } }, { anchor: { x: 0, y: H } }], width: W, height: H };
+  s.properties = { ...s.properties, positionX: p(0), positionY: p(0), width: p(W), height: p(H) };
+  return { schemaVersion: 4, rev: 0, groups: {}, duration: ms, fps: 30, size: { width: W, height: H }, background: { type: 'color', value: 'transparent' }, transitions: [], markers: [],
+    tracks: [{ id: 'o1', name: 'O1', kind: 'overlay', muted: false, solo: false, locked: false, hidden: false, volume: 1 }], layerOrder: [{ type: 'track', id: 'o1' }], items: [s] };
+};
+const centres = (file: string, count: number) => {
+  const buf = ff('ffmpeg', ['-v', 'error', '-i', file, '-an', '-vsync', '0', '-frames:v', String(count), '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], 'buffer') as Buffer, size = W * H * 4, o = ((H >> 1) * W + (W >> 1)) * 4;
+  const out: number[][] = [];
+  for (let f = 0; f + size <= buf.length; f += size) out.push([...buf.subarray(f + o, f + o + 3)]);
+  return out;
+};
+for (const [name, refuse, codecName] of [['VP9', [], 'vp9'], ['AV1', ['vp09'], 'av1']] as const) {
+  test(`B9 D47 ${name}: a 1 s software WebM export at 1080p holds the settled colour on frames 0–2 and the warm-up frame never reaches the file (review r1)`, async ({ page }) => {
+    const { id } = await setup(page, flatDoc(1000), {});
+    const run = await runExport(page, id, { format: 'webm', bitrate: 20_000_000 }, encoderLog([...refuse], true)), r = completed(run);
+    const l = await log(page);
+    expect(l.configs.at(-1)!.codec.slice(0, 4)).toBe(codecName === 'vp9' ? 'vp09' : 'av01');
+    expect(l.encodes[0]).toEqual({ timestamp: -Math.round(1e6 / 30), keyFrame: true }); // the warm-up encode happened
+    expect(l.encodes[1]).toEqual({ timestamp: 0, keyFrame: true });
+    expect(r.frames).toBe(30);
+    const vf = videoFrames(run.file!);
+    expect(video(run.file!)?.codec_name).toBe(codecName);
+    expect(vf).toHaveLength(30);
+    expect(vf[0]).toMatchObject({ key_frame: 1 });
+    expect(vf[0].pts_time).toBeCloseTo(0, 6);
+    const c = centres(run.file!, 30);
+    expect(c).toHaveLength(30);
+    for (const n of [0, 1, 2, 29]) test.info().annotations.push({ type: 'decoded RGB', description: `${name} frame ${n}: ${c[n].join(',')} (D35 target 255,35,88)` });
+    for (const n of [0, 1, 2]) expect(c[n].every((v, i) => Math.abs(v - c[29][i]) <= 1), `${name} frame ${n}: ${c[n]} vs settled ${c[29]} ±1`).toBe(true);
+  });
+}

@@ -14,7 +14,8 @@ import {
   outputDimensions, rangeKeyDelta, setBitrate, setEnd, setResolution, setStart,
 } from '../export/settings';
 import type { ExportFormat, ExportSettings, PresetId, Resolution } from '../export/settings';
-import { WEBM_NOTE } from '../export/webm';
+import { WEBM_NOTE, finalContainer } from '../export/webm';
+import { fpsOf } from '../render/model';
 import { Dialog } from '../ui';
 
 export const RESOLUTION_NAMES: Record<Resolution, string> = { '4k': '4K', '1440p': '1440p', original: 'Original', '1080p': '1080p', '720p': '720p', '480p': '480p' };
@@ -49,6 +50,8 @@ export function resolutionSubtitle(doc: Pick<ProjectDocument, 'size'>, r: Resolu
   return Math.max(out.width, out.height) > Math.max(canvas.width, canvas.height) ? `${dims(out)} · Upscale` : dims(out);
 }
 
+/** True while an Export click is starting its export (one dialog at a time, so module state; review r1 F10). */
+let launching = false;
 export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; title: string; close: () => void }) {
   const duration = doc.duration / 1000, [s, setS] = useState<ExportSettings>(() => defaultSettings(duration));
   const whole = isWholeRange(s, duration), cap = bitrateCap(s.resolution), format = FORMAT_LABELS[s.format ?? 'mp4'];
@@ -57,14 +60,23 @@ export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; titl
     if (delta) { e.preventDefault(); move(at + delta); }
   };
   const run = async () => {
-    const range = whole ? undefined : { startS: s.start, endS: s.end }, bitrate = s.bitrate * 1_000_000;
-    // Findings §7 step 2: the save picker may open first; a cancel abandons the export and leaves this dialog open (D26 default, not from spec).
-    // The picker's suggested name is Cutframe's default file name (project title), not Xapp's "xapp-export" (D26 default, not from spec).
-    const out = { estimate: estimateBytes(bitrate, whole ? duration : s.end - s.start), suggestedName: defaultFilename(s, title) };
-    if (!await launchExport({ store: projectStore, doc, title, filename: s.filename, resolution: s.resolution, bitrate, range, format: s.format }, out)) return;
-    // The export started: its settings are the last-used ones for an agent export (export/last-used.ts, Author, 14 Nov).
-    rememberExport({ resolution: s.resolution, format: s.format ?? 'mp4', filename: s.filename, bitrate: s.bitrate, preset: s.preset, range });
-    close();
+    // Review r1 F10: a second click while this one is still starting (codec probe, room check, picker) does nothing.
+    if (launching) return;
+    launching = true;
+    try {
+      const range = whole ? undefined : { startS: s.start, endS: s.end }, bitrate = s.bitrate * 1_000_000;
+      // Review r1 F8: the container the export will write is negotiated before the picker opens, so a WebM export that falls back
+      // to H.264 in MP4 offers "<name>.mp4" with the MP4 type. The export still asks for WebM, so its own negotiation (the same
+      // probes) reports the fallback. The probe runs inside the click's transient activation (Chromium: 5 s), which the picker needs.
+      const container = await finalContainer(s.format ?? 'mp4', { ...outputDimensions(doc, s.resolution), fps: fpsOf(doc), bitrate });
+      // Findings §7 step 2: the save picker may open first; a cancel abandons the export and leaves this dialog open (D26 default, not from spec).
+      // The picker's suggested name is Cutframe's default file name (project title), not Xapp's "xapp-export" (D26 default, not from spec).
+      const out = { estimate: estimateBytes(bitrate, whole ? duration : s.end - s.start), suggestedName: defaultFilename({ ...s, format: container }, title) };
+      if (!await launchExport({ store: projectStore, doc, title, filename: s.filename, resolution: s.resolution, bitrate, range, format: s.format }, out)) return;
+      // The export started: its settings are the last-used ones for an agent export (export/last-used.ts, Author, 14 Nov).
+      rememberExport({ resolution: s.resolution, format: s.format ?? 'mp4', filename: s.filename, bitrate: s.bitrate, preset: s.preset, range });
+      close();
+    } finally { launching = false; }
   };
   return <Dialog title="Export Video" close={close}>
     <div className="export-dialog">
