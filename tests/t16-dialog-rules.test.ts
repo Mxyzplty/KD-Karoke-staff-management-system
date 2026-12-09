@@ -222,6 +222,43 @@ describe('T16 A8 range slider (written-spec oracle: 100 ms step grid, arrows ±0
   });
 });
 
+// Landing review P1-1 and P3-7 (lane A, 29 Nov 07:14): the range thumbs on durations with a hundredths digit. A thumb move is one the
+// dialog makes (export-dialog.tsx:114-117): a slider value (min 0, max d, step 0.1, so j / 10 for every j with j / 10 <= d), or a key:
+// the thumb's own value + rangeKeyDelta(key). d is doc.duration / 1000 (export-dialog.tsx:56). prep's range check (prep.ts:73, with
+// TOLERANCE 0.01 at prep.ts:16; neither is exported) is stated as written: startS >= 0, endS > startS, endS * 1000 <= duration ms + 0.01.
+const KEYS = ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown'];
+const sliderValues = (ms: number) => Array.from({ length: Math.floor(ms / 100) + 1 }, (_, j) => j / 10);
+const prepAccepts = (s: ExportSettings, ms: number) => s.start >= 0 && s.end > s.start && s.end * 1000 <= ms + 0.01;
+const inRange = (s: ExportSettings, ms: number) => 0 <= s.start && s.start < s.end && s.end <= ms / 1000 && prepAccepts(s, ms);
+const startMoves = (s: ExportSettings, values: number[]) =>
+  [...values.map(v => setStart(s, v)), ...KEYS.map(k => setStart(s, s.start + rangeKeyDelta(k)))];
+const endMoves = (s: ExportSettings, values: number[], d: number) =>
+  [...values.map(v => setEnd(s, v, d)), ...KEYS.map(k => setEnd(s, s.end + rangeKeyDelta(k), d))];
+
+describe('T16 range thumbs on hundredths durations (landing review P1-1, P3-7; lane A 29 Nov 07:14; the prep.ts:73 check)', () => {
+  it('P1-1: 13.96 s, the start thumb at its maximum, then the end thumb by a drag and by each key: 0 <= start < end <= 13.96 and prep accepts the range', () => {
+    const ms = 13960, d = ms / 1000, values = sliderValues(ms), top = values[values.length - 1];
+    expect(top).toBe(13.9);
+    const s = setStart(defaultSettings(d), top);
+    const moves: [string, number][] = [['drag 13.9', top], ...KEYS.map((k): [string, number] => [k, s.end + rangeKeyDelta(k)])];
+    const bad = moves.map(([how, t]) => [how, setEnd(s, t, d)] as const).filter(([, e]) => !inRange(e, ms)).map(([how, e]) => [how, e.start, e.end]);
+    expect(bad).toEqual([]);
+  });
+  it('P3-7: every duration 0.20 to 30.00 s in 0.01 s steps; one thumb by each slider value and each key from the opening state, then the other thumb by the slider ends and each key: 0 <= start < end <= d and prep accepts every range', () => {
+    let checked = 0;
+    const bad: [number, number, number][] = [];
+    for (let ms = 200; ms <= 30000; ms += 10) {
+      const d = ms / 1000, opening = defaultSettings(d), values = sliderValues(ms), ends = [values[0], values[values.length - 1]];
+      const check = (s: ExportSettings) => { checked++; if (!inRange(s, ms)) bad.push([ms, s.start, s.end]); };
+      for (const a of startMoves(opening, values)) { check(a); endMoves(a, ends, d).forEach(check); }
+      for (const a of endMoves(opening, values, d)) { check(a); startMoves(a, ends).forEach(check); }
+    }
+    // checked: 2 orders x (slider values + 6 keys) x (1 + 2 slider ends + 6 keys), summed over the 2981 durations: 18 x 469657.
+    expect({ checked, durations: new Set(bad.map(b => b[0])).size, moves: bad.length, first: bad[0] ?? null })
+      .toEqual({ checked: 8453826, durations: 0, moves: 0, first: null });
+  });
+});
+
 // A24: scripted field edits. Each step is [edit, expected preset, expected resolution, expected bitrate]; every script starts from the opening state.
 type Edit = ['preset', PresetId] | ['res', Resolution] | ['bitrate', number];
 type Step = [Edit, PresetId, Resolution, number];

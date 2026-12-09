@@ -248,6 +248,9 @@ test('R2 SUPERSEDED: a second export of the project started while the first runs
   })()`);
   await pressExport(page);
   await expect(barOf(page)).toBeVisible();
+  // Landing review P3-4: the first job's render id, from the bar's data-render-id (export-job.tsx ExportJobStatus), before the second starts.
+  const firstId = await barOf(page).getAttribute('data-render-id');
+  expect(firstId, 'the bar names the first job').toBeTruthy();
   // Second export: the editor's Export button when the UI offers it while a job runs; else the same project's startExport (same project key).
   const button = page.getByRole('button', { name: 'Export', exact: true }), viaUi = await button.count() > 0 && await button.isEnabled();
   test.info().annotations.push({ type: 'second-export', description: viaUi ? 'through the Export button' : 'through startExport (the button is not offered while a job runs)' });
@@ -263,4 +266,10 @@ test('R2 SUPERSEDED: a second export of the project started while the first runs
   await page.waitForTimeout(500);
   await expect(failedOf(page)).toHaveCount(0);
   await expect(page.getByText(/^Export failed: /)).toHaveCount(0);
+  // Landing review P3-4: the first job's own end, read through the app's job API (export/index.ts awaitExport), not from page text.
+  const firstEnd = await page.evaluate(`(async () => {
+    const e = '/src/export/index.ts', ex = await import(e), st = await ex.awaitExport(${JSON.stringify(firstId)});
+    return { status: st.status, code: st.error ? st.error.code : null };
+  })()`);
+  expect(firstEnd, 'the first job ended failed, SUPERSEDED').toEqual({ status: 'failed', code: 'SUPERSEDED' });
 });
