@@ -359,9 +359,9 @@ export function framePlan(doc: ProjectDocument, t: number, out: Size = projectSi
 // ---- §53.8 frame loop and clocks.
 export const fpsOf = (doc: Pick<ProjectDocument, 'fps'>) => doc.fps || 30;
 export const frameTime = (n: number, fps: number) => n / fps * 1000;
-/** A range's frames [floor(start × fps), ceil(end × fps) − 1]; 1e-9 absorbs float noise such as 8.3 × 30 = 249.00000000000003
- *  (review F5). The one rounding the export plan and the dialog share. */
-export const rangeFrameSpan = (startS: number, endS: number, fps: number) => ({ first: Math.floor(startS * fps + 1e-9), last: Math.ceil(endS * fps - 1e-9) - 1 });
+/** A range's frames [floor(start × fps), ceil(end × fps) − 1] with no slack: Xapp keeps float noise, so 8.3 × 30 =
+ *  249.00000000000003 ends on frame 249 (lane R RC 12.2). The one rounding the export plan and the dialog share (review F5). */
+export const rangeFrameSpan = (startS: number, endS: number, fps: number) => ({ first: Math.floor(startS * fps), last: Math.ceil(endS * fps) - 1 });
 /** The export's frames: N = ceil(duration / 1000 × fps) after the leading-gap shift (earliest exported item start > 1 ms);
  *  a range gives rangeFrameSpan with no shift. */
 export function exportPlan(doc: ProjectDocument, range?: { startS: number; endS: number }) {
@@ -369,7 +369,7 @@ export function exportPlan(doc: ProjectDocument, range?: { startS: number; endS:
   if (range) { const { first, last } = rangeFrameSpan(range.startS, range.endS, fps); return { fps, first, count: last + 1 - first, shiftMs: 0 }; }
   const exported = new Set(stack(doc).filter(id => !hidden(doc, id))), starts = doc.items.filter(i => exported.has(i.trackId)).map(i => i.display.from);
   const earliest = starts.length ? Math.min(...starts) : 0, shiftMs = earliest > 1 ? earliest : 0;
-  return { fps, first: 0, count: Math.ceil(((doc.duration ?? 8000) - shiftMs) / 1000 * fps), shiftMs };
+  return { fps, first: 0, count: Math.ceil(Math.max(0, (doc.duration ?? 8000) - shiftMs) / 1000 * fps), shiftMs }; // shifted duration clamped at 0, no slack (lane R)
 }
 export type Plan = ReturnType<typeof exportPlan>;
 /** Export frame n shows the timeline at this ms; encoded timestamp in s. */

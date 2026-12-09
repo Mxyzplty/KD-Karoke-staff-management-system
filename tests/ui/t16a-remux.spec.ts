@@ -62,7 +62,7 @@ test('L5 remux, AAC ending after the last frame, item length from the probed dur
   // The premise: the probe's duration counts the audio tail, and the item takes it whole (T14's model, unchanged).
   expect(f1.durationMs, JSON.stringify(f1)).toBeGreaterThan(2000 + 1);
   expect(f1.length).toBe(f1.durationMs); expect(f1.sourceDuration).toBe(f1.durationMs);
-  expect(Math.ceil(f1.durationMs / 1000 * 30 - 1e-9), 'plan.count from the probed duration').toBe(61);
+  expect(Math.ceil(f1.durationMs / 1000 * 30), 'plan.count from the probed duration').toBe(61);
   const r = completed(run);
   expect(r.stats.path, `remuxSkipped: ${r.stats.remuxSkipped}`).toBe('remux');
   const [sv, ov] = [packets(src, 'v:0'), packets(run.file!, 'v:0')];

@@ -28,8 +28,8 @@ export type IntegrityExpect = { frames: number; fps: number; durationS?: number;
 
 const fail = (detail: string, data?: Record<string, unknown>) => new ExportError('ENCODE_ERROR', `The exported file failed the integrity check: ${detail}`, data);
 
-/** Expected video frames of a timeline: ceil(duration × fps) (the 1e-9 keeps an exact product from rounding up). */
-export const expectedFrames = (durationS: number, fps: number) => Math.ceil(durationS * fps - 1e-9);
+/** Expected video frames of a timeline: Xapp's no-range count, ceil(duration × fps), no slack (lane R, C l.11166 @15022). */
+export const expectedFrames = (durationS: number, fps: number) => Math.ceil(durationS * fps);
 
 /** Throws ENCODE_ERROR when the finished file has the wrong frame count or its last group of pictures does not decode. */
 export async function verifyOutput(blob: Blob, expect: IntegrityExpect): Promise<void> {
