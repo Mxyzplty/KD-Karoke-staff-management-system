@@ -92,8 +92,10 @@ async function poll(status: (renderId: string) => Promise<Body>, renderId: strin
   return seen;
 }
 
-test('in-tab handler: exportProject {} with no export yet in this page load renders the whole timeline as MP4 at the original size, named export_<ms>; getExportStatus ends completed with a downloadUrl (contract oracle #36–40; Author, 14 Nov; ffprobe ground truth)', async ({ page }) => {
+test('in-tab handler: exportProject {} with no export yet in this page load renders the whole timeline as MP4 at the original size, named export_<ms>; getExportStatus ends completed with a downloadUrl, and the save picker is never called (contract oracle #36–40; Author, 14 Nov; RC 5.7 §3 / plan K2; ffprobe ground truth)', async ({ page }) => {
   await project(page); const execute = inTab(page);
+  // RC 5.7 §3 / plan K2: an agent export never asks for a save file. A spy replaces the browser's picker (output.ts reads it at call time).
+  await page.evaluate(() => { const w = window as unknown as { pickerCalls: number; showSaveFilePicker: () => Promise<never> }; w.pickerCalls = 0; w.showSaveFilePicker = async () => { w.pickerCalls++; throw new DOMException('spy', 'AbortError'); }; });
   const started = await execute('exportProject', {});
   // Stored G-13 M03: exactly 4 keys in this order, one fixed message; no warning while the tab is visible (RC 5.7).
   expect(started).toEqual({ success: true, renderId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/), status: 'started', message: expect.any(String) });
@@ -110,6 +112,7 @@ test('in-tab handler: exportProject {} with no export yet in this page load rend
   const rec = await record(page, started.renderId); // Author, 14 Nov: no call value, no last-used one; never the project title (RC 5.7)
   expect(rec).toMatchObject({ filename: expect.stringMatching(/^export_\d+\.mp4$/), title: expect.stringMatching(/^export_\d+$/), frames: 60, width: 160, height: 90 });
   expect(rec.filename).toBe(`${rec.title}.mp4`); // the Library row's title is the file's base
+  expect(await page.evaluate(() => (window as unknown as { pickerCalls: number }).pickerCalls)).toBe(0);
 });
 
 test('in-tab handler: the same execution key sent twice starts one export and answers the stored result (ledger, agent tool results A0.2)', async ({ page }) => {

@@ -10,8 +10,18 @@
 //                           is not a number, or the estimate call throws.
 //   "provisional (D26 default)" = the "MP4 video" picker description.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// The agent-entry case runs the real Executor → exportProject → startExport; only the render, the integrity check and the meter are stubbed.
+const run = vi.hoisted(() => vi.fn());
+vi.mock('../apps/web/src/export/pipeline', async importOriginal => ({ ...(await importOriginal<typeof import('../apps/web/src/export/pipeline')>()), runExport: run }));
+vi.mock('../apps/web/src/export/integrity', () => ({ verifyOutput: async () => undefined }));
+vi.mock('../apps/web/src/settings/meter', () => ({ countExport: () => undefined }));
 import type { SavePicker } from '../apps/web/src/export/output';
 import { PICKER_TYPES, RETRY_TO_FILE_CODES, canRetryToFile, chooseOutput, opfsHasRoom, pickerTypes, savePicker } from '../apps/web/src/export/output';
+import { Executor } from '../apps/web/src/agent/executor';
+import { awaitExport } from '../apps/web/src/export/index';
+import { launchExport, trackExport } from '../apps/web/src/editor/export-job';
+import { fixture } from './t03-fixtures';
 
 const handle = { name: 'out.mp4', createWritable: async () => new WritableStream() };
 const OPFS = (usage = 0, quota = 1000) => ({ storage: { getDirectory: async () => ({}), estimate: async () => ({ quota, usage }) } });
@@ -21,11 +31,27 @@ const mkPicker = (impl: () => Promise<typeof handle> = async () => handle) => vi
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('step 1 chooseOutput: when to ask (written-spec oracle: findings §7 step 2 (i))', () => {
-  it('an agent export never asks, even when forced and with no room', async () => {
-    vi.stubGlobal('navigator', {});
-    const picker = mkPicker();
-    expect(await chooseOutput({ estimate: 10, suggestedName: 'a.mp4', agent: true, force: true, picker })).toEqual({ abandoned: false, handle: null });
+  // The browser has showSaveFilePicker and no OPFS, so a UI export asks (the control below); the same browser through the agent
+  // entry (the tab's Executor, as agent/link.ts calls it) never reaches the picker, and the export still completes.
+  it('an agent export never asks: exportProject through the Executor never calls showSaveFilePicker; a UI export in the same browser does', async () => {
+    const target = { addEventListener: () => undefined, removeEventListener: () => undefined };
+    const picker = vi.fn(async () => { throw err('AbortError'); });
+    vi.stubGlobal('navigator', {}); vi.stubGlobal('showSaveFilePicker', picker); vi.stubGlobal('addEventListener', target.addEventListener);
+    vi.stubGlobal('removeEventListener', target.removeEventListener); vi.stubGlobal('document', { ...target, visibilityState: 'visible' });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:agent');
+    run.mockReset(); run.mockResolvedValue({ blob: new Blob([new Uint8Array(30)]), filename: 'export_1.mp4', frames: 30, fps: 30, size: { width: 1280, height: 720 }, codec: 'avc1.640028', messages: [] });
+    const store = { putRow: async () => undefined } as never, doc = fixture(), data = new Map<string, string>(), runtime = { bus: { doc, subscribe: () => () => undefined } };
+    const ex = new Executor({ storage: { getItem: k => data.get(k) ?? null, setItem: (k, v) => { data.set(k, v); } }, current: () => runtime as never,
+      exportDeps: async () => ({ store, track: title => trackExport(title, undefined, { modal: false }) }), ui: () => ({ selection: [], playheadMs: 0 }) });
+    const started = await ex.execute({ type: 'call', callId: 'c1', executionKey: 'k1', toolName: 'exportProject', input: {} }) as { success: boolean; renderId: string };
+    expect(started, JSON.stringify(started)).toMatchObject({ success: true, status: 'started' });
+    expect((await awaitExport(started.renderId)).status).toBe('completed');
+    expect(run).toHaveBeenCalledTimes(1);
     expect(picker).not.toHaveBeenCalled();
+    // Control: the UI path in this same browser reaches the picker (a cancel there abandons, so nothing starts).
+    expect(await launchExport({ store, doc, title: 'T', filename: '' }, { estimate: 10, suggestedName: 'T.mp4' })).toBe(false);
+    expect(picker).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(1);
   });
   it('no save picker in the browser: continues without a handle', async () => {
     vi.stubGlobal('navigator', {});

@@ -18,17 +18,27 @@ export const AGENT_DEFAULTS = { resolution: 'original', format: 'mp4', bitrate: 
 /** "export_<ms>": the default file name with no call value and no last-used one (Author, 14 Nov); <ms> is Date.now(). */
 export const defaultAgentFilename = (now = Date.now()) => `export_${now}`;
 
+/** The file name the call or the last-used settings give, else "" (no name given). A blank or whitespace name counts as none: the
+ *  call's (r1 F6, D26 default, lane A accepted) and the dialog's field left blank. */
+export function givenFilename(filename?: string): string {
+  const l = lastUsed()?.filename;
+  return filename?.trim() ? filename : l?.trim() ? l : '';
+}
+/** prepare()'s range check (export/prep.ts, 0.01 ms tolerance): the range lies inside a timeline of durationMs. */
+const fits = (r: Range, durationMs: number) => r.startS >= 0 && r.endS > r.startS && r.endS * 1000 <= durationMs + 0.01;
+
 /** exportProject's 7 settings (Author, 14 Nov): resolution, format and filename are the call's value, else the last-used value, else
- *  original / mp4 / "export_<ms>"; bitrate, preset and range are the last-used value, else 20 Mbps / none / the whole timeline. An
- *  empty last-used filename (the dialog's field left blank) counts as no value. */
-export function agentSettings(input: { resolution?: Resolution; format?: ExportFormat; filename?: string }, now = Date.now()): LastUsed {
-  const l = lastUsed();
+ *  original / mp4 / "export_<ms>"; bitrate, preset and range are the last-used value, else 20 Mbps / none / the whole timeline.
+ *  A last-used range that does not fit the open timeline (durationMs) is dropped, so the whole timeline is exported (r1 F4, D26
+ *  default until lane R answers). */
+export function agentSettings(input: { resolution?: Resolution; format?: ExportFormat; filename?: string; durationMs?: number }, now = Date.now()): LastUsed {
+  const l = lastUsed(), range = l?.range && (input.durationMs === undefined || fits(l.range, input.durationMs)) ? l.range : undefined;
   return {
     resolution: input.resolution ?? l?.resolution ?? AGENT_DEFAULTS.resolution,
     format: input.format ?? l?.format ?? AGENT_DEFAULTS.format,
-    filename: input.filename ?? (l?.filename || defaultAgentFilename(now)),
+    filename: givenFilename(input.filename) || defaultAgentFilename(now),
     bitrate: l?.bitrate ?? AGENT_DEFAULTS.bitrate,
     preset: l?.preset ?? null,
-    ...(l?.range ? { range: l.range } : {}),
+    ...(range ? { range } : {}),
   };
 }

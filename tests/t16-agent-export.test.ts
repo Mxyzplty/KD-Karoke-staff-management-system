@@ -90,10 +90,6 @@ describe('exportProject with an injected start', () => {
     expect(r).toEqual({ success: true, renderId: 'render_x', status: 'started', message: START_MESSAGE });
     expect(START_MESSAGE).not.toContain('render_x');
   });
-  it('own choice (W16): a refusal keeps its code and message (NOT_IMPLEMENTED)', () => {
-    const r = exportProject({ doc, store, start: () => { throw new StoreError('NOT_IMPLEMENTED', 'Export as webm is not available yet; export as MP4.'); } }, { format: 'webm' });
-    expect(r).toEqual({ success: false, code: 'NOT_IMPLEMENTED', error: 'Export as webm is not available yet; export as MP4.' });
-  });
   describe('RC 5.7: warning only when the tab is hidden as exportProject returns (read once, no listener)', () => {
     afterEach(() => { vi.unstubAllGlobals(); });
     it('hidden: a 5th key warning = BACKGROUND_WARNING, last', () => {
@@ -295,6 +291,13 @@ describe('Executor routing', () => {
     const other = runtime();
     const ex2 = mk(rt, start, () => cur, async () => { cur = other; return { store, start }; });
     expect(await ex2.execute(call('exportProject'))).toEqual(NO_PROJECT_OPEN);
+    expect(start).not.toHaveBeenCalled();
+  });
+  it('own choice (W16; executor.ts unavailable(e)): a deps-load failure is PROJECT_UNAVAILABLE with its own text and operationMayHaveRun, and starts nothing', async () => {
+    const start = vi.fn(() => 'r'), fail = (e: unknown) => mk(runtime(), start, undefined, async () => { throw e; }).execute(call('exportProject'));
+    expect(await fail(new Error('Failed to fetch dynamically imported module'))).toEqual({ success: false, code: 'PROJECT_UNAVAILABLE', error: 'Failed to fetch dynamically imported module', operationMayHaveRun: true });
+    expect(await fail({})).toEqual({ success: false, code: 'PROJECT_UNAVAILABLE', error: 'Unable to verify the open project.', operationMayHaveRun: true });
+    expect(await fail(new StoreError('NOT_FOUND', 'Project not found'))).toEqual({ success: false, code: 'NOT_FOUND', error: 'Project not found', operationMayHaveRun: true });
     expect(start).not.toHaveBeenCalled();
   });
   it('other tools keep the old NO_PROJECT text with no project (deleteItems)', async () => {

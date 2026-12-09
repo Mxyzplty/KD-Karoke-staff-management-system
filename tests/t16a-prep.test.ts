@@ -121,10 +121,10 @@ describe('T16a prepare', () => {
     expect(prepare(d, { startS: 1, endS: 2 }).plan).toMatchObject({ first: 30, count: 30, shiftMs: 0 });
     expect(prepare(d, { startS: 0.5, endS: 1.51 }).plan).toMatchObject({ first: 15, count: Math.ceil(1.51 * 30) - 15, shiftMs: 0 });
   });
-  it('a range outside the composition is CLIENT_BUG: negative start, end before start, end past the duration', () => {
+  it('a range outside the composition (negative start, end past the duration) is CLIENT_BUG; an empty range is INVALID_RANGE', () => {
     const d = doc([clip('a', 'v1')]);
     expect(code(() => prepare(d, { startS: -1, endS: 2 }))).toBe('CLIENT_BUG');
-    expect(code(() => prepare(d, { startS: 2, endS: 2 }))).toBe('CLIENT_BUG');
+    expect(code(() => prepare(d, { startS: 2, endS: 2 }))).toBe('INVALID_RANGE');
     expect(code(() => prepare(d, { startS: 1, endS: 5.5 }))).toBe('CLIENT_BUG');
     expect(code(() => prepare(d, { startS: 0, endS: 5 }))).toBeUndefined();
   });

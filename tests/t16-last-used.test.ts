@@ -163,11 +163,27 @@ describe('Author, 14 Nov: opening or changing the dialog without exporting does 
 });
 
 describe('Author, 14 Nov: a UI export carries into an agent export on another project (point 4)', () => {
-  it('last-used from the dialog, then exportProject {} on a different doc: range 1–3 s, 720p, 10 Mbps, export_<ms>', async () => {
-    const m = await fresh(); m.rememberExport(last);
-    const { sent } = call(m, {}, docB);
-    expect(sent.doc).toBe(docB);
-    expect(sent).toMatchObject({ range: { startS: 1, endS: 3 }, resolution: '720p', bitrate: 10e6, format: 'mp4', filename: expect.stringMatching(/^export_\d+$/) });
+  // The project open is the real one: timeline/runtime installRuntime on an AutosaveSession, the call editor.tsx makes when a project
+  // opens; the Executor follows activeRuntime as in the tab. A reset added to that path fails this test.
+  it('last-used from the dialog on project A, then project B opened and exportProject {}: range 1–3 s, 720p, 10 Mbps, export_<ms>', async () => {
+    const target = { addEventListener: () => undefined, removeEventListener: () => undefined };
+    vi.stubGlobal('document', { ...target, visibilityState: 'visible' }); vi.stubGlobal('window', target);
+    try {
+      const m = await fresh();
+      const [{ installRuntime }, { AutosaveSession }, { Executor }, { emptyDocument }] = await Promise.all([import('../apps/web/src/timeline/runtime'),
+        import('../apps/web/src/store/autosave'), import('../apps/web/src/agent/executor'), import('../apps/web/src/store/model')]);
+      const rtStore = { row: async () => undefined, putRow: async () => undefined, library: async () => ({ assets: [], links: [] }) } as never;
+      const open = (id: string) => installRuntime(new AutosaveSession({ save: async () => undefined, read: async () => undefined } as never, id, { ...emptyDocument(), duration: 5000 }), rtStore, id);
+      const start = vi.fn((_o: unknown) => 'render_x'), data = new Map<string, string>();
+      const ex = new Executor({ storage: { getItem: k => data.get(k) ?? null, setItem: (k, v) => { data.set(k, v); } }, exportDeps: async () => ({ store, start: start as never }), ui: () => ({ selection: [], playheadMs: 0 }) });
+      const closeA = open('project-a'); m.rememberExport(last); closeA();
+      const closeB = open('project-b');
+      expect(await ex.execute({ type: 'call', callId: 'c1', executionKey: 'k1', toolName: 'exportProject', input: {} })).toMatchObject({ success: true, status: 'started' });
+      const sent = start.mock.calls[0][0] as Sent & { doc: { duration: number } };
+      expect(sent.doc.duration).toBe(5000); // project B's document
+      expect(sent).toMatchObject({ range: { startS: 1, endS: 3 }, resolution: '720p', bitrate: 10e6, format: 'mp4', filename: expect.stringMatching(/^export_\d+$/) });
+      closeB();
+    } finally { vi.unstubAllGlobals(); }
   });
 });
 

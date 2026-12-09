@@ -8,7 +8,7 @@
 import { awaitExport, classifyExportError, getExportStatus, startExport } from '../export';
 import { exportFilename } from '../export/pipeline';
 import type { ExportFormat, ExportOptions, Progress } from '../export';
-import { agentSettings, rememberExport } from '../export/last-used';
+import { agentSettings, givenFilename, rememberExport } from '../export/last-used';
 import { clampBitrate } from '../export/settings';
 import type { Resolution } from '../export/settings';
 import type { ProjectStore } from '../store/database';
@@ -44,7 +44,8 @@ const failure = (e: unknown): ToolResult => {
 };
 
 export function exportProject(deps: ExportDeps, input: Record<string, unknown>): ToolResult {
-  const s = agentSettings({ resolution: input.resolution as Resolution | undefined, format: input.format as ExportFormat | undefined, filename: input.filename as string | undefined });
+  const given = givenFilename(input.filename as string | undefined);
+  const s = agentSettings({ resolution: input.resolution as Resolution | undefined, format: input.format as ExportFormat | undefined, filename: given, durationMs: deps.doc.duration });
   // The bitrate is lowered to the resolution's cap, as the dialog's resolution change does (D26 default, not from contract).
   const settings = { ...s, bitrate: clampBitrate(s.resolution, s.bitrate) }, { resolution, format, filename, range } = settings;
   // The file is <base>.<format>; the Library row and the top bar show the same base.
@@ -54,7 +55,8 @@ export function exportProject(deps: ExportDeps, input: Record<string, unknown>):
     renderId = (deps.start ?? startExport)({ store: deps.store, doc: deps.doc, title, filename, format, resolution, range,
       bitrate: settings.bitrate * 1_000_000, onProgress: job?.progress });
   } catch (e) { return failure(e); }
-  rememberExport(settings);
+  // A generated export_<ms> is not remembered, so the next call gets a fresh one; a given name is (r1 M2, D26 default until lane R answers).
+  rememberExport({ ...settings, filename: given });
   job?.start(renderId);
   const row: { resolution: string; startedAt: string; completedAt?: string } = { resolution, startedAt: xappTime(new Date()) };
   rows.set(renderId, row);
@@ -79,7 +81,7 @@ export function exportStatus(input: Record<string, unknown>): ToolResult {
     success: true, status: st.status,
     downloadUrl: st.status === 'completed' ? st.downloadUrl ?? null : null,
     error: st.status === 'failed' ? (st.error?.code === 'USER_CANCELLED' ? CANCELLED_ERROR : st.error?.message || 'Unknown error').slice(0, 500) : null,
-    fileSizeBytes: r ? r.blob.size : null,
+    fileSizeBytes: r ? st.fileSizeBytes ?? null : null,
     durationSeconds: r ? Number((r.frames / r.fps).toPrecision(15)) : null,
     resolution: r ? `${r.size.width}x${r.size.height}` : row?.resolution ?? null,
     startedAt: row?.startedAt ?? null,

@@ -44,9 +44,9 @@ const rows = [...EXPORT_FAILURES.filter(r => !NO_DIALOG.includes(r.code)).map(r 
   { code: 'UNKNOWN', kind: 'our_bug', text: failure('UNKNOWN').message }];
 
 describe('every code but a cancel or a supersede opens the dialog (EC §12, D26)', () => {
-  it('the walk covers the whole table: 27 codes + the 5 T05 font codes, plus UNKNOWN, minus the 2 without a dialog', () => {
-    expect(EXPORT_FAILURES.filter(r => !r.code.startsWith('FONT_'))).toHaveLength(27); // + UNKNOWN = the 28 failure codes (T16 plan A20)
-    expect(rows).toHaveLength(32 - 2 + 1);
+  it('the walk covers the whole table: 28 codes + the 5 T05 font codes, plus UNKNOWN, minus the 2 without a dialog', () => {
+    expect(EXPORT_FAILURES.filter(r => !r.code.startsWith('FONT_'))).toHaveLength(28); // 27 §12 codes + INVALID_RANGE (D26, lane C 15 Nov); + UNKNOWN
+    expect(rows).toHaveLength(33 - 2 + 1);
   });
   it.each(rows)('$code ($kind): title, §12 text, code, "Try again" iff kind ≠ our_bug, no "Save to a file" without a picker', async row => {
     trackExport('T', () => undefined).start(`r-${row.code}`);
