@@ -219,7 +219,7 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
       if (d > BOX_TOLERANCE_PX) failures.push({ check: 'caption-box', item: c.id, frame: f, expected: `offset <= ${BOX_TOLERANCE_PX} px`, actual: d });
     }
     items[c.id] = { shownFrames: c.shown, oursBox: caps.ours[k][c.shown[0]] as unknown as Json, scoredFrames: offsets.length, maxOffsetPx: offsets.length ? Math.max(...offsets) : null,
-      ...(given ? { methodCheckMaxOffsetPx: method.length ? Math.max(...method) : null } : {}) };
+      ...(given ? { methodCheckMaxOffsetPx: method.length ? Math.max(...method) : null } : {}) } as unknown as Json;
   });
   // Heading: one time-mask box per side; presence per frame on our side equals the displayed frames.
   const shownH = range(L.heading.shown), mineH = headingMask(white.ours, shownH, L.heading.region), theirsH = headingMask(white.theirs, shownH, L.heading.region);
@@ -234,7 +234,7 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
     if (d > BOX_TOLERANCE_PX) failures.push({ check: 'heading-box', item: 'o1-text', frame: f, expected: `offset <= ${BOX_TOLERANCE_PX} px`, actual: d });
   }
   items['o1-text'] = { shownFrames: L.heading.shown, oursBox: mineH.box as unknown as Json, maskPixels: { ours: mineH.pixels, ref: theirsH.pixels }, scoredFrames: offsetsH.length,
-    maxOffsetPx: offsetsH.length ? Math.max(...offsetsH) : null, ...(given ? { methodCheckMaxOffsetPx: methodH.length ? Math.max(...methodH) : null, givenFramesOutsideShown: [...given.heading.keys()].filter(f => !setH.has(f)).length } : {}) };
+    maxOffsetPx: offsetsH.length ? Math.max(...offsetsH) : null, ...(given ? { methodCheckMaxOffsetPx: methodH.length ? Math.max(...methodH) : null, givenFramesOutsideShown: [...given.heading.keys()].filter(f => !setH.has(f)).length } : {}) } as unknown as Json;
   const ssims = rows.map(r => r.ssim), psnrs = rows.map(r => r.psnrDb ?? Infinity);
   return { rows, failures, items, lowestSsim: Math.min(...ssims), lowestPsnrDb: Number.isFinite(Math.min(...psnrs)) ? Math.min(...psnrs) : null };
 }
