@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T16 W11 Part A (deferred feature exports), plan rows R10, R17, R26. Every row is synthetic (ffmpeg-made media, generated shapes), so it runs on CI;
-// only the three S1 rows of R10 need the fixture store and skip without it.
+// only the two S1 rows of R10 need the fixture store and skip without it (R10 insert on S1 is T43's red-first test, Author item 46 Q4b).
 //   R10 (plan OQ11, ruled D53)  T03 edit ops in the export: split, ripple delete, insert. Each edit goes through activeRuntime (the command bus, as
 //       t03-two-path.spec.ts), is saved, then exported. Oracle: "formula oracle" = the T00 oracle (parity/oracle) over the edited STORED document,
 //       sources decoded by ffmpeg. Every frame is scored with the match rule, and the frames around each cut must match their own oracle frame better
@@ -131,6 +131,7 @@ test.describe('R10 T03 edit ops in the export', () => {
     test(`R10 ${e.name}: every frame matches the T00 oracle over the edited document and each cut is on the right frame (formula oracle; frames = ceil(dur x fps); a neighbour frame scores lower)`, async ({ page }) => {
       await editRow(page, e, testClip('t16-feat-edit.mp4', { seconds: 3 }), { width: 160, height: 90 }, 'all');
     });
+    if (e.name === 'insert') continue; // R10 insert on S1 moved, unwaived and unchanged, to T43 as its red-first test (Author item 46 Q4b).
     test(`R10 ${e.name} on S1 (store, 1080x1920 source frame-number clip; formula oracle at the cut frames)`, async ({ page }) => {
       test.skip(!hasStore, NO_STORE);
       test.skip(!haveFile(S1()), 'S1 is not in the fixture store');

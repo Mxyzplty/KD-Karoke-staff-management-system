@@ -12,7 +12,8 @@
 import { expect, test } from '@playwright/test';
 import { ffmpegAvailable } from '../media-fixtures';
 import { skipTour } from './t02-support';
-import { completed, decodePcm, decodeRgba, formatOf, genMedia, mkDoc, runExport, setup, fixture, haveFile, NO_STORE } from './t16a-support';
+import { completed, decodePcm, decodeRgba, formatOf, genMedia, mkDoc, runExport, setup, fixture, haveFile, NO_STORE, streams } from './t16a-support';
+import { decodeWithFfmpeg } from '../t13-support';
 import { editorFrame, expectMatch, score, u8, type Score } from './t16-feature-support';
 import { levels } from '../../apps/web/src/audio/oracle';
 
@@ -41,9 +42,11 @@ test('R4 HDR: an HDR10 (PQ) source re-encoded by the export matches the tone-map
 
 // ---- R5 ---------------------------------------------------------------------------------------------------------------------------------
 const WIN = 4800, GATE_DB = 0.5, FLOOR_DB = -50;
-/** The file's left-channel level per 100 ms window against ffmpeg's decode of `source` (both stereo 48 kHz, ffmpeg's own up-mix of a mono source). */
+/** At 48 kHz the mix copies native mono into each stereo output channel at unity. */
 function expectLevels(what: string, file: string, source: string, ms: number) {
-  const got = decodePcm(file).left, want = decodePcm(source).left.subarray(0, Math.round(ms * 48)), n = Math.min(got.length, want.length), rows: string[] = [];
+  const channels = streams(source).filter(s => s.codec_type === 'audio').map(s => s.channels);
+  expect(channels, `${what}: the source has one mono audio stream`).toEqual([1]);
+  const got = decodePcm(file).left, want = decodeWithFfmpeg(source).subarray(0, Math.round(ms * 48)), n = Math.min(got.length, want.length), rows: string[] = [];
   expect(got.length, `${what}: the file holds the source's length`).toBeGreaterThanOrEqual(want.length - 4800);
   let gated = 0;
   for (let k = 1; (k + 1) * WIN <= n - WIN; k++) {

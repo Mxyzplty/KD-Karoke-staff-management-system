@@ -18,7 +18,7 @@ import { renderAudio } from '../../apps/web/src/audio/stage';
 import { compareAudio, dB, levels } from '../../apps/web/src/audio/oracle';
 import type { Stereo } from '../../apps/web/src/audio/mix';
 import type { ProjectDocument } from '../../apps/web/src/store/model';
-import { decodeWithFfmpeg, pcmSource } from '../t13-support';
+import { pcmSource } from '../t13-support';
 
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the media and decodes the export and the reference');
 test.setTimeout(240_000);
@@ -77,7 +77,8 @@ test('R30: a video Fade between two tone clips leaves the audio alone: the expor
   const run = await runExport(page, id, {}, `return { doc: { ...ctx.doc, transitions: [${JSON.stringify(rec)}] } };`);
   completed(run);
   const stored = await storedDoc(page, id), withFade = { ...stored, transitions: [rec] } as unknown as ProjectDocument;
-  const pcm = { a: [decodeWithFfmpeg(files.a)], b: [decodeWithFfmpeg(files.b)] };
+  const a = decodePcm(files.a), b = decodePcm(files.b);
+  const pcm = { a: [a.left, a.right], b: [b.left, b.right] };
   const ref = (await renderAudio({ doc: withFade, fromMs: 0, toMs: 4000, source: pcmSource(pcm) })).channels as Stereo;
   // The reference itself ignores the Fade (formula: the transition is picture only): same samples as the document without it.
   const plain = (await renderAudio({ doc: { ...stored, transitions: [] } as unknown as ProjectDocument, fromMs: 0, toMs: 4000, source: pcmSource(pcm) })).channels as Stereo;
@@ -105,7 +106,8 @@ test('R31: a clip starting its source at 0 holds the mix\'s level in every 5 ms 
   test.skip(!await aacSupported(page), 'AAC-LC is not encodable in this browser (Opus export): the encoder-fade reasoning is AAC-specific');
   const run = await runExport(page, id);
   completed(run);
-  const ref = (await renderAudio({ doc: await storedDoc(page, id), fromMs: 0, toMs: 2000, source: pcmSource({ vid: [decodeWithFfmpeg(file)] }) })).channels as Stereo;
+  const source = decodePcm(file);
+  const ref = (await renderAudio({ doc: await storedDoc(page, id), fromMs: 0, toMs: 2000, source: pcmSource({ vid: [source.left, source.right] }) })).channels as Stereo;
   const { left, right } = decodePcm(run.file!), W = S(0.005), db = (x: Float32Array, k: number) => levels([x.subarray(k * W, (k + 1) * W), x.subarray(k * W, (k + 1) * W)]).rmsDb;
   const rows: string[] = [];
   for (let k = 0; k < 10; k++) {

@@ -52,9 +52,11 @@ export function oracleProject(doc: any, files: Record<string, string>): { projec
   for (const item of project.items) if (files[item.id]) item.details = { ...item.details, src: `fixture://${path.basename(files[item.id])}` };
   return { project, dir: [...dirs][0] ?? '.' };
 }
+/** ffmpeg scaler flags for the oracle's source decode (Author item 46 Q4a, option 6-a2): exact rounding of the yuv420p→rgba step. */
+const ORACLE_SWS_FLAGS = 'neighbor+accurate_rnd+full_chroma_int';
 /** A renderer for the oracle's frame n of `project` (the export plan's own frame times), memoising source frames per (src, time). */
 export function oracleRenderer(project: Project, dir: string, range?: { startS: number; endS: number }, extra: Partial<Deps> = {}) {
-  const raw = fixtureSource(dir), memo = new Map<string, ReturnType<Deps['source']>>();
+  const raw = fixtureSource(dir, ORACLE_SWS_FLAGS), memo = new Map<string, ReturnType<Deps['source']>>();
   const deps = oracleDeps((item, t, cell) => { const k = `${String(item.details?.src)}@${t}@${cell ?? ''}`; if (!memo.has(k)) memo.set(k, raw(item, t, cell)); return memo.get(k)!; }, { exportColour: true, ...extra });
   const plan = exportPlan(project, range), size = { width: project.size!.width, height: project.size!.height };
   return { plan, frame: (n: number) => u8(quantise8(renderFrame(project, planTime(plan, plan.first + n), deps, size))) };

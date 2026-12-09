@@ -64,10 +64,9 @@ export function prepare(input: ProjectDocument, range?: Range): Prepared {
   const issues = Array.isArray(copy?.items) ? timingIssues(copy) : [];
   if (issues.length) throw new ExportError('INVALID_MEDIA_TIMING', `Invalid media timing: ${issues.map(i => i.message).join('; ')}`, { issues });
   const doc = validateDocument(copy);
-  // An empty range inside the composition is INVALID_RANGE; outside it, or not finite, CLIENT_BUG (D26 default until lane R answers
-  // (f): error codes §12 has no range row; the name is §8's).
+  // An inverted range inside the composition is INVALID_RANGE. Equal endpoints still reach the composition guard.
   const inside = (t: number) => Number.isFinite(t) && t >= 0 && t * 1000 <= doc.duration + TOLERANCE;
-  if (range && inside(range.startS) && inside(range.endS) && range.endS <= range.startS) {
+  if (range && inside(range.startS) && inside(range.endS) && range.endS < range.startS) {
     throw new ExportError('INVALID_RANGE', `Export range ${range.startS}-${range.endS}s holds no frames: the end must be after the start.`);
   }
   if (range && !(range.startS >= 0 && range.endS > range.startS && range.endS * 1000 <= doc.duration + TOLERANCE)) {

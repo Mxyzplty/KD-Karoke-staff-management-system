@@ -54,7 +54,8 @@ export function displaySize(stream: { width: number; height: number; sample_aspe
 // resampled to the display width bilinearly (the browser's resampler is not specified: open point).
 // Browser YUV→RGB conversion can differ from ffmpeg's by a few codes, so a comparison with a
 // browser export uses inputs decoded the same way.
-export function fixtureSource(store = process.env.CUTFRAME_FIXTURES): Deps['source'] {
+// `swsFlags`, when given, is passed to ffmpeg as -sws_flags (T16 R26, Author item 46 Q4a); without it the ffmpeg call is unchanged.
+export function fixtureSource(store = process.env.CUTFRAME_FIXTURES, swsFlags?: string): Deps['source'] {
   if (!store) throw Error('CUTFRAME_FIXTURES must name the fixture store');
   const probe = new Map<string, { width: number; height: number; sar: number; transfer: string; timestampsMs: number[] }>();
   const resolve = (item: Item) => {
@@ -74,7 +75,7 @@ export function fixtureSource(store = process.env.CUTFRAME_FIXTURES): Deps['sour
     const { width, height, sar, timestampsMs } = probe.get(file)!;
     const index = timestampsMs.length > 1 ? pickFrame(timestampsMs, sourceTimeMs) : 0;
     const filter = `select=eq(n\\,${index})` + (sar !== 1 ? `,scale=${width}:${height}:flags=bilinear,setsar=1` : '');
-    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', filter, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { maxBuffer: 1 << 28 });
+    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', filter, '-frames:v', '1', ...(swsFlags ? ['-sws_flags', swsFlags] : []), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { maxBuffer: 1 << 28 });
     if (raw.length !== width * height * 4) throw Error(`Decoded frame of ${file} has the wrong size`);
     const image = createImage(width, height);
     image.transfer = probe.get(file)!.transfer;
