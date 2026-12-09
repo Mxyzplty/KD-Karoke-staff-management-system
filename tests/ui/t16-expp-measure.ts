@@ -6,7 +6,8 @@
 //   av <file>                         avOffsets(streamFacts(probeFile(file))) and the written audio codec
 //   ssim <W> <H> <pairs JSON>         SSIM per pair [{ a, fa, b, fb }]: frame fa of file a against frame fb of file b
 //   boxes <file> <box JSON>           RC 5.2 on every frame: each caption's ink box and its boxOffset to the given box per frame
-//                                     (null: no box), the Heading time mask box and presence per frame
+//                                     (null: no box), each caption's presenceWrong (tests/ui/t16-expp-presence.ts), the Heading
+//                                     time mask box and presence per frame
 //   loudness <file>...                ffmpeg ebur128 (integrated LUFS, true peak dBFS) per file
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import { BOX_TOLERANCE_PX, CHUNK_FRAMES, LOUDNESS_TOLERANCE_LU, boxOffset, capti
 import { AAC_WINDOW_MS, avOffsets, probeFile, streamFacts } from '../../parity/golden-export';
 import { ssim } from '../../parity/transition-metrics';
 import { OT6_FIXTURE } from '../../parity/ot6-fade';
+import { captionPresenceWrong } from './t16-expp-presence';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FIXTURE = path.resolve(REPO, OT6_FIXTURE);
@@ -46,8 +48,8 @@ function measure(): unknown {
         for (const f of list) { const o = got.get(f)!; L.captions.forEach((c, k) => { caps[k][f] = captionInkBox(o, W, c.region); }); white[f] = nearWhite(o, W, L.heading.region); }
       }
       const shownH = Array.from({ length: L.heading.shown[1] - L.heading.shown[0] + 1 }, (_, k) => L.heading.shown[0] + k);
-      const ref = JSON.parse(args[1]) as Box;
-      return { captions: L.captions.map((c, k) => ({ id: c.id, boxes: caps[k], offsets: caps[k].map(b => b ? boxOffset(b, ref) : null) })), heading: headingMask(white, shownH, L.heading.region) };
+      const ref = JSON.parse(args[1]) as Box, wrong = captionPresenceWrong(L, frames);
+      return { captions: L.captions.map((c, k) => ({ id: c.id, boxes: caps[k], offsets: caps[k].map(b => b ? boxOffset(b, ref) : null), presenceWrong: wrong[c.id] })), heading: headingMask(white, shownH, L.heading.region) };
     }
     case 'loudness': return args.map(file => loudness(file));
     default: throw Error(`unknown mode ${mode}: use facts | av | ssim | boxes | loudness`);

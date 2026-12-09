@@ -292,12 +292,10 @@ test.describe('OT-6 EX-P rows', { annotation: { type: 'method', description: EXP
 
   test('EX-P11 in-repo: caption 1\'s ink box on its displayed frames is within ±4 px of the fixture\'s published glyph box; captions on exactly 89–145 / 224–275 and Heading on exactly 0–149 (RC 5.2 text-box method on our export; written-spec oracle: fixture measuredChecks)', () => {
     // The child runs parity/t16-ot6-export.ts captionInkBox / nearWhite / headingMask / boxOffset on every frame (CHUNK_FRAMES per decode).
-    const m = measure<{ captions: { id: string; boxes: (Box | null)[]; offsets: (number | null)[] }[]; heading: { box: Box | null; present: boolean[]; pixels: number } }>(1_200_000, 'boxes', full.file!, JSON.stringify(CAPTION1_BOX));
+    const m = measure<{ captions: { id: string; boxes: (Box | null)[]; offsets: (number | null)[]; presenceWrong: number[] }[]; heading: { box: Box | null; present: boolean[]; pixels: number } }>(1_200_000, 'boxes', full.file!, JSON.stringify(CAPTION1_BOX));
     const caps = L.captions.map(c => m.captions.find(x => x.id === c.id)!.boxes);
-    L.captions.forEach((c, k) => {
-      const shown = new Set(rangeOf(c.shown)), wrong = Array.from({ length: L.frames }, (_, f) => f).filter(f => !!caps[k][f] !== shown.has(f));
-      expect.soft(wrong, `${c.id}: frames whose box presence differs from its displayed frames ${c.shown.join('–')}`).toEqual([]);
-    });
+    for (const c of L.captions)
+      expect.soft(m.captions.find(x => x.id === c.id)!.presenceWrong, `${c.id}: frames whose box presence differs from its displayed frames ${c.shown.join('–')}`).toEqual([]);
     const c1 = L.captions.findIndex(c => c.id === 'c1-caption-1'), c1Offsets = m.captions.find(x => x.id === 'c1-caption-1')!.offsets;
     const offsets = rangeOf(L.captions[c1].shown).map(f => c1Offsets[f] ?? Infinity);
     note('EX-P11 caption 1 box', 'lane R: fixture box = white fill, no stroke; a comparison of two derived boxes, not a proof (24 Nov)');
