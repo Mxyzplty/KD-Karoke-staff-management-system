@@ -10,7 +10,7 @@
 // integrity check (W6) reads it back; the memory window is startExport → completed and includes that check. The file is then
 // copied out for ffprobe (ground truth: 54 000 video packets, 30/1) and deleted from OPFS. The MG cache part of A18 is in
 // t16-fallbacks.spec.ts: this timeline has no motion graphic.
-import { expect, test, type Browser } from '@playwright/test';
+import { expect, type Browser } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { closeSync, openSync, readFileSync, rmSync, writeSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { ffmpegAvailable } from '../media-fixtures';
 import { skipTour } from './t02-support';
+import { test } from './t16-persistent-support';
 import { completed, ff, fixture, haveFile, NO_STORE, runExport, setup } from './t16a-support';
 
 const FX2 = fixture('prerequisites', 'FX-2-30min-1080p.json'), BOUND = 1.5e9, PERIOD_MS = 5000, BASELINE_MS = 60_000;

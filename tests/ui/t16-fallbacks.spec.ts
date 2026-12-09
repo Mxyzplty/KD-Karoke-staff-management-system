@@ -13,10 +13,11 @@
 // source (ffmpeg ground truth; it replaces the plan's "T14's decoded source PCM", which would check T14's decoder against itself):
 // lag ≤ 1 frame (A17's bound; T13's 1 ms lag gate stays T13's known failure, the 5.33 ms Matroska AC-3 delay) and the RMS of each
 // output channel within 5 % of the mono source (L11's tolerance; a mono source goes to L and R at unity, T16a interpretation 7).
-import { expect, test, type Page, type Request } from '@playwright/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { ffmpegAvailable } from '../media-fixtures';
 import { createProject, skipTour } from './t02-support';
+import { test } from './t16-persistent-support';
 import { aacSupported, completed, decodePcm, expectOpus, ff, fixture, formatOf, genMedia, haveFile, mkDoc, NO_STORE, OPUS_MESSAGE, rms, runExport, setup, streams, videoFrames } from './t16a-support';
 
 const MG_FIXTURES = ['FX-2-1-threejs-60s.json', 'FX-2-5-threejs-60s.json'];
