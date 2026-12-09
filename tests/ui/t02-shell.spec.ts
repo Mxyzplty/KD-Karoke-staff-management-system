@@ -690,7 +690,7 @@ test('I1 no provider and no remote request: a full tour of the shell makes only 
   for (const tool of ['Text', 'Motion graphics', 'Shapes', 'Layouts', 'Captions', 'Effects', 'Style presets', 'Voice-over']) await rail.getByRole('tab', { name: tool, exact: true }).click();
   await clip(page, 'clipA').click(); await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.getByRole('button', { name: 'Export', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible(); await expect(page.getByRole('dialog', { name: 'Export Video' })).toBeVisible(); // T16: Export opens its dialog. T15 (was: notice "Playback is not yet implemented (T15).")
-  const log = await intents(page); expect(log.length).toBeGreaterThan(1); expect(log.filter(l => l.intent.type === 'togglePlayback').map(l => l.outcome)).toEqual([{ ok: true }]); // T15: Play is real
+  const log = await intents(page); expect(log.map(l => l.intent.type)).toEqual(['togglePlayback']); /* T16: Export opens its dialog and sends no intent (was: > 1, the Export intent) */ expect(log.filter(l => l.intent.type === 'togglePlayback').map(l => l.outcome)).toEqual([{ ok: true }]); // T15: Play is real
   for (const l of log.filter(l => l.intent.type !== 'togglePlayback')) { expect(l.outcome.ok).toBe(false); expect(l.outcome.code).toBe('NOT_IMPLEMENTED'); expect(l.outcome.owner).toMatch(/^T\d\d$/); }
   await expectUntouched(page, id, before); expect(await sessionState(page)).toBe('saved'); expect(leaks).toEqual([]);
   await clearIntents(page); await setViewState(page, { playheadMs: 0 });
