@@ -29,6 +29,7 @@ import type { DecoderStats } from './decoders';
 import { ExportError } from './errors';
 import { BT709, rgbaToI420 } from './i420';
 import { outputSize, precheck, prepare } from './prep';
+import { primedEncoder } from './prime';
 import type { Range, Resolution } from './prep';
 import { AUDIO, audioSupported, DEFAULT_BITRATE, negotiateAudio, negotiateVideo } from './probe';
 import { remuxCandidate, remuxTracks } from './remux';
@@ -143,7 +144,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     if (audioSource) output.addAudioTrack(audioSource);
     setupFault();
     await output.start(); startFault();
-    encoder = new VideoEncoder({
+    // D47: one warm-up frame before frame 0 so software encodes hold the colour on frames 0–2 (prime.ts).
+    encoder = primedEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
         const k = Math.round(chunk.timestamp * fps / 1e6), packet = new EncodedPacket(data, chunk.type, k / fps, 1 / fps);
