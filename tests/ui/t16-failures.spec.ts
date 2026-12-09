@@ -3,7 +3,7 @@
 // reach, and the §12 dialog text per code through the editor's real Export button. The file holds:
 //   W8   CONTAINER_CODEC_MISMATCH: AAC in WebM (T16 plan K5, A20).
 //   W10  A20 OOM; A20 CODEC_RECLAIMED from the encoder and from the decoder worker (no WASM retry); R27 WEBGL_UNSUPPORTED (T16a notes O12)
-//        and CANVAS_TAINTED; R28 WebGPU device loss mid-export, no blank frame (T16a notes O10); the "Export failed" dialog per code through
+//        and CANVAS_TAINTED (R28 WebGPU device loss is in t16-device-loss.spec.ts); the "Export failed" dialog per code through
 //        the Export button (R2 LOCAL_STORAGE_UNAVAILABLE, UNRESOLVED_MEDIA, MISSING_LOCAL_FILES, R6 ASSETS_STILL_UPLOADING, UNSUPPORTED_INPUT,
 //        R7 DECODE_ERROR), and R2 SUPERSEDED, which opens no dialog.
 // Oracles:
@@ -15,7 +15,7 @@
 //              (l.39, l.315), with no code and no "Try again" (lane A, 07:58, from Xapp's client).
 //   "Chromium text" = blink third_party/blink/renderer/modules/webcodecs/reclaimable_codec.cc l.192 at aba14550ed0b4620deb59e7c5f551cbde8970fb3:
 //              a reclaimed codec fails with a QuotaExceededError "Codec reclaimed due to inactivity."
-//   "O10" / "O12" = T16a export pipeline core notes §5 O10 (a device loss must never write a blank frame) and O12 (the WEBGL_UNSUPPORTED recipe).
+//   "O12" = T16a export pipeline core notes §5 O12 (the WEBGL_UNSUPPORTED recipe).
 // W8 trigger: in the page, AudioEncoder.isConfigSupported refuses Opus and accepts AAC-LC, so the WebM export negotiates AAC and the WebM
 // muxer refuses the track before anything is encoded (apps/web/src/export/webm.ts negotiateContainerAudio).
 // Not run by the author (lane rule: Playwright runs need lane A's heavy slot).
@@ -27,7 +27,7 @@ import { EXPORT_FAILURES } from '../../apps/web/src/export/errors';
 import { ffmpegAvailable, media } from '../media-fixtures';
 import { openEditor, skipTour } from './t02-support';
 import { grayscale } from './t10-failures-support';
-import { completed, decodeRgba, imageDoc, makeAudioClip, makeClip, mkDoc, runExport, setup, type Run } from './t16a-support';
+import { imageDoc, makeAudioClip, makeClip, mkDoc, runExport, setup, type Run } from './t16a-support';
 
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the source clip');
 test.setTimeout(120_000);
@@ -160,40 +160,6 @@ test('R27 CANVAS_TAINTED: getImageData throws a SecurityError "The canvas has be
   const { id } = await imageProject(page);
   const hook = "OffscreenCanvasRenderingContext2D.prototype.getImageData = () => { throw new DOMException('The canvas has been tainted by cross-origin data.', 'SecurityError'); }; return {};";
   failed(await runExport(page, id, {}, hook, false), 'CANVAS_TAINTED', 'tainted');
-});
-
-test.describe('R28 / O10 device loss', () => {
-  // The default test Chromium has no WebGPU: this group runs the browser as t10-render-webgpu.spec.ts does and skips when the page's effect
-  // backend is not 'webgpu' (no adapter, or a fallback adapter the stage refuses).
-  test.use({ channel: 'chromium', launchOptions: { args: ['--enable-unsafe-webgpu'] } });
-  const LIT = 24; // a pixel counts as picture when its largest channel is above this (decoded black is 0–3 after H.264)
-  test('R28 O10: loseEffectsDevice() (not awaited) at frame ≥ 10 of a 90-frame effect export → completed, and no frame is blank (lit fraction ≥ 0.5 × the median frame\'s; median > 0.1)', async ({ page }) => {
-    const doc = mkDoc([{ id: 'fx', type: 'image', from: 0, to: 3000, effects: [grayscale()] }], { fps: 30, size: { width: 160, height: 90 } });
-    const { id } = await setup(page, doc, { fx: media('pattern.png') });
-    const probe = await page.evaluate(async () => { const e = '/src/render/effects.ts', fx = await import(e); return { backend: await fx.setEffectsBackend('auto') as string | null, refusal: fx.webgpuRefusal() as string | null }; });
-    test.skip(probe.backend !== 'webgpu', `the effect stage does not run on WebGPU here (backend ${probe.backend}, refusal ${probe.refusal})`);
-    const hook = `
-      const f = '/src/render/effects.ts', fx = await import(f);
-      window.__lost = { before: fx.effectsDeviceLosses() };
-      window.__t16prog = undefined;
-      (async () => {
-        while (!window.__t16prog || window.__t16prog.frame < 10) await new Promise(r => setTimeout(r, 1));
-        window.__lost.backend = fx.effectsBackend(); window.__lost.frame = window.__t16prog.frame;
-        void fx.loseEffectsDevice();
-      })();
-      return {};`;
-    const run = await runExport(page, id, {}, hook);
-    const result = completed(run);
-    const lost = await page.evaluate(async () => { const e = '/src/render/effects.ts', fx = await import(e); return { ...(window as unknown as { __lost: { before: number; backend?: string; frame?: number } }).__lost, after: fx.effectsDeviceLosses() as number }; });
-    expect(lost.backend, 'the loss hit a WebGPU frame').toBe('webgpu');
-    expect(lost.after, `a loss was reported (at progress frame ${lost.frame})`).toBeGreaterThan(lost.before);
-    const { width, height } = result.size, frames = decodeRgba(run.file!, width, height);
-    expect(frames.length).toBe(result.frames);
-    const lit = frames.map(f => { let n = 0; for (let i = 0; i < f.length; i += 4) if (Math.max(f[i], f[i + 1], f[i + 2]) > LIT) n++; return n / (width * height); });
-    const median = [...lit].sort((a, b) => a - b)[lit.length >> 1];
-    expect(median, 'the picture is on screen in a normal frame').toBeGreaterThan(0.1);
-    expect(lit.map((v, k) => ({ frame: k, lit: v })).filter(x => x.lit < median * 0.5), 'frames with the effect item blank').toEqual([]);
-  });
 });
 
 // ---- The failure dialog through the real Export button ------------------------------------------------------------------------------
