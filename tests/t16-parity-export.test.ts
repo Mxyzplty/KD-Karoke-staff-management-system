@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// T16 W14 (plan row A11): the self-check of lane R's OT-6 export runner, parity/t16-ot6-export.ts. Five parts:
+//   (1) the arguments: parseArgs refusals (exit code 2) and checkPaths' overlap rule (--out may not hold or sit in --ref / --boxes);
+//   (2) the pure measurements on synthetic RGBA frames: psnr, grown, captionInkBox (< 50 px: no box), nearWhite / headingMask,
+//       boxOffset, shownFrames, givenBoxes;
+//   (3) compareFrames end to end with in-memory frame sources: identical sides pass, a caption moved 6 px fails caption-box, a caption
+//       on a frame outside its window fails caption-frames, --boxes values are used in place of the measured ones;
+//   (4) parseEbur128 on a summary in ffmpeg's printed shape;
+//   (5) ot6Document and ot6Layout from the in-repo OT-6 fixture with made-up source lengths.
+// Synthetic only: no browser, no fixture store, no stored Xapp export, no derived folder. This proves the runner is self-consistent,
+// NOT Xapp parity.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { boxOffset, captionBox, captionInkBox, checkPaths, compareFrames, givenBoxes, grown, headingMask, nearWhite, ot6Document, ot6Layout, parseArgs, parseEbur128, psnr,
+  shownFrames, UsageError, type FrameSource, type Ot6Layout } from '../parity/t16-ot6-export';
+import { OT6_FIXTURE } from '../parity/ot6-fade';
+
+const REPO = path.resolve(__dirname, '..');
+
+// ---- (1) arguments --------------------------------------------------------------------------------------------------------------
+describe('parseArgs and checkPaths', () => {
+  it('reads every flag and needs --ref and --out', () => {
+    expect(parseArgs(['--ref', 'a.mp4', '--out', 'o'])).toEqual({ ref: 'a.mp4', out: 'o' });
+    expect(parseArgs(['--out', 'o', '--ref', 'a.mp4', '--boxes', 'b.json', '--store', 's', '--port', '5199'])).toEqual({ ref: 'a.mp4', out: 'o', boxes: 'b.json', store: 's', port: 5199 });
+  });
+  it.each([
+    [['--ref', 'a.mp4'], /--ref and --out are required/],
+    [['--ref', 'a.mp4', '--out', 'o', '--frames', '3'], /Unknown argument --frames/],
+    [['--ref', 'a.mp4', '--ref', 'b.mp4', '--out', 'o'], /--ref is given twice/],
+    [['--ref', '--out', 'o'], /--ref needs a value/],
+    [['--ref', 'a.mp4', '--out'], /--out needs a value/],
+    [['--ref', 'a.mp4', '--out', 'o', '--port', 'x'], /--port x is not a port number/],
+  ])('refuses %j with exit code 2', (argv, message) => {
+    let error: unknown;
+    try { parseArgs(argv); } catch (e) { error = e; }
+    expect(error).toBeInstanceOf(UsageError);
+    expect((error as UsageError).exitCode).toBe(2);
+    expect((error as Error).message).toMatch(message);
+  });
+
+  let dir: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 't16-ot6-args-'));
+    await mkdir(path.join(dir, 'in'));
+    await writeFile(path.join(dir, 'in', 'ref.mp4'), 'not a video');
+    await writeFile(path.join(dir, 'in', 'boxes.json'), '{}');
+  });
+  afterAll(() => rm(dir, { recursive: true, force: true }));
+  it('refuses an --out that holds --ref or --boxes, and a missing input', async () => {
+    const ref = path.join(dir, 'in', 'ref.mp4'), boxes = path.join(dir, 'in', 'boxes.json'), ref2 = path.join(dir, 'ref2.mp4');
+    await writeFile(ref2, 'not a video');
+    await expect(checkPaths({ ref, out: path.join(dir, 'in') })).rejects.toThrow(/--out and --ref overlap/);
+    await expect(checkPaths({ ref, out: dir })).rejects.toThrow(/--out and --ref overlap/);
+    await expect(checkPaths({ ref: ref2, boxes, out: path.join(dir, 'in') })).rejects.toThrow(/--out and --boxes overlap/);
+    await expect(checkPaths({ ref: path.join(dir, 'missing.mp4'), out: path.join(dir, 'out') })).rejects.toThrow(/--ref .* does not exist/);
+    await expect(checkPaths({ ref, boxes: path.join(dir, 'missing.json'), out: path.join(dir, 'out') })).rejects.toBeInstanceOf(UsageError);
+    const ok = await checkPaths({ ref, boxes, out: path.join(dir, 'out') });
+    expect(ok.ref).toBe(await realpath(ref));
+    expect(ok.boxes).toBe(await realpath(boxes));
+    expect(path.basename(ok.out)).toBe('out');
+  });
+});
+
+// ---- synthetic frames -----------------------------------------------------------------------------------------------------------
+const W = 64, H = 48;
+const blank = (v = 0) => { const f = new Uint8Array(W * H * 4).fill(v); for (let i = 3; i < f.length; i += 4) f[i] = 255; return f; };
+/** Paints [x0, x1) × [y0, y1) with one RGB colour. */
+function paint(f: Uint8Array, x0: number, y0: number, x1: number, y1: number, rgb: [number, number, number]) {
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; f[i] = rgb[0]; f[i + 1] = rgb[1]; f[i + 2] = rgb[2]; }
+  return f;
+}
+const WHITE: [number, number, number] = [255, 255, 255];
+
+// ---- (2) pure measurements -----------------------------------------------------------------------------------------------------
+describe('the measurements', () => {
+  it('psnr: identical frames are Infinity, a uniform error of 16 is 10·log10(255² / 256) dB, alpha is ignored', () => {
+    const a = blank(100), b = blank(116), c = blank(100);
+    expect(psnr(a, c)).toBe(Infinity);
+    expect(psnr(a, b)).toBeCloseTo(10 * Math.log10(255 * 255 / 256), 9);
+    for (let i = 3; i < c.length; i += 4) c[i] = 0;
+    expect(psnr(a, c)).toBe(Infinity);
+  });
+  it('grown: 24 px each side, clipped to the frame', () => {
+    expect(grown({ x: 30, y: 30, width: 10, height: 5 }, 1080, 1920)).toEqual({ x0: 6, y0: 6, x1: 64, y1: 59 });
+    expect(grown({ x: 10, y: 10, width: 40, height: 30 }, W, H)).toEqual({ x0: 0, y0: 0, x1: W, y1: H });
+    expect(grown({ x: 0.5, y: 1.5, width: 2, height: 2 }, 100, 100, 0)).toEqual({ x0: 0, y0: 1, x1: 3, y1: 4 });
+  });
+  it('captionInkBox: any channel >= 128 counts, inclusive edges, fewer than 50 pixels is no box', () => {
+    const r = { x0: 0, y0: 0, x1: W, y1: H };
+    expect(captionInkBox(paint(blank(), 10, 20, 20, 25, [128, 0, 0]), W, r)).toEqual({ left: 10, top: 20, right: 19, bottom: 24 });   // 50 px
+    expect(captionInkBox(paint(blank(), 10, 20, 17, 27, [0, 0, 200]), W, r)).toBeNull();                                          // 49 px
+    expect(captionInkBox(paint(blank(), 10, 20, 20, 25, [127, 127, 127]), W, r)).toBeNull();
+    expect(captionInkBox(paint(blank(), 10, 20, 20, 25, WHITE), W, { x0: 30, y0: 0, x1: W, y1: H })).toBeNull();                 // outside the region
+  });
+  it('nearWhite and headingMask: the time mask, its box and presence per frame', () => {
+    const r = { x0: 8, y0: 8, x1: 40, y1: 40 };
+    const on = () => paint(blank(), 10, 12, 30, 20, WHITE);
+    expect(nearWhite(paint(blank(), 10, 12, 11, 13, [255, 255, 199]), W, r).reduce((s, v) => s + v, 0)).toBe(0);
+    // 100 shown frames: 98 with the text, 2 without; a stray white pixel on one frame never joins the mask. Frames 100–101: absent.
+    const frames = Array.from({ length: 102 }, (_, f) => f < 98 ? on() : blank()).map(f => nearWhite(f, W, r));
+    const stray = paint(on(), 35, 35, 36, 36, WHITE); frames[5] = nearWhite(stray, W, r);
+    const m = headingMask(frames, Array.from({ length: 100 }, (_, f) => f), r);
+    expect(m.box).toEqual({ left: 10, top: 12, right: 29, bottom: 19 });
+    expect(m.pixels).toBe(20 * 8);
+    expect(m.present.slice(0, 98).every(Boolean)).toBe(true);
+    expect(m.present.slice(98)).toEqual([false, false, false, false]);
+    // 97 of 100 is under 98 %: an empty mask, no box, absent everywhere.
+    const thin = headingMask(frames.map((f, k) => k === 97 ? nearWhite(blank(), W, r) : f), Array.from({ length: 100 }, (_, f) => f), r);
+    expect(thin).toEqual({ box: null, present: frames.map(() => false), pixels: 0 });
+  });
+  it('headingMask presence needs 99 % of the mask near-white', () => {
+    const r = { x0: 0, y0: 0, x1: W, y1: H }, full = nearWhite(paint(blank(), 0, 0, 10, 10, WHITE), W, r);   // 100 mask px
+    const m = headingMask([full, full, nearWhite(paint(blank(), 0, 0, 10, 10, WHITE).fill(0, 0, 4), W, r), nearWhite(paint(paint(blank(), 0, 0, 10, 10, WHITE), 0, 0, 2, 1, [0, 0, 0]), W, r)], [0, 1], r);
+    expect(m.pixels).toBe(100);
+    expect(m.present).toEqual([true, true, true, false]);   // 99 of 100 on: present; 98 of 100: absent
+  });
+  it('boxOffset is the largest edge difference; shownFrames is [ceil(fps·from), ceil(fps·to) − 1]', () => {
+    expect(boxOffset({ left: 1, top: 2, right: 3, bottom: 4 }, { left: 1, top: 7, right: 0, bottom: 4 })).toBe(5);
+    expect(shownFrames({ from: 0, to: 5000 }, 30)).toEqual([0, 149]);
+    expect(shownFrames({ from: 2960, to: 4840 }, 30)).toEqual([89, 145]);
+    expect(shownFrames({ from: 7457.236, to: 9177.236 }, 30)).toEqual([224, 275]);
+  });
+  it('givenBoxes reads frame → [left, top, right, bottom, …] and refuses other shapes by name', () => {
+    const g = givenBoxes({ heading: { 0: [1, 2, 3, 4, 9] }, caption: { 89: [5, 6, 7, 8, 0] } }, 'b.json');
+    expect(g.heading.get(0)).toEqual({ left: 1, top: 2, right: 3, bottom: 4 });
+    expect(g.caption.get(89)).toEqual({ left: 5, top: 6, right: 7, bottom: 8 });
+    expect(() => givenBoxes({ heading: {} }, 'b.json')).toThrow(/b\.json has no 'caption' object/);
+    expect(() => givenBoxes({ heading: { x: [1, 2, 3, 4] }, caption: {} }, 'b.json')).toThrow(/heading entry 'x'/);
+    expect(() => givenBoxes({ heading: { 1: [1, 2, 3] }, caption: {} }, 'b.json')).toThrow(/heading entry '1'/);
+  });
+});
+
+// ---- (3) compareFrames ---------------------------------------------------------------------------------------------------------
+describe('compareFrames with in-memory sides', () => {
+  // 12 frames; heading shown 0–5 at [4, 24) × [4, 12); one caption shown 6–9 at [20, 44) × [30, 36). The regions are grown 8 px, not
+  // 24, so that on a 64 × 48 frame the caption region (12–52 × 22–44) misses the heading and the heading region (0–32 × 0–20) misses the caption.
+  const L: Ot6Layout = { width: W, height: H, frames: 12, heading: { region: grown({ x: 4, y: 4, width: 20, height: 8 }, W, H, 8), shown: [0, 5] },
+    captions: [{ id: 'cap', region: grown({ x: 20, y: 30, width: 24, height: 6 }, W, H, 8), shown: [6, 9] }] };
+  const frame = (f: number, o: { capDx?: number; capOn?: (f: number) => boolean } = {}) => {
+    const img = blank(10);
+    if (f <= 5) paint(img, 4, 4, 24, 12, WHITE);
+    if ((o.capOn ?? (g => g >= 6 && g <= 9))(f)) paint(img, 20 + (o.capDx ?? 0), 30, 44 + (o.capDx ?? 0), 36, [200, 200, 200]);
+    return img;
+  };
+  const source = (o: Parameters<typeof frame>[1] = {}): FrameSource => list => new Map(list.map(f => [f, frame(f, o)]));
+
+  it('identical sides: no failures, SSIM 1, PSNR identical, offsets 0', () => {
+    const r = compareFrames(L, source(), source(), undefined, 5);
+    expect(r.failures).toEqual([]);
+    expect(r.rows.map(x => x.frame)).toEqual(Array.from({ length: 12 }, (_, f) => f));
+    expect(r.lowestSsim).toBeCloseTo(1, 6);
+    expect(r.lowestPsnrDb).toBeNull();
+    expect(r.items.cap).toMatchObject({ shownFrames: [6, 9], scoredFrames: 4, maxOffsetPx: 0 });
+    expect(r.items['o1-text']).toMatchObject({ shownFrames: [0, 5], scoredFrames: 6, maxOffsetPx: 0, oursBox: { left: 4, top: 4, right: 23, bottom: 11 } });
+  });
+  it('a caption 6 px off on our side fails caption-box on each shown frame (gate 4 px); 4 px passes', () => {
+    const six = compareFrames(L, source({ capDx: 6 }), source(), undefined, 5);
+    expect(six.failures.filter(f => f.check === 'caption-box').map(f => [f.frame, f.actual])).toEqual([[6, 6], [7, 6], [8, 6], [9, 6]]);
+    const four = compareFrames(L, source({ capDx: 4 }), source(), undefined, 5);
+    expect(four.failures.filter(f => f.check.startsWith('caption'))).toEqual([]);
+    expect(four.items.cap).toMatchObject({ maxOffsetPx: 4 });
+  });
+  it('a caption on a frame outside its window on our side fails caption-frames there', () => {
+    const r = compareFrames(L, source({ capOn: f => f >= 6 && f <= 10 }), source(), undefined, 5);
+    expect(r.failures.filter(f => f.check === 'caption-frames').map(f => f.frame)).toEqual([10]);
+  });
+  it('--boxes values replace the measured ones; the measured boxes become the method check', () => {
+    const heading = Object.fromEntries([0, 1, 2, 3, 4, 5].map(f => [f, [4, 4, 23, 11]])), caption = Object.fromEntries([6, 7, 8, 9].map(f => [f, [26, 30, 49, 35]]));
+    const r = compareFrames(L, source(), source(), givenBoxes({ heading, caption }, 'given'), 5);
+    expect(r.items.cap).toMatchObject({ maxOffsetPx: 6, methodCheckMaxOffsetPx: 6 });
+    expect(r.items['o1-text']).toMatchObject({ maxOffsetPx: 0, methodCheckMaxOffsetPx: 0, givenFramesOutsideShown: 0 });
+    expect(r.failures.filter(f => f.check === 'caption-box')).toHaveLength(4);
+  });
+  it('a side that does not decode a frame is an error, not a pass', () => {
+    const short: FrameSource = list => new Map(list.filter(f => f !== 7).map(f => [f, frame(f)]));
+    expect(() => compareFrames(L, source(), short, undefined, 5)).toThrow(/Frame 7 did not decode on the --ref side/);
+  });
+});
+
+// ---- (4) loudness -------------------------------------------------------------------------------------------------------------
+describe('parseEbur128', () => {
+  const summary = (i: string, peak: string) => `[Parsed_ebur128_0 @ 0000] t: 13.9 TARGET:-23 LUFS M: -20.1 S: -19.8 I: -99.0 LUFS LRA: 0.0 LU FTPK: -3.1 dBFS TPK: -1.2 dBFS
+[Parsed_ebur128_0 @ 0000] Summary:
+
+  Integrated loudness:
+    I:         ${i} LUFS
+    Threshold: -29.4 LUFS
+
+  Loudness range:
+    LRA:         4.1 LU
+    Threshold: -39.5 LUFS
+    LRA low:   -22.6 LUFS
+    LRA high:  -18.5 LUFS
+
+  True peak:
+    Peak:       ${peak} dBFS
+`;
+  it('reads the summary, not the running lines', () => {
+    expect(parseEbur128(summary('-19.4', '-1.1'))).toEqual({ integratedLufs: -19.4, truePeakDbfs: -1.1 });
+    expect(parseEbur128(summary('-70.0', '-inf'))).toEqual({ integratedLufs: -70, truePeakDbfs: -Infinity });
+  });
+  it('refuses output without a summary', () => {
+    expect(() => parseEbur128('[Parsed_ebur128_0 @ 0] t: 1 I: -20.0 LUFS')).toThrow(/no summary/);
+  });
+});
+
+// ---- (5) the OT-6 document ------------------------------------------------------------------------------------------------------
+describe('ot6Document and ot6Layout from the in-repo fixture', () => {
+  let fx: any;
+  beforeAll(async () => { fx = JSON.parse(await readFile(path.join(REPO, OT6_FIXTURE), 'utf8')); });
+  const SOURCE = { speech: 45000, action: 30000, music: 40000 };
+
+  it('has V1, O1, C1 bottom first and the six items with their media keys', () => {
+    const d = ot6Document(fx, SOURCE) as any;
+    expect(d.layerOrder).toEqual([{ type: 'track', id: 'V1' }, { type: 'track', id: 'O1' }, { type: 'track', id: 'C1' }]);
+    expect(d.items.map((i: any) => [i.id, i.type, i.trackId])).toEqual([['v1-speech', 'video', 'V1'], ['v1-action', 'video', 'V1'], ['v1-music', 'video', 'V1'],
+      ['o1-text', 'text', 'O1'], ['c1-caption-1', 'caption', 'C1'], ['c1-caption-2', 'caption', 'C1']]);
+    expect(d.items.slice(0, 3).map((i: any) => [i.metadata.assetId, i.sourceDuration])).toEqual([['@speech', 45000], ['@action', 30000], ['@music', 40000]]);
+    expect(d).toMatchObject({ schemaVersion: 4, fps: 30, size: { width: 1080, height: 1920 }, duration: fx.project.durationMs, background: { type: 'color', value: '#000000' } });
+    expect(d.transitions).toEqual([{ id: 't1', trackId: 'V1', fromId: 'v1-speech', toId: 'v1-action', kind: 'fade', durationMs: 1000, alignment: 0.5 }]);
+  });
+  it('carries the music volume keyframes at property time trim.from + item ms, linear', () => {
+    const music = (ot6Document(fx, SOURCE) as any).items.find((i: any) => i.id === 'v1-music');
+    expect(music.properties.volume.keyframes.map((k: any) => [k.time, k.value, k.easing])).toEqual([[90, 1, 'linear'], [3590, 0, 'linear']]);
+    const speech = (ot6Document(fx, SOURCE) as any).items.find((i: any) => i.id === 'v1-speech');
+    expect(speech.properties.volume).toEqual({ defaultValue: 1, keyframes: [] });
+    expect(speech.effects).toMatchObject([{ effectId: 'vignette', enabled: true, order: 0 }]);
+  });
+  it('builds the captions with item-relative words, detached, and caption 2 on the full canvas width', () => {
+    const d = ot6Document(fx, SOURCE) as any, c1 = d.items.find((i: any) => i.id === 'c1-caption-1'), c2 = d.items.find((i: any) => i.id === 'c1-caption-2');
+    expect(c1.metadata).toEqual({ captionMode: 'detached' });
+    expect(c1.details.words[0]).toMatchObject({ text: 'This', startMs: 0, endMs: 160 });
+    expect(c1.details.fontFamily).toBe('OpenSans-Regular');
+    expect([c1.properties.positionX.defaultValue, c1.properties.positionY.defaultValue, c1.properties.width.defaultValue, c1.properties.height.defaultValue]).toEqual([198, 1344, 684, 128]);
+    expect([c2.properties.positionX.defaultValue, c2.properties.width.defaultValue]).toEqual([0, 1080]);
+    expect(captionBox(fx, fx.items.find((i: any) => i.id === 'c1-caption-2'))).toMatchObject({ x: 0, width: 1080 });
+  });
+  it('lays out the windows of RC 5.2: heading 0–149, caption 1 89–145, caption 2 224–275, 418 frames', () => {
+    const L = ot6Layout(fx);
+    expect(L).toMatchObject({ width: 1080, height: 1920, frames: 418, heading: { shown: [0, 149], region: { x0: 211, y0: 841, x1: 869, y1: 1079 } } });
+    expect(L.captions.map(c => [c.id, c.shown])).toEqual([['c1-caption-1', [89, 145]], ['c1-caption-2', [224, 275]]]);
+    expect(L.captions[0].region).toEqual({ x0: 174, y0: 1320, x1: 906, y1: 1496 });
+  });
+});
