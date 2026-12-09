@@ -49,6 +49,7 @@ import { ffmpegAvailable, media, STORE } from '../media-fixtures';
 import { routeStoreFonts, storeFonts } from '../../parity/t16-store-fonts';
 import { skipTour } from './t02-support';
 import { aacSupported, completed, decodePcm, expectOpus, ff, fixture, formatOf, hasStore, haveFile, imageDoc, NO_STORE, packets, runExport, setup, streams, videoFrames, type Run } from './t16a-support';
+import { EXPORT_ONLY_METHOD, exportOnlySetup } from './t16-export-only-support';
 import type { Box, Ot6Layout } from '../../parity/t16-ot6-export';
 import { MIN_SSIM } from '../../parity/transition-metrics';
 import { renderAudio } from '../../apps/web/src/audio/stage';
@@ -144,7 +145,7 @@ const storedDoc = (page: Page, id: string): Promise<ProjectDocument> => page.eva
 const range = (startS: number, endS: number) => ({ range: { startS, endS } });
 const rangeOf = ([a, b]: [number, number]) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
 
-test.describe('OT-6 EX-P rows', () => {
+test.describe('OT-6 EX-P rows', { annotation: { type: 'method', description: EXPORT_ONLY_METHOD } }, () => {
   test.describe.configure({ mode: 'serial' });
   test.skip(process.env.CUTFRAME_HEAVY !== '1', 'HEAVY: lane A heavy slot only (set CUTFRAME_HEAVY=1)');
   test.skip(!hasStore || !Object.values(CORPUS).every(haveFile), `${NO_STORE} (or its corpus clips tos-speech-45s / tos-action-30s / tos-credits-music-40s are missing)`);
@@ -163,10 +164,11 @@ test.describe('OT-6 EX-P rows', () => {
     K = measure<Facts>(120_000, 'facts', JSON.stringify(sourceMs));
     const FX = JSON.parse(readFileSync(K.fixture, 'utf8'));
     L = K.layout; W = L.width; H = L.height; FPS = FX.project.fps; CAPTION1_BOX = caption1Box(FX, K.fixture);
-    ({ id } = await setup(page, K.doc, CORPUS, 'T16 EX-P OT-6', 300_000));
+    const exportOnly = await exportOnlySetup(page, K.doc, CORPUS, 'T16 EX-P OT-6'); id = exportOnly.id;
     aac = await aacSupported(page);
     full = await runExport(page, id); completed(full);
     await encoderNote(page, 'full export 1');
+    await exportOnly.finish(test.info());
   });
   test.afterAll(async () => { await page?.close(); });
 
