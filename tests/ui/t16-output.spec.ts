@@ -157,7 +157,8 @@ test('B1 STORAGE_QUOTA with no picker: the failure dialog without a "Save to a f
   const failed = failedOf(page); await expect(failed).toBeVisible({ timeout: 90_000 });
   await expect(failed.getByTestId('export-error')).toHaveAttribute('data-code', 'STORAGE_QUOTA');
   await expect(failed.getByRole('button', { name: 'Save to a file', exact: true })).toHaveCount(0);
-  await expect(failed.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
+  await expect(failed.getByRole('button', { name: 'Try again', exact: true })).toHaveCount(0); // lane A: no "Try again"
+  await expect(failed.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
   await expect(page.getByText(/^Export failed: /)).toHaveCount(0);
 });
 

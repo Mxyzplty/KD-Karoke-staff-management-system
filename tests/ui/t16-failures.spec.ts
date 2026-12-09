@@ -11,8 +11,8 @@
 //              dialog text "The chosen file format cannot hold this video codec. Export as MP4 instead."
 //   "K5"     = T16 plan K5: WebM audio is Opus; AAC in WebM makes CONTAINER_CODEC_MISMATCH reachable.
 //   "EC §12 table" = `Cutframe error codes (C).md` §12 l.313ff, one row per code: category and kind are the literals in EC12 below; the dialog
-//              text is the table's text (EXPORT_FAILURES in apps/web/src/export/errors.ts, imported); the dialog shows kind, code, message,
-//              canRetry (l.39, l.315): "Try again" for retry and user_fixable, none for our_bug.
+//              text is the table's text (EXPORT_FAILURES in apps/web/src/export/errors.ts, imported); the dialog shows the message and Close
+//              (l.39, l.315), with no code and no "Try again" (lane A, 07:58, from Xapp's client).
 //   "Chromium text" = blink third_party/blink/renderer/modules/webcodecs/reclaimable_codec.cc l.192 at aba14550ed0b4620deb59e7c5f551cbde8970fb3:
 //              a reclaimed codec fails with a QuotaExceededError "Codec reclaimed due to inactivity."
 //   "O10" / "O12" = T16a export pipeline core notes §5 O10 (a device loss must never write a blank frame) and O12 (the WEBGL_UNSUPPORTED recipe).
@@ -205,36 +205,36 @@ async function pressExport(page: Page) {
   await page.getByRole('button', { name: 'Export', exact: true }).click(); await expect(dialogOf(page)).toBeVisible();
   await dialogOf(page).getByRole('button', { name: 'Export', exact: true }).click();
 }
-/** The "Export failed" dialog (EC §12 l.39, l.315): kind, code, message and canRetry. */
+/** The "Export failed" dialog (EC §12 l.39, l.315; lane A, from Xapp's client): the text and Close; no code shown, no "Try again". */
 async function expectDialog(page: Page, code: string, shown = textOf(code)) {
   const dialog = failedOf(page); await expect(dialog).toBeVisible({ timeout: 90_000 });
   const { kind } = EC12[code], error = dialog.getByTestId('export-error');
   await expect(error).toHaveText(shown);
   await expect(error).toHaveAttribute('data-code', code);
   await expect(error).toHaveAttribute('data-kind', kind);
-  await expect(dialog.getByTestId('export-error-code')).toHaveText(`Error code: ${code}`);
-  await expect(dialog.getByRole('button', { name: 'Try again', exact: true })).toHaveCount(kind === 'our_bug' ? 0 : 1);
+  await expect(dialog.getByTestId('export-error-code')).toHaveCount(0); await expect(dialog).not.toContainText('Error code');
+  await expect(dialog.getByRole('button', { name: 'Try again', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Save to a file', exact: true }), 'only write failures offer a file').toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toHaveCount(1);
 }
 /** The stored name of an asset (the precheck names files by it). */
 const assetName = (page: Page, id: string) => page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); return (await projectStore.library()).assets.find((a: { id: string }) => a.id === id)!.name as string; }, id);
-/** open() returns the dialog text when it is not the §12 row text: the precheck dialogs name the items and files (EC §12 l.319, l.320,
- *  l.323; lane C ruling, 15 Nov). */
+/** open() returns a name the dialog must not show: the precheck dialogs show the fixed §12 row text, with no names (EC §12 l.319,
+ *  l.320, l.323; lane A 08:21, pick 3; lane R a5). MISSING_LOCAL_FILES keeps this dialog until the relink dialog lands (lane A, D). */
 const cases: { code: string; name: string; open: (page: Page) => Promise<string | void> }[] = [
-  { code: 'LOCAL_STORAGE_UNAVAILABLE', name: 'R2: store.media.read of the live store throws a plain Error (stubbed after the editor opened); the dialog names the file', open: async page => {
+  { code: 'LOCAL_STORAGE_UNAVAILABLE', name: 'R2: store.media.read of the live store throws a plain Error (stubbed after the editor opened); the row text, no file name', open: async page => {
     const { assets } = await imageProject(page);
     await page.evaluate(async () => { const p = '/src/store/database.ts', { projectStore } = await import(p); projectStore.media.read = async () => { throw new Error('disk exploded'); }; });
-    return `Browser storage could not read ${await assetName(page, assets.img)}. Reopen the project and retry before relinking these files.`;
+    return assetName(page, assets.img);
   } },
-  { code: 'UNRESOLVED_MEDIA', name: 'R2: an image item that was never linked to an asset; the dialog names the item', open: async page => {
+  { code: 'UNRESOLVED_MEDIA', name: 'R2: an image item that was never linked to an asset; the row text, no item name', open: async page => {
     await openEditor(page, imageDoc(2000, 30), 'T16 unresolved');
-    return 'Reconnect or re-add the media for img before exporting.'; // mkDoc names an item by its id (t16a-support.ts)
+    return 'for img'; // mkDoc names an item by its id (t16a-support.ts)
   } },
-  { code: 'MISSING_LOCAL_FILES', name: 'R2: the OPFS file of the used asset is removed after the editor opened; the dialog names the file', open: async page => {
+  { code: 'MISSING_LOCAL_FILES', name: 'R2: the OPFS file of the used asset is removed after the editor opened; the row text, no file name', open: async page => {
     const { assets } = await imageProject(page), file = await assetName(page, assets.img);
     await page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); await projectStore.media.remove('asset', id); }, assets.img);
-    return `${file} isn't on this device — re-add it and export again.`;
+    return file;
   } },
   { code: 'ASSETS_STILL_UPLOADING', name: 'R6: the used asset\'s processing_status is "uploading"', open: async page => {
     const { assets } = await imageProject(page);
@@ -244,10 +244,11 @@ const cases: { code: string; name: string; open: (page: Page) => Promise<string 
   { code: 'DECODE_ERROR', name: 'R7: an MP4 with a good index and noise for sample data fails in WebCodecs and again in WASM', open: async page => { await videoProject(page, brokenData(), 2000); } },
 ];
 for (const c of cases) {
-  test(`W10 dialog ${c.code} (${c.name}): "Export failed" shows the §12 text, "Error code: ${c.code}" and ${EC12[c.code].kind === 'our_bug' ? 'no "Try again"' : '"Try again"'} (EC §12 table l.39, l.315)`, async ({ page }) => {
-    const shown = await c.open(page);
+  test(`W10 dialog ${c.code} (${c.name}): "Export failed" shows the §12 text and Close, no code and no "Try again" (EC §12 table l.39, l.315; lane A)`, async ({ page }) => {
+    const name = await c.open(page);
     await pressExport(page);
-    await expectDialog(page, c.code, shown ?? undefined);
+    await expectDialog(page, c.code);
+    if (name) await expect(failedOf(page)).not.toContainText(name);
   });
 }
 

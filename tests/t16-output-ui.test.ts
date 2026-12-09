@@ -4,7 +4,8 @@
 //   "written-spec oracle" = findings §7 step 2 (`Xapp code-level findings (C).md` ~l.95-98): on STORAGE_QUOTA or OUTPUT_STREAM_FAILED, where the
 //                           save picker exists, the failure dialog offers retrying to a file; a cancelled picker starts nothing; otherwise the
 //                           picker's handle goes to startExport. A cancel (USER_CANCELLED) needs no notice.
-//   "provisional (D26 default)" = the dialog title "Export failed" and the button text "Save to a file"; the other failures go to notify().
+//   "provisional (D26 default)" = the dialog title "Export failed" and the button text "Save to a file".
+//   "lane A" = lane A (07:58, from Xapp's client): an export with no retry (an agent export) opens the same dialog, no notice.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -56,11 +57,12 @@ describe('ExportFailed (written-spec oracle: findings §7 step 2 (ii); texts pro
     const t = text(failed());
     expect(t).toContain('Export failed'); expect(t).toContain('bad'); expect(t).not.toContain('Save to a file'); expect(ui.notify).not.toHaveBeenCalled();
   });
-  it('a retry code with no retry callback: no dialog, notified', async () => {
+  it('a retry code with no retry callback: the dialog without "Save to a file", not notified (lane A)', async () => {
     vi.stubGlobal('showSaveFilePicker', async () => handle);
     trackExport('T').start('r-nor');
     await fail('STORAGE_QUOTA', 'full');
-    expect(failed()).toBe(''); expect(ui.notify).toHaveBeenCalledTimes(1);
+    const t = text(failed());
+    expect(t).toContain('full'); expect(t).not.toContain('Save to a file'); expect(ui.notify).not.toHaveBeenCalled();
   });
   it('USER_CANCELLED: nothing shown, nothing notified', async () => {
     vi.stubGlobal('showSaveFilePicker', async () => handle);
@@ -107,7 +109,7 @@ describe('launchExport (written-spec oracle: findings §7 step 2 (i))', () => {
     expect(picker).not.toHaveBeenCalled();
     await fail('STORAGE_QUOTA', 'full');
     expect(text(failed())).toContain('Save to a file');
-    useExportJob().failed!.retry(); // the dialog button's onClick
+    useExportJob().failed!.retry!(); // the dialog button's onClick
     await flush();
     expect(failed()).toBe('');
     expect(picker).toHaveBeenCalledTimes(1);

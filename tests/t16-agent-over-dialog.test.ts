@@ -3,7 +3,8 @@
 // alone (apps/web/src/editor/export-job.tsx trackExport). Rendered to static HTML; awaitExport is a stub per job. Oracles:
 //   "lane C ruling (W10b)" = an agent start must not close the user's open success or failure dialog; a UI start still replaces it
 //                            (the user asked for a new export from the dialog).
-//   "D26"                  = an agent export opens no success modal and keeps the "Export failed: <text>" notice (T16 W10, W16).
+//   "D26"                  = an agent export opens no success modal (T16 W16).
+//   "lane A (07:58)"       = an agent failure opens the failure dialog, no notice; it leaves an open failure dialog alone (D26 W10).
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -44,11 +45,12 @@ describe('an agent export over the user\'s open success modal (review r1 F12)', 
     await end('a-1', done('Agent.mp4', 'blob:agent'));
     expect(success()).toContain('User.mp4'); expect(success()).not.toContain('Agent.mp4'); expect(useExportJob().running).toBeNull();
   });
-  it('an agent failure keeps the modal and gives the notice', async () => {
+  it('an agent failure keeps the modal and opens the failure dialog, with no notice', async () => {
     trackExport('User', () => undefined).start('u-2'); await end('u-2', done('Two.mp4', 'blob:two'));
     agent('a-2'); await end('a-2', failure('ENCODE_ERROR'));
-    expect(success()).toContain('Two.mp4'); expect(failed()).toBe('');
-    expect(ui.notify).toHaveBeenCalledExactlyOnceWith(`Export failed: ${classifyExportError(Object.assign(new Error('x'), { code: 'ENCODE_ERROR' })).message}`);
+    expect(success()).toContain('Two.mp4'); expect(failed()).toContain('data-code="ENCODE_ERROR"');
+    expect(failed()).toContain(classifyExportError(Object.assign(new Error('x'), { code: 'ENCODE_ERROR' })).message);
+    expect(ui.notify).not.toHaveBeenCalled();
   });
   it('a UI start still replaces the modal (the user started a new export)', async () => {
     trackExport('User', () => undefined).start('u-3'); await end('u-3', done('Three.mp4', 'blob:three'));
@@ -59,7 +61,7 @@ describe('an agent export over the user\'s open success modal (review r1 F12)', 
 });
 
 describe('an agent export over the user\'s open failure dialog (review r1 F12)', () => {
-  it('the agent start and its success keep the "Save to a file" / "Try again" dialog and its retry', async () => {
+  it('the agent start and its success keep the "Save to a file" dialog and its retry', async () => {
     const retry = vi.fn();
     trackExport('User', retry).start('u-5'); await end('u-5', failure('STORAGE_QUOTA'));
     expect(failed()).toContain('data-code="STORAGE_QUOTA"');
