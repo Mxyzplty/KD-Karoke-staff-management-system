@@ -135,7 +135,7 @@ const relatedOf = (text: string) => (splitHead(text.replace(/\r\n/g, '\n')).fiel
 
 // ---- The marks check ----
 /** Tool names of the contracts that this branch does not serve; an `unserved` name outside this list and TOOLS is a typo (rule 4). */
-const KNOWN_UNSERVED = ['exportProject', 'getExportStatus']; // T18 sweep: T18 serves the other nine (captureFrame, the asset, reference and effect reads).
+const KNOWN_UNSERVED: string[] = []; // T18 sweep: T18 serves the other nine (captureFrame, the asset, reference and effect reads); T16 sweep: exportProject and getExportStatus are served.
 const NOT_SERVED_LINE = /not served|missing from this build's tool list/i;
 /** Probe input per tool: the T03 fixture's item v1. */
 const PROBE_BASE: Record<string, Record<string, unknown>> = { viewItemDetails: { itemId: 'v1' }, context: {} };
