@@ -288,8 +288,8 @@ describe('t18 schemas: served order and the chat-only pair', () => {
   it('the first 46 served tools keep their order; then T23\'s 3; every later one is a group tool', () => {
     const names = TOOLS.map(t => t.name);
     expect(names.slice(0, 46)).toEqual(FIRST_46);
-    expect(names.slice(46, 49)).toEqual(['getAgentOverview', 'loadSkill', 'workspace']); // T23 (GUIDE_TOOL_LIST) on master, spread before the T18 groups; served 63 = 46 + 3 T23 + 14 T18
-    for (const name of names.slice(49)) expect(GROUP_TOOLS, name).toContain(name);
+    expect(names.slice(46, 49)).toEqual(['getAgentOverview', 'loadSkill', 'workspace']); // T23 (GUIDE_TOOL_LIST) on master, spread before the T18 groups; served 65 = 46 + 3 T23 + 14 T18 + 2 T16
+    for (const name of names.slice(49, 63)) expect(GROUP_TOOLS, name).toContain(name);
   });
 
   it('TOOLS lists exactly SERVED_TOOLS (no schema without a served name, no served name without a schema)', () => {
