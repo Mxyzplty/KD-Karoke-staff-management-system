@@ -54,7 +54,7 @@ async function main() {
   }
   if (args.includes('--g06-export')) {
     // Research-agent-run only (D2): the stored G-06 timeline scenario through Cutframe's real export (parity/g06-export.ts, T16 W13).
-    const usage = 'Use --g06-export --sequence <timeline scenario.json> --xapp-ref <ref-export dir> [--not-scored <times.json>] [--output <dir>]';
+    const usage = 'Use --g06-export --sequence <timeline scenario.json> --xapp-ref <ref-export dir> [--output <dir>]';
     const sequence = option('--sequence'), ref = option('--xapp-ref');
     if (!sequence || !ref) throw Error(usage);
     if (args.includes('--golden') || args.includes('--adapter') || args.includes('--no-provider')) throw Error(`${usage} (it always replays on T08's MG adapter with no provider)`);

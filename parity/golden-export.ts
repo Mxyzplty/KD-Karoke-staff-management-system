@@ -143,9 +143,10 @@ function avDiffs(ours: StreamFacts): Diff[] {
   return diffs;
 }
 export const DURATION_TOLERANCE_S = 0.001;
-/** Ours against the stored facts, then the A/V rule on ours. A field the stored JSON lacks (major brand, profile, sample rate,
- *  channels) is not compared. */
-export function compareFacts(theirs: StreamFacts, ours: StreamFacts): Diff[] {
+/** Ours against the stored facts, then the A/V rule on ours. */
+export const compareFacts = (theirs: StreamFacts, ours: StreamFacts): Diff[] => [...storedDiffs(theirs, ours), ...avDiffs(ours)];
+/** Ours against the stored facts only. A field the stored JSON lacks (major brand, profile, sample rate, channels) is not compared. */
+export function storedDiffs(theirs: StreamFacts, ours: StreamFacts): Diff[] {
   const diffs: Diff[] = [], check = (at: string, a: Json, b: Json, ok = a === b) => { if (!ok) diffs.push({ part: 'frame', path: `exports.${at}`, expected: a, actual: b }); };
   check('container.formatName', theirs.container.formatName, ours.container.formatName);
   if (theirs.container.majorBrand !== null) check('container.majorBrand', theirs.container.majorBrand, ours.container.majorBrand);
@@ -162,7 +163,7 @@ export function compareFacts(theirs: StreamFacts, ours: StreamFacts): Diff[] {
     if (theirs.audio.sampleRate !== null) check('audio.sampleRate', theirs.audio.sampleRate, ours.audio.sampleRate);
     if (theirs.audio.channels !== null) check('audio.channels', theirs.audio.channels, ours.audio.channels);
   }
-  return [...diffs, ...avDiffs(ours)];
+  return diffs;
 }
 /** ffprobe of our export, counting frames, in the stored JSONs' form. */
 export function probeFile(file: string): unknown {
@@ -232,8 +233,9 @@ export function compareGoldenExport(spec: GoldenSpec, referenceDir: string, o: G
       diffs.push({ part: 'frame', path: 'export', expected: 'a completed export', actual: run.error, note: 'every stored frame and stream fact is uncompared' });
       return { diffs, summary: { fps, minSsim: MIN_SSIM, stored: stored.length, media: media.rows, export: { error: run.error }, rows: [] } };
     }
-    const ours = streamFacts(probeFile(run.file), 'our export'), factDiffs = compareFacts(theirs, ours);
-    diffs.push(...factDiffs);
+    // differ counts stored-vs-ours differences only; the A/V rule on ours has its own count (review N7).
+    const ours = streamFacts(probeFile(run.file), 'our export'), factDiffs = storedDiffs(theirs, ours), avFails = avDiffs(ours);
+    diffs.push(...factDiffs, ...avFails);
     const inPlan = stored.filter(s => s.frame < ours.video.frames);
     for (const s of stored.filter(s => s.frame >= ours.video.frames)) diffs.push({ part: 'frame', path: `${spec.frames}/${s.file}`, expected: `frame ${s.frame}`, actual: null, note: `past the end of our export (${ours.video.frames} frames)` });
     // Our frames are decoded at the document's size; a file of another size cannot be (F13): one diff, every row unscored.
@@ -253,6 +255,6 @@ export function compareGoldenExport(spec: GoldenSpec, referenceDir: string, o: G
     const scored = rows.map(r => r.ssim).filter((v): v is number => typeof v === 'number');
     return { diffs, summary: { fps, minSsim: MIN_SSIM, durationToleranceS: DURATION_TOLERANCE_S, file: run.file, stored: stored.length, scored: scored.length,
       failed: scored.filter(v => v < MIN_SSIM).length, lowestSsim: scored.length ? Math.min(...scored) : null,
-      facts: { stored: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length, avOffsetsMs: { stored: avOffsets(theirs), ours: avOffsets(ours) } }, media: media.rows, rows } };
+      facts: { stored: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length, avRuleFailures: avFails.length, avOffsetsMs: { stored: avOffsets(theirs), ours: avOffsets(ours) } }, media: media.rows, rows } };
   };
 }

@@ -296,6 +296,17 @@ describe('(3) compareGoldenExport with a fake exporter (self-consistency of the 
       expect((r.summary as any).facts.differ).toBe(1);
     }, T);
 
+    it('audio that ends late on both sides (N7): facts.differ 0, the A/V rule counted on its own, avOffsetsMs in the summary', async () => {
+      const av = path.join(root, `av-${++n}.mp4`);                         // 41 frames (1.367 s) under 1.45 s of AAC: ends >= 80 ms late
+      ffmpeg(['-i', mp4a, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1.45', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', av]);
+      const dir = await copyOf(ref02);
+      await writeFile(path.join(dir, 'exports', 'ffprobe.json'), JSON.stringify(probeFile(av)));
+      const r = await c02(dir, { exporter: fake(av) }) as { diffs: { path: string }[]; summary: any }, facts = streamFacts(probeFile(av), 'test');
+      expect(r.diffs.map(d => d.path)).toStrictEqual(['exports.audio.audioMinusVideoMs']);
+      expect(r.summary.facts).toMatchObject({ differ: 0, avRuleFailures: 1, avOffsetsMs: { stored: avOffsets(facts), ours: avOffsets(facts) } });
+      expect(r.summary.facts.avOffsetsMs.ours.audioMinusVideoMs).toBeGreaterThan(40);
+    }, T);
+
     it('a wrong file count: 39 stored frames is the 40 gate; the missing frame is not scored', async () => {
       const dir = await copyOf(ref02);
       await rm(path.join(g02Dir(dir), g02Name(0)));

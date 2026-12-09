@@ -6,19 +6,34 @@
 //   (5) scoreExport with a FAKE exporter (no browser): a small MP4 per range whose frame M is the reference frame of its sample,
 //       so a correct match scores SSIM ~ 1 and an M shifted by one frame drops under the gate;
 //   (6) the CLI refusals (stderr text; the arguments are checked before any file is read).
-// Synthetic only: replayDocument / runG06Export's replay are never called. This proves the runner is self-consistent, NOT Xapp parity.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// Synthetic only: replayDocument runs on a fake MG adapter, and vite and the browser are stubbed for the default exporter's row
+// (N5). This proves the runner is self-consistent, NOT Xapp parity.
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile, spawnSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { assetOrder, failedEdits, frameSpan, loadNotScored, NOT_SCORED_FILE, notScored, ourFrame, readReference, runG06Export, scoreExport, ssimTable, toFrame, type Exporter, type G06Row } from '../parity/g06-export';
-import { decodeFrames, rangeOf } from '../parity/g08-export';
-import { exportPlan } from '../apps/web/src/render/model';
+import { assetOrder, frameSpan, loadNotScored, NOT_SCORED_FILE, notScored, ourFrame, readReference, readStoredResults, replayDocument, resultMismatches, runG06Export, scoreExport, ssimTable, toFrame, type Exporter, type G06Row } from '../parity/g06-export';
+import { clusters, decodeFrames, rangeOf } from '../parity/g08-export';
+import { exportPlan, rangeFrameSpan } from '../apps/web/src/render/model';
 import { encodePng16, frameFileName, sha256 } from '../parity/frames';
 import type { Scenario } from '../parity/runner';
+import type { Json } from '../parity/normalise';
 import type { ProjectDocument } from '../apps/web/src/store/model';
+
+// ---- N5: vite and the browser, stubbed for the default exporter (g08-export.ts exportRanges imports both lazily). The page records
+// the range of each export call and fails it, so no frame is decoded.
+const browser = vi.hoisted(() => ({ ranges: [] as unknown[] }));
+vi.mock('vite', () => ({ createServer: async () => ({ listen: async () => {}, resolvedUrls: { local: ['http://127.0.0.1:9/'] }, close: async () => {} }) }));
+vi.mock('@playwright/test', () => ({ chromium: { launch: async () => ({ close: async () => {}, newPage: async () => ({
+  route: async () => {}, goto: async () => {}, on: () => {}, waitForTimeout: async () => {},
+  evaluate: async (code: string) => {
+    const exported = /\)\((\{"id":.*\})\)$/s.exec(code);
+    if (exported) { browser.ranges.push(JSON.parse(exported[1]).range); return { error: 'stubbed browser' }; }
+    if (/\)\(\{"doc":/.test(code)) return 'stub-project';
+    return code.includes('.library()') ? [] : true;
+  } }) }) } }));
 
 const T = 300_000, W = 32, H = 32;
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
@@ -119,8 +134,9 @@ describe('(2b) loadNotScored: the 37 frames of RC 5.6 §2 with D29, cross-checke
     expect(new Map(file.entries.map(e => [e.index, e.timeMs]))).toStrictEqual(RC);
     expect(new Set(file.entries.map(e => e.timeMs)).size).toBe(37);
     expect(file.source).toMatch(/RC 5\.6 §2/);
-    const times = await loadNotScored(samples);
+    const { times, skippedIndexCheck } = await loadNotScored(samples);
     expect(times).toHaveLength(37);
+    expect(skippedIndexCheck).toBe(false);
     expect(samples.length - times.length).toBe(143);                            // RC 5.6: "37 are left out and 143 are scored"
   });
   it('an entry whose index does not give its time in the reference is refused', async () => {
@@ -129,7 +145,27 @@ describe('(2b) loadNotScored: the 37 frames of RC 5.6 §2 with D29, cross-checke
       await writeFile(file, JSON.stringify({ entries: [{ index: 66, timeMs: 32500 }, { index: 67, timeMs: 33001 }] }));
       await expect(loadNotScored(samples, file)).rejects.toThrow(/1 entries whose index does not give their timeMs .*"index":67,"timeMs":33001/);
       await writeFile(file, JSON.stringify({ entries: [{ index: 66, timeMs: 32500 }] }));
-      expect(await loadNotScored(samples, file)).toStrictEqual([32500]);
+      expect(await loadNotScored(samples, file)).toStrictEqual({ times: [32500], skippedIndexCheck: false });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('a partial reference (not 180 samples) takes the listed times it has, by exact time, and skips the index check (N4)', async () => {
+    const part = [32000, 32500, 33000, 33500, 34000];                     // 07's part: 32500 / 33000 (D29), 34000 (Q7) are listed
+    expect(await loadNotScored(part)).toStrictEqual({ times: [32500, 33000, 34000], skippedIndexCheck: true });
+    expect(await loadNotScored([1, 2, 3])).toStrictEqual({ times: [], skippedIndexCheck: true });
+    expect((await loadNotScored(samples)).skippedIndexCheck).toBe(false);       // the 180-sample reference keeps the full check
+  });
+  it('every load failure names the file: missing, bad JSON, wrong shape, a time twice (N6)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'g06-ns-')), file = path.join(dir, 'ns.json'), esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    try {
+      await expect(loadNotScored(samples, file)).rejects.toThrow(new Error(`No not-scored list at ${file}`));
+      await writeFile(file, '{ entries: ');
+      await expect(loadNotScored(samples, file)).rejects.toThrow(new RegExp(`^${esc(file)} is not valid JSON \\(`));
+      for (const body of ['null', '[]', '{}', '{"entries":[{"index":66}]}', '{"entries":[{"index":66,"timeMs":"32500"}]}', '{"entries":[null]}']) {
+        await writeFile(file, body);
+        await expect(loadNotScored(samples, file), body).rejects.toThrow(new Error(`${file}: not { entries: [{ index, timeMs, … }, …] }`));
+      }
+      await writeFile(file, JSON.stringify({ entries: [{ index: 66, timeMs: 32500 }, { index: 66, timeMs: 32500 }] }));
+      await expect(loadNotScored(samples, file)).rejects.toThrow(new Error(`${file}: The not-scored list names 32500 ms more than once`));
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('runG06Export refuses a hand-passed list (cli.ts still passes --not-scored)', async () => {
@@ -378,12 +414,53 @@ describe('(4) readReference / (5) scoreExport (a fake exporter, no browser)', ()
       expect(seen).toStrictEqual([[[15, 30]]]);
     }, T);
 
-    it('a document that starts with a leading gap is scored like any other: range exports have no shift, so M stays a timeline frame (F14, D26)', async () => {
-      const gap = docOf([{ id: 'A', from: 500 }], { duration: 2000 }), ref = await writeRef('ref-plain', { frameOf: i => [0, 15, 30, 45][i] }), seen: [number, number][][] = [];
-      const r = await score(ref, scenario({ overrides: {} }), { doc: gap, exporter: fake(seen) });
-      expect(r).toMatchObject({ status: 'passed', scored: 4, problems: [] });
-      expect(r.rows.map(x => x.M)).toStrictEqual([0, 15, 30, 45]);
-      expect(seen.flat().flat()).toContain(0);                             // frame 0 (the gap) is exported, not dropped
+    it('a document that starts with a leading gap is refused before any export: the reference is Xapp\'s full export, which drops the gap (N3, D26)', async () => {
+      const gap = docOf([{ id: 'A', from: 500 }], { duration: 2000 }), seen: [number, number][][] = [];
+      await expect(score(good, scenario({ overrides: {} }), { doc: gap, exporter: fake(seen) })).rejects.toThrow(new Error('The document starts with a 500 ms gap. The reference is Xapp\'s full export, which drops it (§53.8.2), so its frames cannot be placed on our timeline'));
+      expect(seen).toStrictEqual([]);
+    }, T);
+
+    // N4 (lane R): report.json and the summary carry notScored { applied, times, skippedIndexCheck } for every reference.
+    const reportRun = async (name: string, times: number[], frameOf: (i: number) => number) => {
+      const ref = await writeRef(name, { times, frameOf }), file = path.join(root, `${name}.json`), o = out();
+      await writeFile(path.join(ref, 'command-results.json'), '[]');
+      await writeFile(file, JSON.stringify({ ...scenario(), sampleTimesMs: times, project: { ...scenario().project as object, width: W, height: H } }));
+      const adapter = { open: async () => {}, execute: async () => ({}), project: async () => ({ document: doc() }), close: async () => {} } as never;
+      const r = await runG06Export(file, ref, { output: o, exporter: fake(), adapter });
+      return { r, saved: JSON.parse(await readFile(path.join(o, 'report.json'), 'utf8')) };
+    };
+    it('a partial reference: report.json and the summary record the applied count, by exact time, with skippedIndexCheck true (N4)', async () => {
+      const { r, saved } = await reportRun('ref-part', [0, 500, 32500, 1500], i => [0, 15, 0, 45][i]);   // 32500 is listed (D29)
+      expect(saved.notScored).toStrictEqual({ applied: 1, times: [32500], skippedIndexCheck: true });
+      expect(r.notScored).toStrictEqual(saved.notScored);
+      expect(saved).toMatchObject({ samples: 4, scored: 3 });
+    }, T);
+    it('the 180-sample reference: the same fields with skippedIndexCheck false, all 37 applied (N4)', async () => {
+      const list = (JSON.parse(await readFile(NOT_SCORED_FILE, 'utf8')) as { entries: { index: number; timeMs: number }[] }).entries;
+      const at = new Map(list.map(e => [e.index, e.timeMs])), times = Array.from({ length: 180 }, (_, i) => at.get(i) ?? 100_000 + i);
+      const { r, saved } = await reportRun('ref-180', times, () => 0);
+      expect(saved.notScored).toStrictEqual({ applied: 37, times: [...at.values()].sort((x, y) => x - y), skippedIndexCheck: false });
+      expect(r.notScored).toStrictEqual(saved.notScored);
+    }, T);
+
+    it('the default exporter asks for each cluster as frameSpan gives it, a single frame included (N5; vite and the browser stubbed)', async () => {
+      browser.ranges.length = 0;
+      const r = await scoreExport(doc(), scenario(), await readReference(good, SAMPLES, SIZE), out());
+      const want = clusters([...MS]);
+      expect(want).toContainEqual([45, 45]);                               // a single-frame cluster, which rangeOf would make empty
+      expect(browser.ranges).toStrictEqual(want.map(c => frameSpan(c, 30, 2000)));
+      expect(r).toMatchObject({ status: 'failed', scored: 0 });
+      expect(r.problems.map(p => p.note)).toStrictEqual(MS.map(m => `the export of frames ${want.find(([a, b]) => m >= a && m <= b)!.join('-')} failed`));
+    }, T);
+
+    it('runG06Export refuses a reference with no command-results.json, or one whose count is not the scenario\'s edits, by path (N0)', async () => {
+      const file = path.join(root, 'scenario-n0.json'), ref = await writeRef('ref-n0'), stored = path.join(await realpath(ref), 'command-results.json');
+      await writeFile(file, JSON.stringify({ ...scenario(), project: { width: W, height: H } }));
+      await expect(runG06Export(file, ref, { output: out() })).rejects.toThrow(new Error(`No command-results.json at ${stored}: the replay cannot be checked against the stored results`));
+      await writeFile(stored, JSON.stringify([{ success: true }]));
+      await expect(runG06Export(file, ref, { output: out() })).rejects.toThrow(new Error(`${stored} holds 1 results, the scenario 0 edits`));
+      await writeFile(stored, '[');
+      await expect(runG06Export(file, ref, { output: out() })).rejects.toThrow(new RegExp(`is not valid JSON`));
     }, T);
 
     it('the media of project.assets are written as files and named in the report (no browser)', async () => {
@@ -395,7 +472,7 @@ describe('(4) readReference / (5) scoreExport (a fake exporter, no browser)', ()
 });
 
 // ---- (5a) frameSpan: the seconds asked for frames a…b (lane R: 6 of 180 samples were single-frame clusters, sent as [n, n]).
-describe('(5a) frameSpan: frames a…b as [a / fps, (b + 1) / fps], one frame when a = b', () => {
+describe('(5a) frameSpan: frames a…b as [(a + 0.25) / fps, (b + 0.75) / fps], one frame when a = b', () => {
   const doc = docOf([{ id: 'A', to: 90000 }], { duration: 90000 });
   it.each([270, 448, 1647, 1750, 2128, 2428])('frame %i alone: a non-empty range whose plan is count 1, first = N', n => {
     const r = frameSpan([n, n], 30, doc.duration);
@@ -406,19 +483,66 @@ describe('(5a) frameSpan: frames a…b as [a / fps, (b + 1) / fps], one frame wh
   });
   it('a cluster a…b gives b − a + 1 frames from a; the end is capped at the timeline', () => {
     expect(exportPlan(doc, frameSpan([15, 45], 30, doc.duration))).toMatchObject({ count: 31, first: 15 });
-    expect(frameSpan([2699, 2699], 30, doc.duration)).toEqual({ startS: 2699 / 30, endS: 90 });
+    expect(frameSpan([2699, 2699], 30, doc.duration)).toEqual({ startS: 2699.25 / 30, endS: 2699.75 / 30 });
+    expect(frameSpan([2699, 2699], 30, 2699.5 / 30 * 1000)).toEqual({ startS: 2699.25 / 30, endS: 2699.5 / 30 });
     expect(exportPlan(doc, frameSpan([2699, 2699], 30, doc.duration))).toMatchObject({ count: 1, first: 2699 });
+  });
+  // Xapp's range frames are [floor(s × fps), ceil(e × fps) − 1] with s, e = ms / 1000 and no slack (lane R from the code); the
+  // span asks for mid-frame times, so it gives [N, N] with or without rangeFrameSpan's 1e-9. Before: [N, (N+1)] / fps through the
+  // no-slack form was wrong for 0 / 250 / 73 / 501 / 158 frames at 24 / 25 / 30 / 50 / 60 fps over 0–120 s (W11's counts).
+  const xappSpan = (startS: number, endS: number, fps: number) => { const s = startS * 1000 / 1000, e = endS * 1000 / 1000; return { first: Math.floor(s * fps), last: Math.ceil(e * fps) - 1 }; };
+  it.each([24, 25, 30, 50, 60])('every frame N of 0–120 s at %i fps is exactly [N, N] through rangeFrameSpan and Xapp\'s no-slack form', fps => {
+    const wrong = { slack: [] as number[], xapp: [] as number[] };
+    for (let n = 0; n < 120 * fps; n++) {
+      const { startS, endS } = frameSpan([n, n], fps, 120_000);
+      const a = rangeFrameSpan(startS, endS, fps), b = xappSpan(startS, endS, fps);
+      if (a.first !== n || a.last !== n) wrong.slack.push(n);
+      if (b.first !== n || b.last !== n) wrong.xapp.push(n);
+    }
+    expect(wrong).toStrictEqual({ slack: [], xapp: [] });
   });
 });
 
-// ---- (5b) the replay results and the output folder (F14), without a browser.
-describe('(5b) failedEdits and runG06Export\'s --output check (F14)', () => {
+// ---- (5b) the replay results against the stored ones (N0) and the output folder (F14), without a browser.
+describe('(5b) resultMismatches, replayDocument on tl-B\'s shape, and runG06Export\'s --output check', () => {
   const edits = [{ tool: 'mg.add', input: {} }, { tool: 'manageTrack', input: {} }, { tool: 'addMotionGraphic', input: {} }, { tool: 'trimItem', input: {} }] as Scenario['edits'];
-  it('failedEdits names every edit whose result is not success: true, with its index, tool, code and message', () => {
-    expect(failedEdits(edits, [{ success: true }, { success: true }, { success: true }, { success: true }])).toStrictEqual([]);
-    expect(failedEdits(edits, [{ success: true }, { success: false, code: 'TRACK_OVERLAP', message: 'busy' }, { success: false, code: 'MG_RENDER_FAILED' }, {}]))
-      .toStrictEqual(['edit 1 manageTrack: TRACK_OVERLAP (busy)', 'edit 2 addMotionGraphic: MG_RENDER_FAILED', 'edit 3 trimItem: no success flag']);
-    expect(failedEdits(edits.slice(0, 1), [null])).toStrictEqual(['edit 0 mg.add: no success flag']);
+  it('resultMismatches: the same success, and the same code when both refuse, is a match; messages and data are not compared', () => {
+    const stored: Json[] = [{ success: true, data: { id: 'x' } }, { success: false, code: 'TRACK_OVERLAP', message: 'theirs' }, { success: true }, { success: false, code: 'VALIDATION_ERROR' }];
+    expect(resultMismatches(edits, [{ success: true, data: { id: 'y' } }, { success: false, code: 'TRACK_OVERLAP', message: 'ours' }, { success: true }, { success: false, code: 'VALIDATION_ERROR' }], stored)).toStrictEqual([]);
+    expect(resultMismatches(edits, [{ success: false, code: 'MG_RENDER_FAILED' }, { success: false, code: 'VALIDATION_ERROR' }, {}, { success: true }], stored)).toStrictEqual([
+      'edit 0 mg.add: ours refused MG_RENDER_FAILED, theirs success', 'edit 1 manageTrack: ours refused VALIDATION_ERROR, theirs refused TRACK_OVERLAP',
+      'edit 2 addMotionGraphic: ours refused (no code), theirs success', 'edit 3 trimItem: ours success, theirs refused VALIDATION_ERROR']);
+  });
+
+  // tl-B's shape (RC 5.6 part 4; its reference's command-results.json): 29 edits, and Xapp refuses 6 of them on purpose.
+  const TOOLS = ['mg.add', 'manageTrack', ...Array(18).fill('addMotionGraphic'), 'trimItem', 'splitItem', ...Array(6).fill('addMotionGraphic'), 'deleteItems'];
+  const REFUSED: Record<number, string> = { 16: 'VALIDATION_ERROR', 19: 'INVALID_TOOL_INPUT', 22: 'TRACK_OVERLAP', 24: 'VALIDATION_ERROR', 26: 'COMPILATION_ERROR', 27: 'COMPILATION_ERROR' };
+  const tlB = { version: 1, name: 'tl-B shape', project: {}, sampleTimesMs: [], edits: TOOLS.map(tool => ({ tool, input: {} })) } as unknown as Scenario;
+  const said = (i: number, side: string): Json => REFUSED[i] ? { success: false, code: REFUSED[i], message: `${side} text` } : { success: true, message: `${side} text` };
+  const STORED = TOOLS.map((_, i) => said(i, 'theirs'));
+  const fakeAdapter = (ours: (i: number) => unknown) => { let i = 0; return { open: async () => {}, execute: async () => ours(i++), project: async () => ({ document: { items: [] } }), close: async () => {} } as never; };
+  it('tl-B\'s shape: 29 edits, the 6 stored refusals (16, 19, 22, 24, 26, 27 with their codes) refused the same way pass through', async () => {
+    expect(TOOLS).toHaveLength(29);
+    expect(STORED.flatMap((r, i) => (r as { success: boolean }).success ? [] : [i])).toStrictEqual([16, 19, 22, 24, 26, 27]);
+    await expect(replayDocument(tlB, STORED, fakeAdapter(i => said(i, 'ours')))).resolves.toStrictEqual({ doc: { items: [] }, notExported: 0 });
+  });
+  it.each(Object.entries(REFUSED).map(([i, code]) => [Number(i), code] as const))('a changed code at stored refusal %i (%s) stops the replay, naming the edit, ours and theirs', async (k, code) => {
+    await expect(replayDocument(tlB, STORED, fakeAdapter(i => i === k ? { success: false, code: 'MG_RENDER_FAILED' } : said(i, 'ours'))))
+      .rejects.toThrow(new Error(`The replay of tl-B shape differs from the stored results at 1 of 29 edits, so its document is not the scenario's: edit ${k} addMotionGraphic: ours refused MG_RENDER_FAILED, theirs refused ${code}`));
+  });
+  it('our success where Xapp refused, and our refusal where Xapp succeeded, stop the replay too', async () => {
+    await expect(replayDocument(tlB, STORED, fakeAdapter(i => i === 22 ? { success: true } : i === 5 ? { success: false, code: 'TRACK_OVERLAP' } : said(i, 'ours'))))
+      .rejects.toThrow(/at 2 of 29 edits.*edit 5 addMotionGraphic: ours refused TRACK_OVERLAP, theirs success; edit 22 addMotionGraphic: ours success, theirs refused TRACK_OVERLAP$/);
+  });
+  it('readStoredResults reads the reference\'s command-results.json, one result per edit', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'g06-cr-'));
+    try {
+      await writeFile(path.join(dir, 'command-results.json'), JSON.stringify(STORED));
+      expect(await readStoredResults(dir, 29)).toStrictEqual(STORED);
+      await expect(readStoredResults(dir, 24)).rejects.toThrow(new Error(`${path.join(dir, 'command-results.json')} holds 29 results, the scenario 24 edits`));
+      await writeFile(path.join(dir, 'command-results.json'), '{}');
+      await expect(readStoredResults(dir, 29)).rejects.toThrow(new Error(`${path.join(dir, 'command-results.json')} holds no results array, the scenario 29 edits`));
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('an --output equal to, inside or around --xapp-ref is refused before the reference is read or the replay starts', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'g06-out-')), ref = path.join(root, 'ref'), file = path.join(root, 'scenario.json');
@@ -438,7 +562,7 @@ describe('(6) CLI refusals (stderr text; the arguments are checked before any fi
     try { await run(process.execPath, [TSX, 'parity/cli.ts', ...args], { encoding: 'utf8', timeout: 180_000 }); return { code: 0, stderr: '' }; }
     catch (e) { const x = e as { code?: number; stderr?: string }; return { code: x.code ?? 1, stderr: String(x.stderr ?? '') }; }
   };
-  const USAGE = /Use --g06-export --sequence <timeline scenario\.json> --xapp-ref <ref-export dir> \[--not-scored <times\.json>\] \[--output <dir>\]/;
+  const USAGE = /Use --g06-export --sequence <timeline scenario\.json> --xapp-ref <ref-export dir> \[--output <dir>\]/;
   const ALWAYS = /\(it always replays on T08's MG adapter with no provider\)/;
   const both = ['--sequence', 'nowhere.json', '--xapp-ref', 'nowhere'];
   const cases: [string, string[], RegExp][] = [
