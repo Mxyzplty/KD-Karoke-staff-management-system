@@ -16,12 +16,17 @@
 //     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on our side (RC 5.2: the same holds on the stored file);
 //   - loudness (EX-P09, lane C ruling Q3): ffmpeg ebur128 on both files, integrated within ±0.5 LU of --ref, printed as numbers; our
 //     true peak <= −1.0 dBFS + 0.1 dB (AAC). A loudness failure with the in-repo mix row green is a fixture or mix finding.
-// --boxes <file>: lane R's per-frame boxes of the stored export ({ heading: {<frame>: [l, t, r, b, …]}, caption: {<frame>: …} }, the
-// first four numbers read as left, top, right, bottom in px, inclusive). Given, they are Xapp's boxes and the boxes measured from --ref
-// are compared with them as a method check. Privacy (RC 5.2): no Xapp box value is written or printed, only offsets and pass / fail.
+// --boxes <file>: lane R's per-frame boxes of the stored export ({ caption: {<frame>: [left, top, right, bottom, n]}, … }, lane R via
+// lane A 24 Nov ~02:05): frame px, left / top inclusive, right / bottom exclusive (max + 1, read as right − 1, bottom − 1), n the
+// thresholded pixel count (ignored). Only the caption entries are read: given, they are Xapp's caption boxes and the caption boxes
+// measured from --ref are compared with them as a method check. The file's heading entries are a plain per-frame threshold, the method
+// RC 5.2 rejects (RC l.1352), so they are never read: Xapp's heading box is always the time-mask box measured from --ref on the heading's
+// displayed frames 0–149, and the heading must be present on 0–149 and absent from 150 on, on both sides (RC l.1340, l.1347, l.1353).
+// Privacy (RC 5.2): the file is read at its own path only; no Xapp box value is written or printed, only offsets and pass / fail.
 // Own provisional choices, not Xapp parity: caption 2's box (the fixture has no width) is the canvas width at x 0, so the line is
-// centred at 540 and unbroken, where a measured box would put it too; the captions' Open Sans Regular comes from fonts.googleapis.com
-// (the app's font path; Open Sans is not bundled), so the run needs network: a FONT_* export error says it had none.
+// centred at 540 and unbroken, where a measured box would put it too. Fonts (lane A ruling 24 Nov 01:56): the captions' Open Sans
+// Regular is served from <store>/fonts by parity/t16-store-fonts.ts, routed on the export browser's context; no request reaches the
+// network. A store without OpenSans-Regular.ttf / OpenSans-Bold.ttf is a usage error naming the file.
 // Exit: 0 passed, 1 failed, 2 usage error or nothing compared (the export failed).
 import { spawnSync } from 'node:child_process';
 import { readFile, realpath } from 'node:fs/promises';
@@ -32,6 +37,7 @@ import { atomicJson, inside, resolvedDestination } from './runner';
 import { compareFacts, probeFile, storedDiffs, streamFacts } from './golden-export';
 import { decodeFrames, exportRanges, MIN_SSIM, ssim, storeFile } from './g08-export';
 import { OT6_FIXTURE } from './ot6-fade';
+import { routeStoreFonts, storeFonts } from './t16-store-fonts';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -160,18 +166,17 @@ export const boxOffset = (a: Box, b: Box) => Math.max(Math.abs(a.left - b.left),
 /** [ceil(fps × from), ceil(fps × to) − 1]: the frames that show an item displayed over [from, to) ms (RC 5.2). */
 export const shownFrames = (d: { from: number; to: number }, fps: number): [number, number] => [Math.ceil(fps * d.from / 1000), Math.ceil(fps * d.to / 1000) - 1];
 
-/** Lane R's boxes file: per item key, per frame, [left, top, right, bottom, …]. Malformed entries are refused by name. */
-export type GivenBoxes = { heading: Map<number, Box>; caption: Map<number, Box> };
+/** Lane R's boxes file: per frame, [left, top, right, bottom, n], right / bottom exclusive, so the inclusive Box is right − 1,
+ *  bottom − 1; n is ignored. Only 'caption' is read (its 'heading' entries are the per-frame threshold RC 5.2 rejects). Malformed
+ *  caption entries are refused by name. */
+export type GivenBoxes = { caption: Map<number, Box> };
 export function givenBoxes(json: unknown, label: string): GivenBoxes {
-  const read = (key: 'heading' | 'caption') => {
-    const o = (json as Record<string, unknown> | null)?.[key];
-    if (!o || typeof o !== 'object' || Array.isArray(o)) throw Error(`${label} has no '${key}' object of frame → box`);
-    return new Map(Object.entries(o as Record<string, unknown>).map(([k, v]) => {
-      if (!/^\d+$/.test(k) || !Array.isArray(v) || v.length < 4 || !v.slice(0, 4).every(Number.isFinite)) throw Error(`${label}: ${key} entry '${k}' is not <frame>: [left, top, right, bottom, …]`);
-      return [Number(k), { left: v[0], top: v[1], right: v[2], bottom: v[3] }];
-    }));
-  };
-  return { heading: read('heading'), caption: read('caption') };
+  const o = (json as Record<string, unknown> | null)?.caption;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw Error(`${label} has no 'caption' object of frame → box`);
+  return { caption: new Map(Object.entries(o as Record<string, unknown>).map(([k, v]) => {
+    if (!/^\d+$/.test(k) || !Array.isArray(v) || v.length < 4 || !v.slice(0, 4).every(Number.isFinite)) throw Error(`${label}: caption entry '${k}' is not <frame>: [left, top, right, bottom, n]`);
+    return [Number(k), { left: v[0], top: v[1], right: v[2] - 1, bottom: v[3] - 1 }];
+  })) };
 }
 
 // ---- The frame comparison (pure but for the frame sources) -----------------------------------------------------------------------
@@ -221,20 +226,21 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
     items[c.id] = { shownFrames: c.shown, oursBox: caps.ours[k][c.shown[0]] as unknown as Json, scoredFrames: offsets.length, maxOffsetPx: offsets.length ? Math.max(...offsets) : null,
       ...(given ? { methodCheckMaxOffsetPx: method.length ? Math.max(...method) : null } : {}) } as unknown as Json;
   });
-  // Heading: one time-mask box per side; presence per frame on our side equals the displayed frames.
+  // Heading: one time-mask box per side over its displayed frames (0–149 on OT-6), Xapp's always measured from --ref (--boxes has
+  // no heading reference); presence per frame on each side equals the displayed frames.
   const shownH = range(L.heading.shown), mineH = headingMask(white.ours, shownH, L.heading.region), theirsH = headingMask(white.theirs, shownH, L.heading.region);
   const setH = new Set(shownH);
-  for (let f = 0; f < L.frames; f++) if (mineH.present[f] !== setH.has(f)) failures.push({ check: 'heading-frames', item: 'o1-text', frame: f, expected: setH.has(f) ? 'present' : 'absent', actual: mineH.present[f] ? 'present' : 'absent' });
-  const offsetsH: number[] = [], methodH: number[] = [];
+  for (let f = 0; f < L.frames; f++) for (const [check, side] of [['heading-frames', mineH], ['heading-frames-ref', theirsH]] as const)
+    if (side.present[f] !== setH.has(f)) failures.push({ check, item: 'o1-text', frame: f, expected: setH.has(f) ? 'present' : 'absent', actual: side.present[f] ? 'present' : 'absent' });
+  const offsetsH: number[] = [];
   for (const f of shownH) {
-    const xapp = given ? given.heading.get(f) ?? null : theirsH.present[f] ? theirsH.box : null;
-    if (given && xapp && theirsH.box) methodH.push(boxOffset(xapp, theirsH.box));
+    const xapp = theirsH.present[f] ? theirsH.box : null;
     if (!mineH.box || !xapp) { failures.push({ check: 'heading-box', item: 'o1-text', frame: f, expected: 'a box on both sides', actual: `${mineH.box ? '' : 'none on ours'}${!mineH.box && !xapp ? ', ' : ''}${xapp ? '' : 'none on --ref'}` }); continue; }
     const d = boxOffset(mineH.box, xapp); offsetsH.push(d);
     if (d > BOX_TOLERANCE_PX) failures.push({ check: 'heading-box', item: 'o1-text', frame: f, expected: `offset <= ${BOX_TOLERANCE_PX} px`, actual: d });
   }
   items['o1-text'] = { shownFrames: L.heading.shown, oursBox: mineH.box as unknown as Json, maskPixels: { ours: mineH.pixels, ref: theirsH.pixels }, scoredFrames: offsetsH.length,
-    maxOffsetPx: offsetsH.length ? Math.max(...offsetsH) : null, ...(given ? { methodCheckMaxOffsetPx: methodH.length ? Math.max(...methodH) : null, givenFramesOutsideShown: [...given.heading.keys()].filter(f => !setH.has(f)).length } : {}) } as unknown as Json;
+    maxOffsetPx: offsetsH.length ? Math.max(...offsetsH) : null } as unknown as Json;
   const ssims = rows.map(r => r.ssim), psnrs = rows.map(r => r.psnrDb ?? Infinity);
   return { rows, failures, items, lowestSsim: Math.min(...ssims), lowestPsnrDb: Number.isFinite(Math.min(...psnrs)) ? Math.min(...psnrs) : null };
 }
@@ -262,16 +268,27 @@ const sourceMsOf = (file: string) => {
 };
 export async function runOt6Export(a: Ot6Args) {
   const p = await checkPaths(a), fx = JSON.parse(await readFile(path.join(REPO, OT6_FIXTURE), 'utf8')) as Fx, L = ot6Layout(fx);
-  const store = a.store ?? process.env.CUTFRAME_FIXTURES;
+  const store = a.store ?? process.env.CUTFRAME_FIXTURES, fonts = storeFonts(store);
+  if (fonts.missing.length) throw new UsageError(`The fixture store's Open Sans is missing: ${fonts.missing.join(', ')} (the captions' font is served from <store>/fonts, never the network). ${USAGE}`);
   const files = { speech: await storeFile('corpus/tos-speech-45s.mp4', store), action: await storeFile('corpus/tos-action-30s.mp4', store), music: await storeFile('corpus/tos-credits-music-40s.mp4', store) };
   const doc = ot6Document(fx, { speech: sourceMsOf(files.speech.file), action: sourceMsOf(files.action.file), music: sourceMsOf(files.music.file) });
   const given = p.boxes ? givenBoxes(JSON.parse(await readFile(p.boxes, 'utf8')), '--boxes') : undefined;
-  const theirs = streamFacts(probeFile(p.ref), '--ref');
+  const theirs = streamFacts(probeFile(p.ref), '--ref'), served = { '400': 0, '700': 0 };
   const base = { version: 1, check: 'OT-6 full export against the stored Xapp export (A11, A15 on OT-6; EX-P01, P04, P05, P09, P11)', ref: p.ref, boxes: p.boxes ? 'given (--boxes)' : 'measured from --ref',
     media: Object.entries(files).map(([name, f]) => ({ name, ...f })) as unknown as Json, gates: { minSsim: MIN_SSIM, minPsnrDb: MIN_PSNR_DB, boxTolerancePx: BOX_TOLERANCE_PX, loudnessToleranceLu: LOUDNESS_TOLERANCE_LU, maxTruePeakDbfs: MAX_TRUE_PEAK_DBFS },
-    choices: { caption2Box: captionBox(fx, fx.items.find(x => x.id === 'c1-caption-2')), captionFont: 'OpenSans-Regular from fonts.googleapis.com (not bundled)' } as unknown as Json };
+    choices: { caption2Box: captionBox(fx, fx.items.find(x => x.id === 'c1-caption-2')), captionFont: 'OpenSans-Regular from the fixture store (routed; never the network)' } as unknown as Json,
+    fonts: { files: fonts.files, servedFromStore: served } as unknown as Json };
   if (theirs.video.width !== L.width || theirs.video.height !== L.height) throw new UsageError(`--ref is ${theirs.video.width} x ${theirs.video.height}, not the OT-6 canvas ${L.width} x ${L.height}`);
-  const [run] = await exportRanges(doc, { speech: files.speech.file, action: files.action.file, music: files.music.file }, [[0, L.frames - 1]], p.out, { port: a.port, title: 'OT-6 export', full: true, persistent: true });
+  // exportRanges launches its own persistent context and takes no hook, so its launch is wrapped for this one call: the store-font
+  // routes go on the context before its first page loads. `routed` proves the wrap reached exportRanges' browser.
+  const { chromium } = await import('@playwright/test'), launch = chromium.launchPersistentContext;
+  let routed = false as boolean, runs: Awaited<ReturnType<typeof exportRanges>>;
+  chromium.launchPersistentContext = async (...args: Parameters<typeof launch>) => { const c = await launch.call(chromium, ...args); await routeStoreFonts(c, fonts.files, served); routed = true; return c; };
+  try {
+    runs = await exportRanges(doc, { speech: files.speech.file, action: files.action.file, music: files.music.file }, [[0, L.frames - 1]], p.out, { port: a.port, title: 'OT-6 export', full: true, persistent: true });
+  } finally { chromium.launchPersistentContext = launch; }
+  if (!routed) throw Error('The store-font routes were not installed on the export browser (no persistent context was launched through @playwright/test chromium); nothing was compared');
+  const [run] = runs;
   if (!run.file) {
     const report = { ...base, status: 'uncompared', export: { error: run.error ?? null }, failures: [] };
     await atomicJson(p.out, 'report.json', report);
@@ -279,6 +296,7 @@ export async function runOt6Export(a: Ot6Args) {
   }
   const ours = streamFacts(probeFile(run.file), 'our export'), factDiffs = storedDiffs(theirs, ours), avFails = compareFacts(theirs, ours).slice(factDiffs.length);
   const failures: Json[] = [...factDiffs, ...avFails].map(d => ({ check: 'stream', ...d }) as unknown as Json);
+  if (!served['400']) failures.push({ check: 'fonts', expected: 'OpenSans-Regular.ttf served from the store for the captions', actual: 'not requested' });
   if (ours.video.frames !== L.frames) failures.push({ check: 'frames', expected: L.frames, actual: ours.video.frames });
   const n = Math.min(L.frames, ours.video.frames, theirs.video.frames);
   const frames = compareFrames({ ...L, frames: n }, fileFrames(run.file, L.width, L.height), fileFrames(p.ref, L.width, L.height), given);

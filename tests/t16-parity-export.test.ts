@@ -4,7 +4,8 @@
 //   (2) the pure measurements on synthetic RGBA frames: psnr, grown, captionInkBox (< 50 px: no box), nearWhite / headingMask,
 //       boxOffset, shownFrames, givenBoxes;
 //   (3) compareFrames end to end with in-memory frame sources: identical sides pass, a caption moved 6 px fails caption-box, a caption
-//       on a frame outside its window fails caption-frames, --boxes values are used in place of the measured ones;
+//       on a frame outside its window fails caption-frames, --boxes caption values (right / bottom exclusive) are used in place of
+//       the measured ones and its heading entries are not, a --ref heading outside its window fails heading-frames-ref;
 //   (4) parseEbur128 on a summary in ffmpeg's printed shape;
 //   (5) ot6Document and ot6Layout from the in-repo OT-6 fixture with made-up source lengths.
 // Synthetic only: no browser, no fixture store, no stored Xapp export, no derived folder. This proves the runner is self-consistent,
@@ -122,13 +123,13 @@ describe('the measurements', () => {
     expect(shownFrames({ from: 2960, to: 4840 }, 30)).toEqual([89, 145]);
     expect(shownFrames({ from: 7457.236, to: 9177.236 }, 30)).toEqual([224, 275]);
   });
-  it('givenBoxes reads frame → [left, top, right, bottom, …] and refuses other shapes by name', () => {
-    const g = givenBoxes({ heading: { 0: [1, 2, 3, 4, 9] }, caption: { 89: [5, 6, 7, 8, 0] } }, 'b.json');
-    expect(g.heading.get(0)).toEqual({ left: 1, top: 2, right: 3, bottom: 4 });
+  it('givenBoxes reads caption frame → [left, top, right, bottom, n] (right / bottom exclusive, n ignored), never heading, and refuses other shapes by name', () => {
+    const g = givenBoxes({ heading: { 0: [1, 2, 3, 4, 9], x: 'not read' }, caption: { 89: [5, 6, 8, 9, 60] } }, 'b.json');
     expect(g.caption.get(89)).toEqual({ left: 5, top: 6, right: 7, bottom: 8 });
+    expect(Object.keys(g)).toEqual(['caption']);
     expect(() => givenBoxes({ heading: {} }, 'b.json')).toThrow(/b\.json has no 'caption' object/);
-    expect(() => givenBoxes({ heading: { x: [1, 2, 3, 4] }, caption: {} }, 'b.json')).toThrow(/heading entry 'x'/);
-    expect(() => givenBoxes({ heading: { 1: [1, 2, 3] }, caption: {} }, 'b.json')).toThrow(/heading entry '1'/);
+    expect(() => givenBoxes({ caption: { x: [1, 2, 3, 4, 60] } }, 'b.json')).toThrow(/caption entry 'x'/);
+    expect(() => givenBoxes({ caption: { 1: [1, 2, 3] } }, 'b.json')).toThrow(/caption entry '1'/);
   });
 });
 
@@ -138,9 +139,9 @@ describe('compareFrames with in-memory sides', () => {
   // 24, so that on a 64 × 48 frame the caption region (12–52 × 22–44) misses the heading and the heading region (0–32 × 0–20) misses the caption.
   const L: Ot6Layout = { width: W, height: H, frames: 12, heading: { region: grown({ x: 4, y: 4, width: 20, height: 8 }, W, H, 8), shown: [0, 5] },
     captions: [{ id: 'cap', region: grown({ x: 20, y: 30, width: 24, height: 6 }, W, H, 8), shown: [6, 9] }] };
-  const frame = (f: number, o: { capDx?: number; capOn?: (f: number) => boolean } = {}) => {
+  const frame = (f: number, o: { capDx?: number; capOn?: (f: number) => boolean; headOn?: (f: number) => boolean } = {}) => {
     const img = blank(10);
-    if (f <= 5) paint(img, 4, 4, 24, 12, WHITE);
+    if ((o.headOn ?? (g => g <= 5))(f)) paint(img, 4, 4, 24, 12, WHITE);
     if ((o.capOn ?? (g => g >= 6 && g <= 9))(f)) paint(img, 20 + (o.capDx ?? 0), 30, 44 + (o.capDx ?? 0), 36, [200, 200, 200]);
     return img;
   };
@@ -166,12 +167,20 @@ describe('compareFrames with in-memory sides', () => {
     const r = compareFrames(L, source({ capOn: f => f >= 6 && f <= 10 }), source(), undefined, 5);
     expect(r.failures.filter(f => f.check === 'caption-frames').map(f => f.frame)).toEqual([10]);
   });
-  it('--boxes values replace the measured ones; the measured boxes become the method check', () => {
-    const heading = Object.fromEntries([0, 1, 2, 3, 4, 5].map(f => [f, [4, 4, 23, 11]])), caption = Object.fromEntries([6, 7, 8, 9].map(f => [f, [26, 30, 49, 35]]));
+  it('--boxes caption values replace the measured ones (exclusive right / bottom); its heading entries are ignored', () => {
+    // Inclusive [26, 30, 49, 35] is the measured caption [20, 30, 43, 35] moved 6 px; the file's heading entries are far off and unused.
+    const heading = Object.fromEntries([0, 1, 2, 3, 4, 5, 40].map(f => [f, [30, 30, 60, 40, 500]])), caption = Object.fromEntries([6, 7, 8, 9].map(f => [f, [26, 30, 50, 36, 144]]));
     const r = compareFrames(L, source(), source(), givenBoxes({ heading, caption }, 'given'), 5);
     expect(r.items.cap).toMatchObject({ maxOffsetPx: 6, methodCheckMaxOffsetPx: 6 });
-    expect(r.items['o1-text']).toMatchObject({ maxOffsetPx: 0, methodCheckMaxOffsetPx: 0, givenFramesOutsideShown: 0 });
+    expect(r.items['o1-text']).toMatchObject({ scoredFrames: 6, maxOffsetPx: 0 });
+    expect(r.items['o1-text']).not.toHaveProperty('methodCheckMaxOffsetPx');
     expect(r.failures.filter(f => f.check === 'caption-box')).toHaveLength(4);
+    expect(r.failures.filter(f => f.check.startsWith('heading'))).toEqual([]);
+  });
+  it('the heading must be present on its shown frames and absent after them on the --ref side too', () => {
+    const r = compareFrames(L, source(), source({ headOn: f => f <= 6 }), undefined, 5);
+    expect(r.failures.filter(f => f.check === 'heading-frames-ref').map(f => f.frame)).toEqual([6]);
+    expect(r.failures.filter(f => f.check === 'heading-frames' || f.check === 'heading-box')).toEqual([]);
   });
   it('a side that does not decode a frame is an error, not a pass', () => {
     const short: FrameSource = list => new Map(list.filter(f => f !== 7).map(f => [f, frame(f)]));

@@ -15,18 +15,23 @@
 //   (8) underline at F 64: from line top + 58.88, 4 px high.        (9) caption lineHeight "normal" → 1.2·F; 36 → 36·F.
 //   (10) stroke borderWidth 4 on white text: ≈ 4 px of outline outside the glyph edge (export; the DOM preview's 2 px is T05's).
 //   (11) an empty text item with a red background → nothing drawn (and the same item with text draws the red box).
-// Roboto-Bold is bundled; fonts.googleapis.com is routed to 404 as in t05-export.spec.ts. Static 0.2 s documents; frame 0 is read.
+// Roboto-Bold is bundled. Google Fonts requests never reach the network: parity/t16-store-fonts.ts serves Open Sans 400 / 700 from
+// the fixture store and answers every other one 404 (lane A ruling 24 Nov 01:56); the spec is skipped when the store's Open Sans is
+// absent. Static 0.2 s documents; frame 0 is read.
 import { test, expect, type Page } from '@playwright/test';
-import { ffmpegAvailable } from '../media-fixtures';
+import { ffmpegAvailable, STORE } from '../media-fixtures';
+import { routeStoreFonts, storeFonts } from '../../parity/t16-store-fonts';
 import { skipTour } from './t02-support';
 import { completed, decodeRgba, runExport, setup } from './t16a-support';
 import { captionFirstTop, captionLinePitch, decorationRect, fontSizePx, strokeOutsidePx, textAnchorX, textLinePitch, textLineTop, type TextStyle } from '../../parity/oracle/layout';
 
 test.skip(!ffmpegAvailable(), 'ffmpeg decodes the exported file');
+const FONTS = storeFonts(STORE);
+test.skip(FONTS.missing.length > 0, `Open Sans is served from the fixture store, never the network, and is missing: ${FONTS.missing.join(', ')}`);
 test.setTimeout(240_000);
 test.beforeEach(async ({ page }) => {
   await skipTour(page);
-  await page.route(/fonts\.googleapis\.com/, r => r.fulfill({ status: 404, contentType: 'text/plain', body: 'blocked' }));
+  await routeStoreFonts(page, FONTS.files);
 });
 
 const W = 480, H = 960, SIZE = { width: W, height: H };
