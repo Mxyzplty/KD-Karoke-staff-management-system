@@ -33,19 +33,23 @@
 // Heavy (D43): every OT-6 row skips unless CUTFRAME_HEAVY=1 (W15's rule): 9 exports of 1080 × 1920 (2 full, 5 ranges of 150 frames)
 // and a 418-frame decode. The EX-P02 cells are small (90 frames each) and are not heavy-gated. Fonts: Open Sans from the fixture store
 // (parity/t16-store-fonts.ts, lane A ruling 24 Nov 01:56), never the network. Not run by the author (lane A LIGHTS HOLD).
+// Everything that needs parity/t16-ot6-export, parity/golden-export or parity/ot6-fade (the OT-6 document and layout, stream facts,
+// SSIM on decoded frames, the RC 5.2 boxes, loudness) runs in a tsx child, tests/ui/t16-expp-measure.ts, which prints measurements
+// as JSON: Playwright's loader cannot import those modules (they reach parity/runner.ts → normalise.ts's JSON import; see
+// parity/transition-metrics.ts:2–4, tests/ui/t11-export.spec.ts:8–10). This spec drives the browser and asserts.
 import { test, expect, type Page } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { ffmpegAvailable, media, STORE } from '../media-fixtures';
 import { routeStoreFonts, storeFonts } from '../../parity/t16-store-fonts';
 import { skipTour } from './t02-support';
 import { aacSupported, completed, decodePcm, expectOpus, ff, fixture, formatOf, hasStore, haveFile, imageDoc, NO_STORE, packets, runExport, setup, streams, videoFrames, type Run } from './t16a-support';
-import { BOX_TOLERANCE_PX, CHUNK_FRAMES, LOUDNESS_TOLERANCE_LU, boxOffset, captionInkBox, fileFrames, headingMask, loudness, nearWhite, ot6Document, ot6Layout, type Box } from '../../parity/t16-ot6-export';
-import { AAC_WINDOW_MS, avOffsets, probeFile, streamFacts } from '../../parity/golden-export';
-import { MIN_SSIM, ssim } from '../../parity/transition-metrics';
-import { OT6_FIXTURE } from '../../parity/ot6-fade';
+import type { Box, Ot6Layout } from '../../parity/t16-ot6-export';
+import { MIN_SSIM } from '../../parity/transition-metrics';
 import { renderAudio } from '../../apps/web/src/audio/stage';
 import { pcmSource } from '../t13-support';
 import type { ProjectDocument } from '../../apps/web/src/store/model';
@@ -55,6 +59,15 @@ const FONTS = storeFonts(STORE);
 const note = (type: string, description: string) => { test.info().annotations.push({ type, description }); console.log(`[${type}] ${description}`); };
 const tmp = (ext: string) => { const dir = path.join(tmpdir(), 'cutframe-t16-expp'); mkdirSync(dir, { recursive: true }); return path.join(dir, `${randomUUID()}.${ext}`); };
 const fr = (s: string) => { const [n, d] = s.split('/').map(Number); return n / d; };
+const REPO = fileURLToPath(new URL('../..', import.meta.url));
+const TSX = path.join(REPO, 'node_modules/tsx/dist/cli.mjs'), MEASURE = path.join(REPO, 'tests/ui/t16-expp-measure.ts');
+/** One run of the tsx child (tests/ui/t16-expp-measure.ts, modes facts | av | ssim | boxes | loudness): its JSON, with the strings
+ *  "Infinity" / "-Infinity" / "NaN" revived as numbers. A failing child fails the row with its stderr. */
+function measure<T>(timeout: number, mode: string, ...args: string[]): T {
+  const r = spawnSync(process.execPath, [TSX, MEASURE, mode, ...args], { encoding: 'utf8', maxBuffer: 1 << 26, timeout, cwd: REPO });
+  expect(r.status, `t16-expp-measure ${mode}: ${r.stderr || r.error}`).toBe(0);
+  return JSON.parse(r.stdout, (_k, v) => v === 'Infinity' || v === '-Infinity' || v === 'NaN' ? Number(v) : v) as T;
+}
 
 // ---- EX-P02: the 12 exact cells (11 exported here) ---------------------------------------------------------------------------------
 type Res = 'original' | '1080p' | '720p' | '480p';
@@ -87,14 +100,21 @@ test.describe('EX-P02 resolution map on export', () => {
 });
 
 // ---- OT-6 -------------------------------------------------------------------------------------------------------------------------
-const FX = JSON.parse(readFileSync(path.resolve(OT6_FIXTURE), 'utf8')), L = ot6Layout(FX), W = L.width, H = L.height, FPS: number = FX.project.fps;
 const CORPUS = { 'v1-speech': fixture('corpus', 'tos-speech-45s.mp4'), 'v1-action': fixture('corpus', 'tos-action-30s.mp4'), 'v1-music': fixture('corpus', 'tos-credits-music-40s.mp4') };
+/** The child's facts mode: the fixture (absolute, from the repo root), parity/t16-ot6-export.ts ot6Layout and ot6Document, and the
+ *  runner's tolerances (BOX_TOLERANCE_PX, LOUDNESS_TOLERANCE_LU; golden-export.ts AAC_WINDOW_MS). */
+type Facts = { fixture: string; layout: Ot6Layout; doc: ProjectDocument; BOX_TOLERANCE_PX: number; LOUDNESS_TOLERANCE_LU: number; AAC_WINDOW_MS: number };
+/** Set in the OT-6 beforeAll (after the heavy / store / font skips), so the child runs only on a heavy run. */
+let K: Facts, L: Ot6Layout, W: number, H: number, FPS: number, CAPTION1_BOX: Box;
 /** The caption 1 glyph box the fixture publishes (measuredChecks, "x 243-832, y 1384-1448"), as an inclusive Box. */
-const CAPTION1_BOX: Box = (() => {
+function caption1Box(FX: any, file: string): Box {
   const c = FX.measuredChecks.checks.find((x: { text?: string }) => x.text?.startsWith('caption 1 rendered glyph box')), m = /x (\d+)-(\d+), y (\d+)-(\d+)/.exec(c?.expect ?? '');
-  if (!m) throw Error(`${OT6_FIXTURE}: no caption 1 glyph box in measuredChecks`);
+  if (!m) throw Error(`${file}: no caption 1 glyph box in measuredChecks`);
   return { left: Number(m[1]), right: Number(m[2]), top: Number(m[3]), bottom: Number(m[4]) };
-})();
+}
+type Pair = { a: string; fa: number; b: string; fb: number };
+/** SSIM (parity/transition-metrics.ts, on parity/t16-ot6-export.ts fileFrames' decode) of frame fa of file a against frame fb of file b. */
+const ssims = (pairs: Pair[]) => measure<number[]>(600_000, 'ssim', String(W), String(H), JSON.stringify(pairs));
 /** Logs every VideoEncoder.configure (what the export asked for; Chromium does not say which encoder it then used). */
 const ENCODER_LOG = `(() => {
   if (typeof VideoEncoder === 'undefined') return;
@@ -142,7 +162,10 @@ test.describe('OT-6 EX-P rows', () => {
     await page.addInitScript(ENCODER_LOG);
     await routeStoreFonts(page, FONTS.files, served);
     const sourceMs = Object.fromEntries(Object.entries({ speech: CORPUS['v1-speech'], action: CORPUS['v1-action'], music: CORPUS['v1-music'] }).map(([k, f]) => [k, Math.round(Number(formatOf(f).duration) * 1000)]));
-    ({ id } = await setup(page, ot6Document(FX, sourceMs as { speech: number; action: number; music: number }), CORPUS, 'T16 EX-P OT-6', 300_000));
+    K = measure<Facts>(120_000, 'facts', JSON.stringify(sourceMs));
+    const FX = JSON.parse(readFileSync(K.fixture, 'utf8'));
+    L = K.layout; W = L.width; H = L.height; FPS = FX.project.fps; CAPTION1_BOX = caption1Box(FX, K.fixture);
+    ({ id } = await setup(page, K.doc, CORPUS, 'T16 EX-P OT-6', 300_000));
     aac = await aacSupported(page);
     full = await runExport(page, id); completed(full);
     await encoderNote(page, 'full export 1');
@@ -178,16 +201,15 @@ test.describe('OT-6 EX-P rows', () => {
       await encoderNote(page, `range ${s}–${e} s`);
       expect.soft(r.frames, `${s}–${e} s: result frames`).toBe(150);
       expect.soft(videoFrames(run.file!).length, `${s}–${e} s: file frames (ffprobe)`).toBe(150);
-      const ks = [0, 1, 75, 148, 149], mine = fileFrames(run.file!, W, H)(ks), whole = fileFrames(full.file!, W, H)(ks.map(k => first + k));
-      for (const k of ks) {
-        const q = ssim(mine.get(k)!, whole.get(first + k)!, W, H);
+      const ks = [0, 1, 75, 148, 149], qs = ssims(ks.map(k => ({ a: run.file!, fa: k, b: full.file!, fb: first + k })));
+      ks.forEach((k, n) => {
+        const q = qs[n];
         note(`EX-P04 ${s}–${e} s`, `range frame ${k} vs full frame ${first + k}: SSIM ${q.toFixed(4)}`);
         expect.soft(q, `${s}–${e} s: range frame ${k} vs full frame ${first + k} (SSIM)`).toBeGreaterThanOrEqual(MIN_SSIM);
-      }
+      });
       if (first === 180) {
         // The hard cut lies between full frames 298 and 299 (fixture provenance): range frame 119 is 299, not 298 (an off-by-one fails here).
-        const r2 = fileFrames(run.file!, W, H)([118, 119]), f2 = fileFrames(full.file!, W, H)([298, 299]);
-        const same = ssim(r2.get(119)!, f2.get(299)!, W, H), before = ssim(r2.get(119)!, f2.get(298)!, W, H), last = ssim(r2.get(118)!, f2.get(298)!, W, H);
+        const [same, before, last] = ssims([{ a: run.file!, fa: 119, b: full.file!, fb: 299 }, { a: run.file!, fa: 119, b: full.file!, fb: 298 }, { a: run.file!, fa: 118, b: full.file!, fb: 298 }]);
         note('EX-P04 hard cut', `range 118 vs full 298 ${last.toFixed(4)}; range 119 vs full 299 ${same.toFixed(4)}, vs full 298 ${before.toFixed(4)}`);
         expect.soft(last, 'range frame 118 vs full 298').toBeGreaterThanOrEqual(MIN_SSIM);
         expect.soft(same, 'range frame 119 vs full 299').toBeGreaterThanOrEqual(MIN_SSIM);
@@ -197,10 +219,10 @@ test.describe('OT-6 EX-P rows', () => {
   });
 
   test('EX-P05 A/V offset of the full OT-6 export: AAC 0 <= audio end − video end < 21.4 ms (else |·| <= 1 frame); start offset within 1 frame (ffprobe ground truth; F3 l.259, T16 notes l.290)', () => {
-    const o = avOffsets(streamFacts(probeFile(full.file!), 'our OT-6 export'));
+    const { offsets: o } = measure<{ offsets: { audioMinusVideoMs: number; startOffsetMs: number } | null; audioCodec: string | null }>(120_000, 'av', full.file!);
     expect(o, 'start_time and duration of both streams').not.toBeNull();
     note('EX-P05', `audio − video ${o!.audioMinusVideoMs} ms (RC 5.3 Xapp: 18.667), start offset ${o!.startOffsetMs} ms, ${aac ? 'AAC' : 'not AAC'}`);
-    if (aac) { expect.soft(o!.audioMinusVideoMs).toBeGreaterThanOrEqual(0); expect.soft(o!.audioMinusVideoMs).toBeLessThan(AAC_WINDOW_MS); }
+    if (aac) { expect.soft(o!.audioMinusVideoMs).toBeGreaterThanOrEqual(0); expect.soft(o!.audioMinusVideoMs).toBeLessThan(K.AAC_WINDOW_MS); }
     else expect.soft(Math.abs(o!.audioMinusVideoMs)).toBeLessThanOrEqual(1000 / FPS);
     expect.soft(Math.abs(o!.startOffsetMs), 'audio start − video start (ms)').toBeLessThanOrEqual(1000 / FPS);
   });
@@ -237,10 +259,10 @@ test.describe('OT-6 EX-P rows', () => {
     const rawFile = tmp('f32'), wav = tmp('wav');
     writeFileSync(rawFile, Buffer.from(raw.buffer));
     ff('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', rawFile, '-c:a', 'pcm_f32le', wav]);
-    const ours = loudness(full.file!), ref = loudness(wav), cap = -1.0 + (aac ? 0.1 : 0);
+    const [ours, ref] = measure<{ integratedLufs: number; truePeakDbfs: number }[]>(300_000, 'loudness', full.file!, wav), cap = -1.0 + (aac ? 0.1 : 0);
     note('EX-P09', `ours ${ours.integratedLufs} LUFS, true peak ${ours.truePeakDbfs} dBFS; mix ${ref.integratedLufs} LUFS, true peak ${ref.truePeakDbfs} dBFS; Xapp (F3 l.250) −18.7 LUFS, −1.0 dBFS`);
     expect.soft(ours.truePeakDbfs, `true peak <= ${cap} dBFS`).toBeLessThanOrEqual(cap);
-    expect.soft(Math.abs(ours.integratedLufs - ref.integratedLufs), `|integrated ours − mix| <= ${LOUDNESS_TOLERANCE_LU} LU`).toBeLessThanOrEqual(LOUDNESS_TOLERANCE_LU);
+    expect.soft(Math.abs(ours.integratedLufs - ref.integratedLufs), `|integrated ours − mix| <= ${K.LOUDNESS_TOLERANCE_LU} LU`).toBeLessThanOrEqual(K.LOUDNESS_TOLERANCE_LU);
   });
 
   test('EX-P10 two full OT-6 exports with the same settings: equal decoded frames (framemd5) and decoded PCM, and equal packet data_hash lists (ffmpeg / ffprobe ground truth; F3 l.259, lane C ruling Q6)', async () => {
@@ -263,19 +285,18 @@ test.describe('OT-6 EX-P rows', () => {
   });
 
   test('EX-P11 in-repo: caption 1\'s ink box on its displayed frames is within ±4 px of the fixture\'s published glyph box; captions on exactly 89–145 / 224–275 and Heading on exactly 0–149 (RC 5.2 text-box method on our export; written-spec oracle: fixture measuredChecks)', () => {
-    const caps = L.captions.map(() => [] as (Box | null)[]), white: Uint8Array[] = [], frames = fileFrames(full.file!, W, H);
-    for (let a = 0; a < L.frames; a += CHUNK_FRAMES) {
-      const list = Array.from({ length: Math.min(CHUNK_FRAMES, L.frames - a) }, (_, k) => a + k), got = frames(list);
-      for (const f of list) { const o = got.get(f)!; L.captions.forEach((c, k) => { caps[k][f] = captionInkBox(o, W, c.region); }); white[f] = nearWhite(o, W, L.heading.region); }
-    }
+    // The child runs parity/t16-ot6-export.ts captionInkBox / nearWhite / headingMask / boxOffset on every frame (CHUNK_FRAMES per decode).
+    const m = measure<{ captions: { id: string; boxes: (Box | null)[]; offsets: (number | null)[] }[]; heading: { box: Box | null; present: boolean[]; pixels: number } }>(1_200_000, 'boxes', full.file!, JSON.stringify(CAPTION1_BOX));
+    const caps = L.captions.map(c => m.captions.find(x => x.id === c.id)!.boxes);
     L.captions.forEach((c, k) => {
       const shown = new Set(rangeOf(c.shown)), wrong = Array.from({ length: L.frames }, (_, f) => f).filter(f => !!caps[k][f] !== shown.has(f));
       expect.soft(wrong, `${c.id}: frames whose box presence differs from its displayed frames ${c.shown.join('–')}`).toEqual([]);
     });
-    const c1 = L.captions.findIndex(c => c.id === 'c1-caption-1'), offsets = rangeOf(L.captions[c1].shown).map(f => caps[c1][f] ? boxOffset(caps[c1][f]!, CAPTION1_BOX) : Infinity);
+    const c1 = L.captions.findIndex(c => c.id === 'c1-caption-1'), c1Offsets = m.captions.find(x => x.id === 'c1-caption-1')!.offsets;
+    const offsets = rangeOf(L.captions[c1].shown).map(f => c1Offsets[f] ?? Infinity);
     note('EX-P11 caption 1', `fixture box ${JSON.stringify(CAPTION1_BOX)}; ours on frame ${L.captions[c1].shown[0]} ${JSON.stringify(caps[c1][L.captions[c1].shown[0]])}; max offset ${Math.max(...offsets)} px`);
-    expect.soft(Math.max(...offsets), `caption 1: largest edge offset to the fixture box over its displayed frames (gate ${BOX_TOLERANCE_PX} px)`).toBeLessThanOrEqual(BOX_TOLERANCE_PX);
-    const h = headingMask(white, rangeOf(L.heading.shown), L.heading.region), shownH = new Set(rangeOf(L.heading.shown));
+    expect.soft(Math.max(...offsets), `caption 1: largest edge offset to the fixture box over its displayed frames (gate ${K.BOX_TOLERANCE_PX} px)`).toBeLessThanOrEqual(K.BOX_TOLERANCE_PX);
+    const h = m.heading, shownH = new Set(rangeOf(L.heading.shown));
     note('EX-P11 Heading', `mask ${h.pixels} px, box ${JSON.stringify(h.box)}`);
     expect.soft(h.box, 'Heading time mask is not empty').not.toBeNull();
     expect.soft(h.present.flatMap((p, f) => p !== shownH.has(f) ? [f] : []), 'Heading: frames whose presence differs from 0–149').toEqual([]);
