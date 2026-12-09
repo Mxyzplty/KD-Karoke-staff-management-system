@@ -29,6 +29,14 @@ const source = () => genMedia('t16-av-sync-flash-click.mp4', [
   '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p', ...BT709,
   '-c:a', 'aac', '-b:a', '192k', '-ar', String(FS), '-ac', '2', '-shortest',
 ]);
+const OFFSET_MS = 50;
+const delayedSource = () => genMedia('t16-av-sync-flash-click-audio-50ms-late.mp4', [
+  '-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}:r=${FPS}:d=${SECONDS},drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='gte(t,${AT_S})*lt(t,${AT_S + 0.1})'`,
+  '-f', 'lavfi', '-i', `aevalsrc=exprs='if(gte(t,${AT_S})*lt(t,${AT_S + 0.1}),0.5*sin(2*PI*1000*t),0)':s=${FS}:d=${SECONDS}`,
+  '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p', ...BT709,
+  '-af', `adelay=delays=${OFFSET_MS}:all=1`,
+  '-c:a', 'aac', '-b:a', '192k', '-ar', String(FS), '-ac', '2', '-shortest',
+]);
 const note = (type: string, description: string) => { test.info().annotations.push({ type, description }); console.log(`[${type}] ${description}`); };
 
 /** The flash (first frame with mean RGB > 128, its pts_time) and the click (audio start_time + the first 1 ms window at >= half the
@@ -40,7 +48,7 @@ function events(file: string) {
   for (let k = 0; k < n; k++) level.push(Math.max(rms(left, k * win, (k + 1) * win), rms(right, k * win, (k + 1) * win)));
   const loudest = Math.max(...level), onset = level.findIndex(l => l >= loudest / 2);
   const a = streams(file).find(s => s.codec_type === 'audio'), audioStart = Number(a?.start_time ?? 0);
-  return { flashS: bright < 0 ? NaN : times[bright].pts_time, flashFrame: bright, clickS: onset < 0 ? NaN : audioStart + onset / 1000, loudest, frames: frames.length, codec: a?.codec_name as string | undefined };
+  return { flashS: bright < 0 ? NaN : times[bright].pts_time, flashFrame: bright, clickS: onset < 0 ? NaN : audioStart + onset / 1000, loudest, frames: frames.length, codec: a?.codec_name as string | undefined, audioStart, onsetMs: onset };
 }
 
 const ROWS: { label: string; trim: number; expectS: number; opts: Record<string, unknown> }[] = [
@@ -66,3 +74,15 @@ for (const { label, trim, expectS, opts } of ROWS) {
     expect.soft(Math.abs(out.flashS - expectS), 'the flash is on its own frame (1 frame)').toBeLessThanOrEqual(1 / FPS);
   });
 }
+
+// Positive control for A17's method (lane A ruling 24 Nov 22:18): a source with its audio delayed by OFFSET_MS must read that offset
+// through the same events(). ffmpeg only, no app; ±1 ms = the 1 ms click window.
+test(`A17 positive control: a source with its audio delayed by 50 ms reads Δ +50 ms (±1 ms, the 1 ms click window) through the same events(); ffmpeg only, no app`, () => {
+  const c = events(delayedSource());
+  note('positive control', `flash pts_time ${c.flashS} s (frame ${c.flashFrame}), audio start_time ${c.audioStart} s, onset window ${c.onsetMs} ms, click ${c.clickS.toFixed(4)} s, Δ ${((c.clickS - c.flashS) * 1000).toFixed(2)} ms (expected +${OFFSET_MS} ms ±1 ms)`);
+  expect(c.flashFrame, 'the flash is frame 30').toBe(FPS * AT_S);
+  expect(c.flashS, 'the flash pts_time').toBe(AT_S);
+  expect(c.loudest, 'the click is audible').toBeGreaterThan(0.05);
+  expect(Math.abs(c.clickS - (AT_S + OFFSET_MS / 1000)), '|click − (AT_S + offset)| (s)').toBeLessThanOrEqual(0.001);
+  expect(Math.abs((c.clickS - c.flashS) - OFFSET_MS / 1000), '|(click − flash) − offset| (s)').toBeLessThanOrEqual(0.001);
+});
