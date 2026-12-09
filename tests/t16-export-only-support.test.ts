@@ -24,7 +24,7 @@ import { probeMedia, type MediaInfo } from '../apps/web/src/media/probe';
 import { hasStore, STORE } from './media-fixtures';
 import {
   checkAfterGate, checkBytes, checkFresh, checkGate, checkProbePersist, checkScoped, classify, entryState, ExportOnlyError, fixtureManifest,
-  IMPORT_INVENTORY, INERT_PATH, probeAndPersist, readBack, scopedSnapshot, type GateObs, type Mods, type Upload,
+  IMPORT_INVENTORY, INERT_PATH, probeAndPersist, readBack, REPO_FS_PREFIX, scopedSnapshot, type GateObs, type Mods, type Upload,
 } from './ui/t16-export-only-support';
 
 vi.mock('@playwright/test', () => ({
@@ -223,4 +223,33 @@ describe('the quiescence gate decision', () => {
     expect(checkAfterGate([after('/src/export/index.ts', 504)], []).failures.join()).toMatch(/504 after the gate/);
     expect(checkAfterGate([], ['after the full export: unexplained per-asset row preparations:a']).failures).toHaveLength(1);
   });
+});
+/** #7b run1 (27 Nov): the gate saw the dep cache (<repo>/node_modules/.vite, outside the root 'apps/web') under /@fs/<repo root>, as
+ *  mediabunny.js -> src-<hash>.js -> rolldown-runtime-<hash>.js, all ?v=<browserHash>. The first five rows are red before the fix;
+ *  the old rule returns null for every /@fs/ URL, so the last five are green before and after and guard against a fix that is wider. */
+const DEPS = `${ORIGIN}${REPO_FS_PREFIX}/node_modules/.vite/deps`;
+const SEEN = ['mediabunny.js', 'src-KUi2jHl2.js', 'rolldown-runtime-BtDSRbSq.js'].map(f => `${DEPS}/${f}?v=9cc6f9c8`);
+describe('the dep rule (lane A 27 Nov 07:00): the /@fs/ form #7b run1 saw, and nothing wider', () => {
+  it('the observed mediabunny.js URL is a dep', () => { expect(classify(SEEN[0]), SEEN[0]).toBe('dep'); });
+  it('the observed src-<hash>.js chunk URL is a dep', () => { expect(classify(SEEN[1]), SEEN[1]).toBe('dep'); });
+  it('the observed rolldown-runtime-<hash>.js chunk URL is a dep', () => { expect(classify(SEEN[2]), SEEN[2]).toBe('dep'); });
+  it('the query is ignored (classify tests the pathname only): no query, ?v=<token> and another query are all a dep', () => {
+    for (const q of ['', '?v=9cc6f9c8', '?import&x=1']) expect(classify(`${DEPS}/mediabunny.js${q}`), q).toBe('dep');
+  });
+  it('checkGate passes the clean window plus only the six observed items (3 requests, 3 resources)', () => {
+    expect(() => checkGate({ ...CLEAN, requests: [...CLEAN.requests, ...SEEN.map(url => ({ ...ok('/'), url }))], resources: [...CLEAN.resources, ...SEEN] })).not.toThrow();
+  });
+  it('null for a /@fs/ path outside the repo root', () => {
+    for (const u of [`${ORIGIN}/@fs/elsewhere/node_modules/.vite/deps/mediabunny.js`, `${ORIGIN}${REPO_FS_PREFIX}-other/node_modules/.vite/deps/mediabunny.js`]) expect(classify(u), u).toBeNull();
+  });
+  it('null for another file under .vite/deps', () => {
+    for (const f of ['react.js', 'exifr.js', '@mediabunny_ac3.js', '_metadata.json']) expect(classify(`${DEPS}/${f}`), f).toBeNull();
+  });
+  it('null for a chunk with another prefix', () => {
+    for (const f of ['react-BhJ4D3O2.js', 'three.module-Caod3F7a.js']) expect(classify(`${DEPS}/${f}`), f).toBeNull();
+  });
+  it("null for a non-deps file under the root's node_modules", () => {
+    expect(classify(`${ORIGIN}${REPO_FS_PREFIX}/node_modules/mediabunny/dist/modules/src/index.js`)).toBeNull();
+  });
+  it('the root form stays a dep', () => { expect(classify(`${ORIGIN}/node_modules/.vite/deps/mediabunny.js?v=9cc6f9c8`)).toBe('dep'); });
 });
