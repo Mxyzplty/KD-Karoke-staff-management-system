@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Output sinks in findings §7 order: a file handle (written in 16 MiB chunks) → OPFS `cutframe/exports/export-<ts>.mp4`
-// when free space ≥ 2.5 × the estimate (stale export files older than 2 min deleted first) → memory. Stream sinks write
-// without fast start, so a long export is never held in memory; the memory sink moves the index to the front.
+// whenever it opens (stale export files older than 2 min deleted first) → memory only when OPFS is missing or its file cannot be
+// opened. The sink has no room test (RC 5.7 §1; Author, 14 Nov 21:5x, "Match Xapp"): the 2.5 × check is the save-picker decision's
+// (output.ts), and a write that runs out of room later fails as STORAGE_QUOTA. Stream sinks write without fast start, so a long
+// export is never held in memory; the memory sink moves the index to the front.
 import { BufferTarget, StreamTarget } from 'mediabunny';
 import type { StreamTargetChunk, Target } from 'mediabunny';
 import { ExportError } from './errors';
 
-export const CHUNK_BYTES = 16 * 2 ** 20, ROOM_FACTOR = 2.5, STALE_MS = 2 * 60_000;
+export const CHUNK_BYTES = 16 * 2 ** 20, STALE_MS = 2 * 60_000;
 /** Findings §7: (video bitrate + 192 kb/s) / 8 × duration × 1.1, in bytes. */
 export const estimateBytes = (bitrate: number, durationS: number) => (bitrate + 192_000) / 8 * durationS * 1.1;
 
@@ -18,18 +20,26 @@ export type SinkResult = { kind: SinkKind; blob: Blob; name?: string };
  *  it. `abort` discards the partial file (never committed); with `remove` the OPFS sink also deletes its entry (a stopped export,
  *  audit F1). The handle sink never removes the user's file and the memory sink has nothing to release. */
 export type Sink = { kind: SinkKind; target: Target; fastStart: false | 'in-memory'; message: string; finish(): Promise<SinkResult>; abort(remove?: boolean): Promise<void> };
+/** estimate and storage are no longer read (no room test, RC 5.7 §1); pipeline.ts still passes them. */
 export type SinkOptions = { handle?: WritableHandle | null; estimate: number; now?: number; storage?: () => Promise<{ quota?: number; usage?: number }> };
+
+/** OPFS export files whose download link is live in this tab (export/index.ts holds one from completion until releaseExport). */
+const liveFiles = new Set<string>();
+export const keepExportFile = (name: string) => { liveFiles.add(name); };
+export const releaseExportFile = (name: string) => { liveFiles.delete(name); };
 
 async function exportsDir() {
   const root = await navigator.storage.getDirectory(), app = await root.getDirectoryHandle('cutframe', { create: true });
   return app.getDirectoryHandle('exports', { create: true });
 }
 /** Deletes `export-*.mp4` files in OPFS exports older than 2 min, with the `.crswap` swap file Chromium leaves when a
- *  write fails (it holds the partial data); returns the names it removed (a file still locked by a writer stays). */
+ *  write fails (it holds the partial data); returns the names it removed (a file still locked by a writer stays). D30 Q-G: a file
+ *  whose download link is still live (keepExportFile) is skipped, at any age. */
 export async function cleanStaleExports(now = Date.now()): Promise<string[]> {
   const dir = await exportsDir(), removed: string[] = [];
   for await (const [name, entry] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
     if (entry.kind !== 'file' || !/^export-.*\.mp4(\.crswap)?$/.test(name)) continue;
+    if (liveFiles.has(name)) continue;
     const file = await (entry as FileSystemFileHandle).getFile().catch(() => null);
     if (file && now - file.lastModified > STALE_MS && await dir.removeEntry(name).then(() => true, () => false)) removed.push(name);
   }
@@ -73,9 +83,9 @@ export const SINK_PREFIXES = { stream: 'Writing to ', memory: 'Building the file
 const SINK_LINES = {
   handle: (name: string) => `${SINK_PREFIXES.stream}${name}.`,
   opfs: (name: string) => `${SINK_PREFIXES.stream}browser storage (${name}).`,
-  short: (freeMiB: number, estimateMiB: number) => `${SINK_PREFIXES.short}${freeMiB} MiB free, under 2.5 × the ${estimateMiB} MiB estimate: building the file in memory.`,
   memory: () => `${SINK_PREFIXES.memory}.`,
 };
+// SINK_PREFIXES.short is no longer produced (the sink has no room test, RC 5.7 §1); it stays so isSinkMessage keeps its three prefixes.
 export const isSinkMessage = (message: string) => Object.values(SINK_PREFIXES).some(p => message.startsWith(p));
 
 /** The first sink that can take the export, in §7 order. */
@@ -84,10 +94,7 @@ export async function openSink(o: SinkOptions): Promise<Sink> {
     const handle = o.handle, writable = await handle.createWritable();
     return streamSink('handle', writable, SINK_LINES.handle(handle.name ?? 'the chosen file'), async () => ({ kind: 'handle', name: handle.name, blob: handle.getFile ? await handle.getFile() : new Blob([]) }));
   }
-  const storage = o.storage ?? (() => navigator.storage?.estimate?.() ?? Promise.resolve({}));
-  let free = 0;
-  try { const e = await storage(); free = Math.max(0, (e.quota ?? 0) - (e.usage ?? 0)); } catch { free = 0; }
-  if (typeof navigator.storage?.getDirectory === 'function' && free >= ROOM_FACTOR * o.estimate) {
+  if (typeof navigator.storage?.getDirectory === 'function') {
     try {
       const now = o.now ?? Date.now(); await cleanStaleExports(now);
       const dir = await exportsDir(), name = `export-${now}.mp4`, fh = await dir.getFileHandle(name, { create: true });
@@ -98,7 +105,7 @@ export async function openSink(o: SinkOptions): Promise<Sink> {
   const target = new BufferTarget();
   return {
     kind: 'memory', target, fastStart: 'in-memory',
-    message: free < ROOM_FACTOR * o.estimate ? SINK_LINES.short(Math.floor(free / 2 ** 20), Math.ceil(o.estimate / 2 ** 20)) : SINK_LINES.memory(),
+    message: SINK_LINES.memory(),
     finish: async () => ({ kind: 'memory', blob: new Blob([target.buffer ?? new ArrayBuffer(0)], { type: 'video/mp4' }) }), abort: async () => undefined,
   };
 }

@@ -6,6 +6,37 @@
 // This reads only the non-interlaced 8-bit RGB/RGBA PNG produced by the graphic renderer.
 // Format and filters: https://www.w3.org/TR/png-3/#9Filters
 import { BT709_TO_SRGB } from './colour';
+import { ExportError } from './errors';
+import { MotionGraphicError } from '../mg/errors';
+import { graphicCache } from '../mg/frames';
+
+/** Test hook: the next `watchdog` export graphic renders fail as MG_WATCHDOG. It fires in the export's decode, which runs
+ *  inside T08's render retry (mg/frames.ts renderGraphic), so each one costs a render attempt as a real timeout would. */
+export const graphicFaults = { watchdog: 0 };
+/** T16 R21 (T08 notes, Requests T16; master plan §1b): a frame whose motion graphic still fails after T08's own retry is
+ *  drawn once more at reduced concurrency, its sources one at a time so the graphic does not share the thread with the
+ *  frame's decodes; a second failure fails the export with that MG_RENDER_FAILED. `sources(true)` is the one-at-a-time run.
+ *  Any other failure is thrown at once. onRetry counts the retries (stats.graphicRetries). */
+export async function withGraphicRetry<T>(sources: (oneAtATime: boolean) => Promise<T>, onRetry: () => void): Promise<T> {
+  try { return await sources(false); }
+  catch (e) {
+    if (!(e instanceof ExportError && e.code === 'MG_RENDER_FAILED')) throw e;
+    onRetry();
+    return sources(true);
+  }
+}
+/** Each item's result in order, one settled before the next starts. */
+export async function oneAtATime<T, R>(list: readonly T[], f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (const x of list) out.push(await f(x));
+  return out;
+}
+/** The MG frame cache counter (master plan §1b, ≤ 64 MB evicted oldest first): start() at the export's start makes the
+ *  peak what the cache holds then; peak() is the most it held since, null when no graphic has rendered. */
+export const graphicCacheCounter = {
+  async start() { (await graphicCache())?.resetPeak(); },
+  async peak(): Promise<number | null> { return (await graphicCache())?.peakBytes ?? null; },
+};
 
 const paeth = (a: number, b: number, c: number) => {
   const p = a + b - c, x = Math.abs(p - a), y = Math.abs(p - b), z = Math.abs(p - c);
@@ -49,6 +80,7 @@ export async function decodeGraphicPng(png: Uint8Array<ArrayBuffer>): Promise<Im
 }
 /** Export owns the returned bitmap. Only RGB changes; premultiplication happens after the input lookup. */
 export async function graphicBitmap(png: string): Promise<ImageBitmap> {
+  if (graphicFaults.watchdog > 0) { graphicFaults.watchdog--; throw new MotionGraphicError('MG_WATCHDOG', 'Test fault: motion graphic render timed out (graphicFaults.watchdog).'); }
   const binary = atob(png.slice(png.indexOf(',') + 1)), bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   const image = await decodeGraphicPng(bytes);

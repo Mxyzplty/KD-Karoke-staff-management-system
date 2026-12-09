@@ -51,6 +51,8 @@ export async function renderGraphic(store: ProjectStore, d: Draw, frame = d.grap
   const image = new Image(); image.src = result.image; await image.decode();
   return createImageBitmap(image);
 }
+/** The shared renderer's frame cache (≤ 64 MB, oldest first), for the export's byte counter; null before the first render. */
+export async function graphicCache() { return (await renderer?.catch(() => null))?.cache ?? null; }
 const declared = new Map<string, Promise<unknown[]>>();
 /** The editable fields the code declares (the sandbox dry run's list, unchecked), one compile per code; throws as compile. */
 export function graphicFields(store: ProjectStore, code: string): Promise<unknown[]> {

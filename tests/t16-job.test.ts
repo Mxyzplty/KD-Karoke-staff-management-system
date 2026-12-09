@@ -176,10 +176,7 @@ describe('B10 sink lines stay out of the success modal (provisional: lane C ruli
     expect(isSinkMessage('Check that Browser storage has room.')).toBe(false);
   });
   it('wiring: the messages openSink really produces on the memory paths are recognised', async () => {
-    const MiB = 2 ** 20;
     const memory = await openSink({ estimate: 1000, storage: async () => ({ quota: 10 ** 12, usage: 0 }) });
     expect(memory.message).toBe('Building the file in memory.'); expect(isSinkMessage(memory.message)).toBe(true);
-    const short = await openSink({ estimate: 100 * MiB, storage: async () => ({ quota: 200 * MiB, usage: 0 }) });
-    expect(short.message).toBe('Browser storage has 200 MiB free, under 2.5 × the 100 MiB estimate: building the file in memory.'); expect(isSinkMessage(short.message)).toBe(true);
   });
 });

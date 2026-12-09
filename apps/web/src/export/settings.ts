@@ -6,8 +6,9 @@ import type { ProjectDocument } from '../store/model';
 import { outputSize } from './prep';
 import type { Resolution } from './prep';
 import { exportFilename } from './pipeline';
+import type { Container as ExportFormat } from './webm';
 
-export type { Resolution };
+export type { Resolution, ExportFormat };
 export type PresetId = 'instagram' | 'youtube-shorts' | 'high-quality' | 'balanced' | 'small-file' | 'custom';
 export type Preset = { id: PresetId; label: string; resolution: Resolution; bitrate: number };
 
@@ -25,6 +26,7 @@ export const RESOLUTIONS: readonly Resolution[] = ['4k', '1440p', 'original', '1
 
 export const MIN_BITRATE = 5;
 const CAPS: Record<Resolution, number> = { '480p': 8, '720p': 15, '1080p': 30, original: 40, '1440p': 40, '4k': 50 };
+/** The resolution's cap, for MP4 and WebM alike (lane A, 14 Nov: WebM takes MP4's per-resolution caps). */
 export const bitrateCap = (r: Resolution) => CAPS[r];
 /** Integer in [5, cap of the resolution]; a typed 45 becomes the cap (W3-RF-08). */
 export const clampBitrate = (r: Resolution, mbps: number) => Math.min(CAPS[r], Math.max(MIN_BITRATE, Math.round(mbps)));
@@ -33,7 +35,8 @@ export const RANGE_STEP = 0.1;
 export const RANGE_PAGE = 1;
 const tenths = (s: number) => Math.round(s * 10) / 10;
 
-export type ExportSettings = { preset: PresetId; resolution: Resolution; bitrate: number; filename: string; start: number; end: number };
+/** format: absent means MP4 (the dialog opens on MP4 · H.264, ticket l.182). WebM has MP4's resolutions and caps (lane A, 14 Nov). */
+export type ExportSettings = { preset: PresetId; resolution: Resolution; bitrate: number; filename: string; start: number; end: number; format?: ExportFormat };
 
 /** The dialog's opening state: Instagram / TikTok, 1080p, 20 Mbps, empty filename, whole timeline. */
 export function defaultSettings(durationSeconds: number): ExportSettings {
@@ -94,5 +97,5 @@ export function rangeFrames(startS: number, endS: number, fps: number): { first:
   return { first: Math.floor(startS * fps + 1e-9), last: Math.ceil(endS * fps - 1e-9) - 1 };
 }
 
-/** Name offered in the dialog and sent: the typed name, else the project title (plan OQ8, D57), with .mp4. */
-export const defaultFilename = (s: Pick<ExportSettings, 'filename'>, title: string | undefined) => exportFilename(s.filename, title);
+/** Name offered in the dialog and sent: the typed name, else the project title (plan OQ8, D57), with .mp4 (.webm for WebM). */
+export const defaultFilename = (s: Pick<ExportSettings, 'filename' | 'format'>, title: string | undefined) => exportFilename(s.filename, title, s.format);

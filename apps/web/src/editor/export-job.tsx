@@ -2,15 +2,19 @@
 // The running export in the editor (part 3 §45.6; T16 plan W5): the dialog closes, the top bar shows "Exporting N %" with Cancel and
 // the progress steps while the editor stays usable, a leave-page warning is armed until the job ends, and a finished job opens the
 // success modal (file name, duration, size, codec fallback messages, Download Video). The texts are export/job.ts.
-import { useSyncExternalStore } from 'react';
-import { awaitExport, cancelExport } from '../export';
-import type { ExportResult, Progress } from '../export';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import type { MouseEvent } from 'react';
+import { awaitExport, cancelExport, startExport } from '../export';
+import type { ExportFailure } from '../export/errors';
+import type { ExportOptions, ExportResult, Progress } from '../export';
 import { STEP_LABELS, durationLabel, etaLabel, exportSteps, sizeLabel, stepStates, topBarLabel, userMessages } from '../export/job';
+import { canRetryToFile, chooseOutput } from '../export/output';
 import { Dialog, notify } from '../ui';
 
 type Job = { id: string; title: string; progress: Progress | null };
 type Finished = { title: string; result: ExportResult; downloadUrl: string };
-let current: { running: Job | null; finished: Finished | null } = { running: null, finished: null };
+type Failed = { title: string; error: ExportFailure; retry: () => void };
+let current: { running: Job | null; finished: Finished | null; failed: Failed | null; confirming: boolean } = { running: null, finished: null, failed: null, confirming: false };
 const listeners = new Set<() => void>();
 function set(next: Partial<typeof current>) {
   current = { ...current, ...next };
@@ -21,43 +25,113 @@ function set(next: Partial<typeof current>) {
 function warnOnLeave(e: BeforeUnloadEvent) { e.preventDefault(); e.returnValue = ''; }
 
 /** Starts tracking an export: pass progress as startExport's onProgress, then start() with its render id. A newer export replaces
- *  the tracked one (export/index.ts supersedes it); only the tracked job updates the top bar or opens the modal. */
-export function trackExport(title: string) {
+ *  the tracked one (export/index.ts supersedes it); only the tracked job updates the top bar or opens the modal. With retry, a
+ *  STORAGE_QUOTA / OUTPUT_STREAM_FAILED failure opens the failure dialog with "Save to a file" (findings §7 step 2) where the
+ *  browser has the save picker. An agent export (T16 W16; RC 5.7 §3) passes modal false: same top bar and leave warning, but its
+ *  success opens no modal; its result goes to the agent. */
+export function trackExport(title: string, retry?: () => void, { modal = true }: { modal?: boolean } = {}) {
   let id: string | null = null, early: Progress | null = null;
   return {
     progress(p: Progress) { const job = current.running; if (!id) early = p; else if (job?.id === id) set({ running: { ...job, progress: p } }); },
     start(renderId: string) {
       id = renderId;
-      set({ running: { id, title, progress: early }, finished: null });
+      set({ running: { id, title, progress: early }, finished: null, failed: null, confirming: false });
       addEventListener('beforeunload', warnOnLeave);
       void awaitExport(renderId).then(st => {
         if (current.running?.id !== renderId) return;
         removeEventListener('beforeunload', warnOnLeave);
-        if (st.status === 'completed' && st.result && st.downloadUrl) set({ running: null, finished: { title, result: st.result, downloadUrl: st.downloadUrl } });
+        if (st.status === 'completed' && st.result && st.downloadUrl) set({ running: null, confirming: false, finished: modal ? { title, result: st.result, downloadUrl: st.downloadUrl } : null });
         else {
-          set({ running: null });
-          // The failure dialog with each code's text and the "save to a file" retry are T16 W4 / W10; a cancel needs no notice.
-          if (st.error && st.error.code !== 'USER_CANCELLED') notify(`Export failed: ${st.error.message}`);
+          set({ running: null, confirming: false });
+          // W4: the "save to a file" retry; each code's own failure text is T16 W10. A cancel needs no notice.
+          if (st.error && retry && canRetryToFile(st.error.code)) set({ failed: { title, error: st.error, retry } });
+          else if (st.error && st.error.code !== 'USER_CANCELLED') notify(`Export failed: ${st.error.message}`);
         }
       });
     },
   };
 }
+/** A UI export in the two output steps (findings §7 step 2): decide on a save file (export/output.ts), then start the job, which
+ *  opens the first sink that takes it. Resolves false when the picker was cancelled, so nothing started. The retry runs the same
+ *  export again with the picker forced; it is the only caller that forces it (no "always ask" control: D26 default, not from spec). */
+export async function launchExport(options: ExportOptions & { title: string }, out: { estimate: number; suggestedName: string; force?: boolean }): Promise<boolean> {
+  const choice = await chooseOutput({ estimate: out.estimate, suggestedName: out.suggestedName, force: out.force });
+  if (choice.abandoned) return false;
+  const job = trackExport(options.title, () => { set({ failed: null }); void launchExport(options, { ...out, force: true }); });
+  job.start(startExport({ ...options, handle: choice.handle, onProgress: job.progress }));
+  return true;
+}
 export function useExportJob() {
   return useSyncExternalStore(l => { listeners.add(l); return () => listeners.delete(l); }, () => current);
 }
 
+// The Cancel confirm (lane A ruling, 14 Nov, from RC 5.7 §3 / 5.7). D26 default: own words, meaning from RC 5.7 §3 (no Xapp text).
+export const CANCEL_CONFIRM = {
+  title: 'Cancel the export?',
+  body: 'The progress so far will be lost. To get the video you will have to start the export again.',
+  keep: 'Keep exporting', cancel: 'Cancel export',
+};
+/** The top bar's Cancel opens the confirm; nothing is aborted yet (UI and agent exports alike). */
+export function askCancel() { if (current.running) set({ confirming: true }); }
+/** "Keep exporting", Escape, or a left click on the overlay: the dialog closes and the export goes on. */
+export function keepExporting() { if (current.confirming) set({ confirming: false }); }
+/** "Cancel export": aborts and resets at once. The tracked job is dropped before its end arrives, so that end opens no failure dialog
+ *  and no notice (trackExport's handler ignores an untracked id); the leave-page warning goes with it. */
+export function confirmCancel() {
+  const job = current.running;
+  if (!job) return set({ confirming: false });
+  removeEventListener('beforeunload', warnOnLeave);
+  set({ running: null, confirming: false });
+  cancelExport(job.id);
+}
+/** A plain left click on the overlay (the dialog element itself, outside the card) keeps exporting; right- and ctrl-click are ignored. */
+export function onOverlayClick(e: Pick<MouseEvent, 'target' | 'currentTarget' | 'button' | 'ctrlKey'>) {
+  if (e.target === e.currentTarget && e.button === 0 && !e.ctrlKey) keepExporting();
+}
+
+/** The confirm: a modal card over a dimmed, blurred overlay, no close X; focus opens on "Keep exporting". */
+function CancelConfirm() {
+  const dialog = useRef<HTMLDialogElement>(null), keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => { const d = dialog.current; if (!d) return; d.showModal(); keep.current?.focus(); return () => d.close(); }, []);
+  return <dialog ref={dialog} className="export-cancel-confirm" aria-label={CANCEL_CONFIRM.title} onCancel={e => { e.preventDefault(); keepExporting(); }} onClick={onOverlayClick}>
+    <h2>{CANCEL_CONFIRM.title}</h2>
+    <p>{CANCEL_CONFIRM.body}</p>
+    <div className="dialog-actions">
+      <button ref={keep} onClick={keepExporting}>{CANCEL_CONFIRM.keep}</button>
+      <button className="danger" onClick={confirmCancel}>{CANCEL_CONFIRM.cancel}</button>
+    </div>
+  </dialog>;
+}
+
 /** The top bar's export status: "Exporting N %", Cancel, the ETA and the steps. Not modal: the editor stays usable. */
 export function ExportJobStatus() {
-  const { running: job } = useExportJob();
+  const { running: job, confirming } = useExportJob();
   if (!job) return null;
   const steps = exportSteps(false), states = stepStates(steps, job.progress, false), eta = etaLabel(job.progress);
-  return <div className="export-job" role="status" aria-label="Export progress">
-    <strong data-testid="export-progress">{topBarLabel(job.progress)}</strong>
-    <button onClick={() => cancelExport(job.id)}>Cancel</button>
-    {eta && <small data-testid="export-eta">{eta}</small>}
-    <ol className="export-steps" aria-label="Export steps">{steps.map(s => <li key={s} data-state={states[s]}>{STEP_LABELS[s]}</li>)}</ol>
-  </div>;
+  return <>
+    <div className="export-job" role="status" aria-label="Export progress">
+      <strong data-testid="export-progress">{topBarLabel(job.progress)}</strong>
+      <button onClick={askCancel}>Cancel</button>
+      {eta && <small data-testid="export-eta">{eta}</small>}
+      <ol className="export-steps" aria-label="Export steps">{steps.map(s => <li key={s} data-state={states[s]}>{STEP_LABELS[s]}</li>)}</ol>
+    </div>
+    {confirming && <CancelConfirm />}
+  </>;
+}
+
+/** The failure dialog for a write failure (findings §7 step 2): the §12 message and "Save to a file", which retries to a file the user
+ *  picks. The title "Export failed" is a D26 default, not from spec; W10 adds every code's own text. */
+export function ExportFailed() {
+  const { failed } = useExportJob();
+  if (!failed) return null;
+  const close = () => set({ failed: null });
+  return <Dialog title="Export failed" close={close}>
+    <p data-testid="export-error" data-code={failed.error.code}>{failed.error.message}</p>
+    <div className="dialog-actions">
+      <button onClick={close}>Close</button>
+      <button className="primary" onClick={failed.retry}>Save to a file</button>
+    </div>
+  </Dialog>;
 }
 
 /** "Rendering Success!" (part 3 §44.8). The record is already in Library → Exports; closing keeps its download link for this tab. */

@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 import { ffmpegAvailable } from '../media-fixtures';
 import { clip, guard, intents, openEditor, richDoc, skipTour, stored, watchIntents } from './t02-support';
 import { OPUS_MESSAGE, makeAudioClip, mkDoc, runExport, setup } from './t16a-support';
+import { confirmCancel } from './t16-cancel-support';
 
 test.beforeEach(async ({ page }) => { await skipTour(page); });
 
@@ -41,7 +42,7 @@ test('B6 pressing Export closes the dialog, the top bar reads "Exporting N %" wi
   await expect(barOf(page)).toBeVisible(); await expect(page.getByTestId('export-progress')).toHaveText(/^Exporting \d+ %$/);
   await expect(barOf(page).getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
   await running(page); await expect(dialogOf(page)).toHaveCount(0); expect(await leaveGuarded(page)).toBe(true);
-  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await expect(barOf(page)).toHaveCount(0);
+  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page); await expect(barOf(page)).toHaveCount(0);
   expect(await leaveGuarded(page)).toBe(false); // not armed once the job has ended
   expect(leaks).toEqual([]); // no billing, proxy or provider request
 });
@@ -54,12 +55,12 @@ test('B6 the editor stays usable during the export: an edit made mid-job is appl
   expect((await intents(page))[0].outcome).toEqual({ ok: true });
   await expect.poll(async () => JSON.parse((await stored(page, id)).live).markers.length).toBe(1);
   await expect(barOf(page)).toBeVisible(); // still exporting
-  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await expect(barOf(page)).toHaveCount(0);
+  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page); await expect(barOf(page)).toHaveCount(0);
 });
 
 test('B6 Cancel ends the job with no success modal, no leave-page warning and no Library record (written-spec oracle: part 3 §45.6 l.322)', async ({ page }) => {
   await openEditor(page, textDoc(120_000), TITLE); await startFromDialog(page); await running(page);
-  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page);
   await expect(barOf(page)).toHaveCount(0); await expect(successOf(page)).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0); expect(await leaveGuarded(page)).toBe(false);
   await page.waitForTimeout(1000); await expect(successOf(page)).toHaveCount(0); // a late completion would open the modal
@@ -81,7 +82,7 @@ test('B8 the steps run in Xapp\'s order with no "Upload to cloud", and the perce
   await expect(step('Load fonts')).toHaveAttribute('data-state', 'done'); await expect(step('Download assets')).toHaveAttribute('data-state', 'done');
   for (const s of ['Render motion graphics', 'Mix audio', 'Encode video']) await expect(step(s)).toHaveAttribute('data-state', 'active');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __pct: number[] }).__pct.length)).toBeGreaterThan(2);
-  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await expect(barOf(page)).toHaveCount(0);
+  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page); await expect(barOf(page)).toHaveCount(0);
   const seen = await page.evaluate(() => (window as unknown as { __pct: number[] }).__pct);
   expect(seen).toEqual([...seen].sort((a, b) => a - b)); // never goes back
 });

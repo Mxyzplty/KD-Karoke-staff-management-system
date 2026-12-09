@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { projectStore } from '../store/database';
 import { ExportDialog } from './export-dialog';
-import { ExportJobStatus, ExportSuccess } from './export-job';
+import { ExportFailed, ExportJobStatus, ExportSuccess } from './export-job';
 import type { Asset, ProjectRecord } from '../store/model';
 import type { AutosaveSession } from '../store/autosave';
 import { uploadToProject } from '../media/ingest';
@@ -129,6 +129,7 @@ function TopBar({ session, record, assets, navigate, checkpoints }: { session: A
       {exporting && <ExportDialog doc={d} title={record.title} close={() => setExporting(false)} />}
       <ExportJobStatus />
       <ExportSuccess />
+      <ExportFailed />
     </div>
     <div className="top-row second">
       <button aria-label="Undo" title={historyTitle('undo')} disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>

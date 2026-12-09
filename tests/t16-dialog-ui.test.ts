@@ -141,8 +141,9 @@ describe('T16 W3 initial render (written-spec oracle: findings l.112 "always ope
     expect(bitrateCap('1080p')).toBe(30); // wiring: the markup's max is the cap table's 1080p value
     expect(text(html)).toEqual(expect.arrayContaining(['Smaller file', 'Higher quality']));
   });
-  it('format shows MP4 and "H.264 · Best compatibility"', () => {
-    expect(html).toMatch(/<select aria-label="Format"[^>]*><option value="mp4" selected="">MP4<\/option><\/select>/);
+  // T16 W8 (assertion edit): was MP4 as the only option; WebM is now the second option, MP4 stays selected.
+  it('format shows MP4 (selected) and WebM, and "H.264 · Best compatibility"', () => {
+    expect(html).toMatch(/<select aria-label="Format"[^>]*><option value="mp4" selected="">MP4<\/option><option value="webm">WebM<\/option><\/select>/);
     expect(text(html)).toContain('H.264 · Best compatibility');
   });
   it('filename is empty and its placeholder is "<project title>.mp4" (provisional: plan OQ8, D57)', () => {

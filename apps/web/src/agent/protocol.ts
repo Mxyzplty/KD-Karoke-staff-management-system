@@ -20,21 +20,22 @@ export const RECONNECT_STABLE_MS = 5000;
 /** WebSocket close codes the helper uses (4000–4999 are application codes). */
 export const CLOSE = { superseded: 4409, unauthorized: 4401, replaced: 4410, protocol: 4400, shutdown: 4503 } as const;
 
-/** The 63 served tools: the 15 T03 tools, the 3 T04 tools (editProperties, setTimeRemap, writeKeyframes), the 2 T08 tools
+/** The 65 served tools: the 15 T03 tools, the 3 T04 tools (editProperties, setTimeRemap, writeKeyframes), the 2 T08 tools
  *  (addMotionGraphic, editMotionGraphic), T19's syncAndSwap and viewItemDetails (transcript, keyframes, beats), T10's
  *  writeEffects, T06's addShape and writeShapePoints, T07's addLayout and editLayout, T11's applyTransition, T05's addText,
  *  T21's getHelpSection and searchHelpDocs, T12's createMask, editMaskProperties, removeMask, writeMaskPoints, viewMaskFrame, previewSmartMask, trackSmartMask and
  *  removeBackground, T09's addCaptions, editAllCaptionStyles and listCaptionTemplates, T22's applyPreset, browsePresets and fonts, T23's getAgentOverview, loadSkill and workspace, and `context` (layout L). T22 serves applyPreset, browsePresets and `fonts`. T18 groups (agent/tools): listEffects, getEffectDetails, captureFrame,
  *  setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia,
  *  addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject; a group tool is listed here only once its handler is in.
- *  Served 63 = 46 + 3 T23 + 14 T18. */
+ *  T16 (W16) serves exportProject and getExportStatus, listed last. Served 65 = 46 + 3 T23 + 14 T18 + 2 T16. */
 export const SERVED_TOOLS = ['addCaptions', 'addLayout', 'addMedia', 'addMotionGraphic', 'addShape', 'addText', 'applyPreset', 'applyTransition', 'browsePresets', 'changeTrack', 'cloneItem', 'consolidateTracks', 'context', 'createMask', 'deleteItems', 'editAllCaptionStyles', 'editLayout', 'editMaskProperties', 'editMotionGraphic', 'editProperties', 'fonts', 'getHelpSection', 'listCaptionTemplates', 'manageMarkers', 'manageTrack',
   'manageTrackGroup', 'moveItem', 'removeMask', 'reorderItems', 'resizeCanvas', 'searchHelpDocs', 'setTimeRemap', 'slipItem', 'splitItem', 'syncAndSwap', 'transformItem', 'trimItem', 'viewItemDetails',
   'writeEffects', 'writeKeyframes', 'writeMaskPoints', 'writeShapePoints', 'viewMaskFrame', 'previewSmartMask', 'trackSmartMask', 'removeBackground',
   'getAgentOverview', 'loadSkill', 'workspace', // T23
   'listEffects', 'getEffectDetails', 'captureFrame', 'setStatus', 'viewReferenceVideo', 'viewReferenceFrame',
   'listAllowedDir', 'importFromAllowedDir', 'searchExternalMedia', 'addExternalToProject',
-  'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'addAssetToProject'] as const;
+  'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'addAssetToProject',
+  'exportProject', 'getExportStatus'] as const; // T16 (W16)
 /** Calls with no client time-out shorter than their work: the mask jobs (T12), an ingest or a stock download (T18). */
 export const LONG_TOOLS = new Set(['trackSmartMask', 'removeBackground', 'importFromAllowedDir', 'addExternalToProject']);
 /** The mask jobs also skip the helper's mutating queue: the job queue runs them one at a time. */
@@ -44,7 +45,7 @@ export const EASING_NAMES = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeIn
   'easeInBack', 'easeOutBack', 'easeInOutBack', 'easeOutElastic', 'easeOutBounce'] as const;
 /** Read-only set: skips the execution ledger and `timelineChanges` (agent tool results A0.2 item 1). */
 export const READ_ONLY = new Set(['viewItemDetails', 'context', 'fonts', 'browsePresets', 'listEffects', 'getEffectDetails', 'captureFrame', 'viewMaskFrame', 'previewSmartMask', 'listAllowedDir',
-  'listCaptionTemplates', 'getMotionGraphicCode', 'searchStockMedia', 'searchHelpDocs', 'getHelpSection', 'getAgentOverview', 'loadSkill',
+  'listCaptionTemplates', 'getMotionGraphicCode', 'searchStockMedia', 'searchHelpDocs', 'getHelpSection', 'getAgentOverview', 'loadSkill', 'getExportStatus',
   'viewProjectAssets', 'searchProjectAssets', 'searchUserLibrary', 'viewReferenceVideo', 'viewReferenceFrame', 'searchExternalMedia']); // T18: contracts §3a item 4
 /** Read-only per call (tickets T18; contracts §3a item 3): the READ_ONLY names, editMotionGraphic viewing its code
  *  (`action` absent or "view"), workspace reading (ls / view / cat / grep). Such a call skips the ledger, the helper's

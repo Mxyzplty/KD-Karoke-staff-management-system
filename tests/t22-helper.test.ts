@@ -114,8 +114,8 @@ const REFUSED: { label: string; tool: string; input: Rec; errors: InputError[] }
 ];
 
 describe('H1: T22 agent schemas and discovery metadata', () => {
-  it('63 helper tools include all three T22 tools in the required served positions, also present in SERVED_TOOLS', () => { // T23 (C8): 46 → 49; T18 (C8 assertion-only edit): + listEffects, getEffectDetails, captureFrame, setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia, addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject (49 → 63; served 63 = 46 + 3 T23 + 14 T18)
-    const names = TOOLS.map(t => t.name); expect(TOOLS).toHaveLength(63); expect(new Set(names).size).toBe(63);
+  it('65 helper tools include all three T22 tools in the required served positions, also present in SERVED_TOOLS', () => { // T23 (C8): 46 → 49; T18 (C8 assertion-only edit): + listEffects, getEffectDetails, captureFrame, setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia, addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject (49 → 63); T16 (C8): + exportProject, getExportStatus (63 → 65; served 65 = 46 + 3 T23 + 14 T18 + 2 T16)
+    const names = TOOLS.map(t => t.name); expect(TOOLS).toHaveLength(65); expect(new Set(names).size).toBe(65);
     for (const tool of NEW_TOOLS) { expect(names).toContain(tool); expect(SERVED_TOOLS).toContain(tool); }
     for (const order of [names, [...SERVED_TOOLS]]) for (const [before, after] of [['addText', 'applyPreset'], ['applyTransition', 'browsePresets'], ['editProperties', 'fonts']]) {
       expect(order.indexOf(before)).toBeGreaterThanOrEqual(0); expect(order.indexOf(after)).toBe(order.indexOf(before) + 1);
@@ -190,7 +190,7 @@ describe('H2: schema and missing-tab refusals', () => {
 describe.each(['Streamable HTTP', 'stdio'] as const)('H2: MCP discovery and refusal over %s', transport => {
   async function client() { return transport === 'Streamable HTTP' ? mcpClient(await start()) : stdioClient(); }
   it('tools/list advertises all three T22 tools with their exact closed inputSchema', async () => {
-    const connection = await client(), { tools } = await connection.listTools(); expect(tools).toHaveLength(63); // T23 (C8): 46 → 49; T18 (C8 assertion-only edit): + listEffects, getEffectDetails, captureFrame, setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia, addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject (49 → 63; served 63 = 46 + 3 T23 + 14 T18)
+    const connection = await client(), { tools } = await connection.listTools(); expect(tools).toHaveLength(65); // T23 (C8): 46 → 49; T18 (C8 assertion-only edit): + listEffects, getEffectDetails, captureFrame, setStatus, viewReferenceVideo, viewReferenceFrame, listAllowedDir, importFromAllowedDir, searchExternalMedia, addExternalToProject, viewProjectAssets, searchProjectAssets, searchUserLibrary, addAssetToProject (49 → 63); T16 (C8): + exportProject, getExportStatus (63 → 65; served 65 = 46 + 3 T23 + 14 T18 + 2 T16)
     for (const name of NEW_TOOLS) {
       const tool = tools.find(t => t.name === name); expect(tool, name).toBeDefined(); expect(tool!.inputSchema).toEqual(definition(name).inputSchema); schemaContract(name, tool!.inputSchema);
     }

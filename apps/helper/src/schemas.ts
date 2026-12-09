@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The helper's own JSON Schemas for the 63 served tools (T18a ledger row 6, T21 help tools, T08, T19 D, T10 writeEffects, T06 shapes, T07 layouts, T11 applyTransition, T05 addText, T12 masks and smart masks, T09 captions, T22 applyPreset / browsePresets / fonts, T23 getAgentOverview / loadSkill / workspace, T18 tool groups (schemas/*.ts); agent tool results §4 rule 1). Every call is
+// The helper's own JSON Schemas for the 65 served tools (T18a ledger row 6, T21 help tools, T08, T19 D, T10 writeEffects, T06 shapes, T07 layouts, T11 applyTransition, T05 addText, T12 masks and smart masks, T09 captions, T22 applyPreset / browsePresets / fonts, T23 getAgentOverview / loadSkill / workspace, T18 tool groups (schemas/*.ts), T16 exportProject / getExportStatus; agent tool results §4 rule 1). Every call is
 // checked here before the tab sees it; a violation answers Xapp's server shape:
 // {success:false, code:"INVALID_TOOL_INPUT", error:"Invalid input for <tool>", message:"<path>: <reason>", details:{errors:[{path, code, message}]}}.
 // Paths use Xapp's stored form ("$.items.0.trackId"); detail codes are the upper-cased JSON Schema keyword (MAXIMUM, MINITEMS,
@@ -251,6 +251,12 @@ const TOOL_LIST: Tool[] = [
   ...GUIDE_TOOL_LIST, // T23: getAgentOverview, loadSkill, workspace
   // T18 tool groups (schemas/*.ts), declared after T12's blocks so the served order of the tools above is unchanged.
   ...ASSET_TOOLS, ...MEDIA_TOOLS, ...REFERENCE_TOOLS, ...READ_TOOLS,
+  // T16 W16 (contracts exportProject / getExportStatus, #36–40): no 480p, no bitrate or range (20 Mbps, whole timeline).
+  { name: 'exportProject', description: 'Render the open project to a video file inside the editor tab. Returns a renderId at once; poll getExportStatus until it is completed or failed. The editor tab must stay open while it renders.',
+    inputSchema: obj({ filename: { type: 'string', description: 'Name without extension (default: the project title)' }, format: { enum: ['mp4', 'webm'], description: 'Container (default mp4)' },
+      resolution: { enum: ['original', '720p', '1080p', '1440p', '4k'], description: 'Output size (default original)' } }) },
+  { name: 'getExportStatus', description: 'Poll an export started by exportProject: status rendering, completed (with downloadUrl) or failed (with error). Read-only.',
+    inputSchema: obj({ renderId: { type: 'string', description: 'From exportProject' } }, ['renderId']) },
 ];
 export const TOOLS: Tool[] = TOOL_LIST.filter(t => (SERVED_TOOLS as readonly string[]).includes(t.name));
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The export run (findings §7, §44.8, §53.8): prep → prechecks → remux fast path or the frame loop → MP4. The frame loop
+// The export run (findings §7, §44.8, §53.8): prep → prechecks → remux fast path or the frame loop → MP4 (WebM: webm.ts). The frame loop
 // draws T15's frame plan (framePlan, composite) for frame n at planTime(n) on an opaque black canvas of the output size,
 // reads it back as I420 BT.709 limited range, and encodes it with its own VideoEncoder (queue ≤ 2) into Mediabunny's
 // EncodedVideoPacketSource at exact CFR timestamps (n − first) / fps. Audio: the audio stage (T13's limited mix, audio.ts)
@@ -17,7 +17,7 @@ import { readyMasks } from '../masks/render';
 import type { Draw, Pending, Size } from '../render/model';
 import { picture } from '../render/sources';
 import { graphicPicture } from '../mg/frames';
-import { graphicBitmap } from './graphic';
+import { graphicBitmap, graphicCacheCounter, oneAtATime, withGraphicRetry } from './graphic';
 import { loadTextFonts } from '../text/fonts';
 import { loadCaptionFonts } from '../captions/fonts';
 import { sourceTime } from '../timeline/properties';
@@ -31,15 +31,19 @@ import { BT709, rgbaToI420 } from './i420';
 import { outputSize, precheck, prepare } from './prep';
 import { primedEncoder } from './prime';
 import type { Range, Resolution } from './prep';
-import { AUDIO, audioSupported, DEFAULT_BITRATE, negotiateAudio, negotiateVideo } from './probe';
+import { AUDIO, audioSupported, DEFAULT_BITRATE } from './probe';
 import { remuxCandidate, remuxTracks } from './remux';
 import { estimateBytes, openSink } from './sinks';
 import type { Sink, SinkKind, SinkOptions, WritableHandle } from './sinks';
+import { negotiateContainerAudio, negotiateOutput, outputFormat, typedBlob } from './webm';
+import type { Container } from './webm';
 
 export const MAX_ENCODE_QUEUE = 2, KEYFRAME_S = 5, PROGRESS_EVERY = 5, MAX_MUX_PENDING = 4;
 export type Progress = { phase: 'render' | 'remux' | 'finalize'; frame: number; frames: number; percent: number; elapsedMs: number; etaMs: number | null; fps: number };
 export type ExportOptions = {
   store: ProjectStore; doc: ProjectDocument; title?: string; filename?: string; resolution?: Resolution; bitrate?: number; range?: Range;
+  /** The container (default mp4); webm takes the WebM path (webm.ts). */
+  format?: Container;
   handle?: WritableHandle | null; signal?: AbortSignal; onProgress?: (p: Progress) => void;
   /** The audio stage; default T13's limited mix (exportMix). close() is called when the run ends. */
   audio?: AudioStage & { release?(keep: Set<string>): void; close?(): void };
@@ -50,6 +54,9 @@ export type ExportOptions = {
 export type ExportStats = {
   path: 'encode' | 'remux'; remuxSkipped: string | null; maxEncodeQueue: number; encodeWaits: number; heapPeakBytes: number | null;
   decoders: DecoderStats | null; audioChunks: number; renderMs: number;
+  /** Frames drawn again at reduced concurrency after a graphic failed (graphic.ts withGraphicRetry); the MG frame cache's
+   *  peak bytes during the export (≤ 64 MB, §1b), null when no graphic rendered. */
+  graphicRetries: number; mgCachePeakBytes: number | null;
   /** Frame-loop time per stage, summed over the frames (ms): where an export's time goes. */
   timing: { audioMs: number; sourcesMs: number; compositeMs: number; readbackMs: number; convertMs: number; encodeWaitMs: number };
 };
@@ -59,10 +66,11 @@ export type ExportResult = {
   audioCodec: 'aac' | 'opus' | null; messages: string[]; repaired: string[]; notRendered: (Pending & { firstMs: number })[]; stats: ExportStats;
 };
 
-/** The download name: the given name or the project title (findings §7), never empty, with .mp4. */
-export function exportFilename(name: string | undefined, title: string | undefined) {
-  const base = (name?.trim() || title || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().replace(/\.mp4$/i, '') || 'Untitled';
-  return `${base}.mp4`;
+/** The download name: the given name or the project title (findings §7), never empty, with the container's extension
+ *  (.mp4, or .webm for WebM); a typed name's own copy of that extension is not doubled. */
+export function exportFilename(name: string | undefined, title: string | undefined, container: Container = 'mp4') {
+  const base = (name?.trim() || title || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().replace(new RegExp(`\\.${container}$`, 'i'), '') || 'Untitled';
+  return `${base}.${container}`;
 }
 const waitFor = (target: EventTarget, type: string, ms: number) => new Promise<void>(r => {
   const t = setTimeout(done, ms);
@@ -93,6 +101,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
   const { doc, plan, repaired } = prepare(o.doc, o.range);
   const assets = await precheck(o.store, doc);
   signal?.throwIfAborted();
+  const format = o.format ?? 'mp4';
   const size = outputSize(doc, o.resolution), fps = plan.fps, durationS = plan.count / fps, bitrate = o.bitrate ?? DEFAULT_BITRATE;
   const filename = exportFilename(o.filename, o.title), messages: string[] = [];
   if (repaired.length) messages.push(`Trims of ${repaired.join(', ')} were clamped into their source before the export.`);
@@ -105,10 +114,11 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
   }
   signal?.throwIfAborted();
   const stats: ExportStats = { path: 'encode', remuxSkipped: null, maxEncodeQueue: 0, encodeWaits: 0, heapPeakBytes: heap(), decoders: null, audioChunks: 0, renderMs: 0,
-    timing: { audioMs: 0, sourcesMs: 0, compositeMs: 0, readbackMs: 0, convertMs: 0, encodeWaitMs: 0 } };
+    graphicRetries: 0, mgCachePeakBytes: null, timing: { audioMs: 0, sourcesMs: 0, compositeMs: 0, readbackMs: 0, convertMs: 0, encodeWaitMs: 0 } };
 
-  // ---- Remux fast path.
-  if (o.remux !== false) {
+  // ---- Remux fast path (MP4 only: it copies the source's H.264 and AAC).
+  if (format !== 'mp4') stats.remuxSkipped = 'WebM output is always encoded';
+  else if (o.remux !== false) {
     const c = remuxCandidate(doc, plan, size, id => assets.get(id), !!o.range);
     if ('item' in c) {
       const blob = (await resolveSource(o.store, c.item, 'export')).blob, tracks = await remuxTracks(blob, fps);
@@ -119,11 +129,11 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
 
   // ---- Codecs, sink, output.
   let negotiated;
-  try { negotiated = await negotiateVideo({ width: size.width, height: size.height, fps, bitrate }); }
+  try { negotiated = await negotiateOutput(format, { width: size.width, height: size.height, fps, bitrate }); }
   catch (e) { throw new ExportError('ENCODE_ERROR', (e as Error).message); }
   messages.push(...negotiated.messages);
   const withAudio = hasAudioStream(doc);
-  const audio = withAudio ? await negotiateAudio(exportFaults.noAac ? async () => false : audioSupported) : null;
+  const audio = withAudio ? await negotiateContainerAudio(negotiated.container, exportFaults.noAac ? async () => false : audioSupported) : null;
   if (withAudio && !audio) throw new ExportError('AUDIO_FAILED', `AudioEncoder: neither AAC-LC nor Opus ${AUDIO.sampleRate / 1000} kHz stereo is supported by this browser.`);
   if (audio?.message) messages.push(audio.message);
   const decoders = new ExportDecoders(o.forceWasm, o.maxDecoders);
@@ -137,8 +147,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     // The sink and the output are opened inside the try, so a failure while setting them up still releases the file.
     sink = await openSink({ handle: o.handle, estimate: estimateBytes(bitrate, durationS), storage: o.storage });
     messages.push(sink.message);
-    output = new Output({ format: new Mp4OutputFormat({ fastStart: sink.fastStart, ...finalizeFault() }), target: sink.target });
-    const videoSource = new EncodedVideoPacketSource('avc');
+    output = new Output({ format: outputFormat(negotiated.container, sink.fastStart, finalizeFault()), target: sink.target });
+    const videoSource = new EncodedVideoPacketSource(negotiated.packet);
     output.addVideoTrack(videoSource, { frameRate: fps });
     const audioSource = audio ? new AudioSampleSource({ codec: audio.codec, bitrate: AUDIO.bitrate }) : null;
     if (audioSource) output.addAudioTrack(audioSource);
@@ -181,6 +191,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     };
 
     // ---- Frame loop.
+    await graphicCacheCounter.start();
     const canvas = new OffscreenCanvas(size.width, size.height), ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const i420 = new Uint8Array(size.width * size.height * 3 / 2), keyEvery = Math.max(1, Math.round(KEYFRAME_S * fps));
     const notRendered = new Map<string, Pending & { firstMs: number }>();
@@ -218,7 +229,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
       // The transition key is the draw's own item's; a layout's cells (T07) keep their own keys.
       const owned: ImageBitmap[] = [];
       try {
-        const sources = await settledSources(draws.map(d => drawSource(o.store, d, item => refOf(item, item === d.item ? drawKey(d, draws) : undefined), decoders, current, assets.get(String(d.item.metadata?.assetId)), owned)));
+        const source = (d: Draw) => drawSource(o.store, d, item => refOf(item, item === d.item ? drawKey(d, draws) : undefined), decoders, current, assets.get(String(d.item.metadata?.assetId)), owned);
+        const sources = await withGraphicRetry(single => single ? oneAtATime(draws, source) : settledSources(draws.map(source)), () => stats.graphicRetries++);
         lap('sourcesMs');
         // T12 (part 5 §54.10): the export waits for a smart mask's frame and fails rather than write the item unmasked.
         try { await readyMasks(draws); } catch (e) { throw new ExportError('WORKSPACE_FILE_MISSING', `Smart mask frame unavailable: ${(e as Error).message}`); }
@@ -244,6 +256,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
       if ((k + 1) % PROGRESS_EVERY === 0 || k + 1 === plan.count) progress(o, 'render', k + 1, plan.count, t0);
     }
 
+    stats.mgCachePeakBytes = await graphicCacheCounter.peak();
     // ---- Finish: flush the encoder, close the sources, write the index, close the file.
     progress(o, 'finalize', plan.count, plan.count, t0);
     try { await encoder.flush(); } catch (e) { throw encodeError ?? new ExportError('ENCODE_ERROR', `VideoEncoder error during flush: ${(e as Error).message}`); }
@@ -258,7 +271,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     stats.renderMs = performance.now() - t0;
     const h = heap(); if (h !== null) stats.heapPeakBytes = Math.max(stats.heapPeakBytes ?? 0, h);
     return {
-      blob: file.blob, filename, sink: file.kind, sinkName: file.name, frames: plan.count, size, fps, codec: negotiated.config.codec, profile: negotiated.profile,
+      blob: typedBlob(file.blob, negotiated.container), filename: exportFilename(o.filename, o.title, negotiated.container), sink: file.kind, sinkName: file.name,
+      frames: plan.count, size, fps, codec: negotiated.config.codec, profile: negotiated.profile,
       audioCodec: audio?.codec ?? null, messages, repaired, notRendered: [...notRendered.values()], stats,
     };
   } catch (e) {
@@ -314,7 +328,8 @@ async function videoRef(store: ProjectStore, item: RecordData, asset: Asset | un
  *  grey on failure). */
 const PICTURE_KINDS: Record<Exclude<Draw['kind'], 'video'>, true> = { image: true, motionGraphic: true, shape: true, text: true, layout: true, caption: true };
 /** One draw's picture. Video: the export decoders; a decode failure fails the export (§12 DECODE_ERROR and the rest), it
- *  is never drawn grey. A motion graphic that still fails fails the export as MG_RENDER_FAILED with T08's text naming it.
+ *  is never drawn grey. A motion graphic that still fails throws MG_RENDER_FAILED with T08's text naming it; the frame loop
+ *  then draws the frame once more at reduced concurrency before it fails the export (graphic.ts withGraphicRetry).
  *  owned receives fresh graphic bitmaps, including layout cells: the frame closes them after composition or failure.
  *  A kind the export does not know fails it as CLIENT_BUG, never as a video decode. */
 export async function drawSource(store: ProjectStore, d: Draw, refOf: (i: RecordData) => Promise<VideoRef>, decoders: ExportDecoders, current: Set<string>, asset: Asset | undefined, owned: ImageBitmap[] = []): Promise<Source> {

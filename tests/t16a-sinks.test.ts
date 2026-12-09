@@ -3,10 +3,10 @@
 // at most 16 MiB through a fake WritableHandle, the memory sink, the size estimate, the write-failure classes. OPFS, the room
 // rule against a real OPFS and the stale-file clean-up are in tests/ui/t16a-budgets.spec.ts. Oracles:
 //   "written-spec oracle" = findings §7 (handle written in 16 MiB chunks, estimate = (video bitrate + 192 kb/s) / 8 × duration × 1.1,
-//                           room = 2.5 × the estimate, stale = older than 2 min) and error codes §12 (STORAGE_QUOTA / OUTPUT_STREAM_FAILED)
-import { describe, expect, it } from 'vitest';
+//                           stale = older than 2 min) and error codes §12 (STORAGE_QUOTA / OUTPUT_STREAM_FAILED)
+import { describe, expect, it, vi } from 'vitest';
 import { EncodedPacket, EncodedVideoPacketSource, Mp4OutputFormat, Output } from 'mediabunny';
-import { CHUNK_BYTES, ROOM_FACTOR, STALE_MS, estimateBytes, openSink } from '../apps/web/src/export/sinks';
+import { CHUNK_BYTES, STALE_MS, estimateBytes, openSink } from '../apps/web/src/export/sinks';
 import type { WritableHandle } from '../apps/web/src/export/sinks';
 
 const MiB = 2 ** 20;
@@ -106,17 +106,20 @@ describe('T16a memory sink (written-spec oracle: findings §7, last in the order
     expect(box(0)).toBe('ftyp');
     expect(box(ftypSize)).toBe('moov'); // fast start: moov right after ftyp, before mdat
   });
-  it('with no room (free space under 2.5 × the estimate) the message says so with the numbers', async () => {
-    const sink = await openSink({ estimate: 100 * MiB, storage: async () => ({ quota: 200 * MiB, usage: 0 }) });
+  // written-spec oracle: RC 5.7 §1 (Author, 14 Nov 21:5x): the sink has no room test; the storage estimate is never read.
+  it('with no OPFS the line is always "Building the file in memory." and the storage function is never called (written-spec oracle: RC 5.7 §1 (Author, 14 Nov 21:5x))', async () => {
+    const storage = vi.fn(async () => ({ quota: 200 * MiB, usage: 0 }));
+    const sink = await openSink({ estimate: 100 * MiB, storage });
     expect(sink.kind).toBe('memory');
-    expect(sink.message).toContain('200 MiB');
-    expect(sink.message).toContain('100 MiB');
-    expect(sink.message).toMatch(/2\.5/);
+    expect(sink.message).toBe('Building the file in memory.');
+    expect(storage).not.toHaveBeenCalled();
   });
-  it('a storage estimate that throws counts as no free space', async () => {
-    const sink = await openSink({ estimate: 10 * MiB, storage: async () => { throw new Error('no'); } });
+  it('a storage function that would throw is never called either (written-spec oracle: RC 5.7 §1 (Author, 14 Nov 21:5x))', async () => {
+    const storage = vi.fn(async () => { throw new Error('no'); });
+    const sink = await openSink({ estimate: 10 * MiB, storage });
     expect(sink.kind).toBe('memory');
-    expect(sink.message).toContain('0 MiB');
+    expect(sink.message).toBe('Building the file in memory.');
+    expect(storage).not.toHaveBeenCalled();
   });
 });
 
@@ -126,7 +129,7 @@ describe('T16a size estimate and sink constants (written-spec oracle: findings �
     expect(estimateBytes(20_000_000, 10)).toBeCloseTo(27_764_000, 0);
     expect(estimateBytes(0, 0)).toBe(0);
   });
-  it('chunk 16 MiB, room 2.5 ×, stale after 2 min', () => {
-    expect([CHUNK_BYTES, ROOM_FACTOR, STALE_MS]).toEqual([16 * MiB, 2.5, 120_000]);
+  it('chunk 16 MiB, stale after 2 min (written-spec oracle: RC 5.7 §1 (Author, 14 Nov 21:5x): no room constant in the sink)', () => {
+    expect([CHUNK_BYTES, STALE_MS]).toEqual([16 * MiB, 120_000]);
   });
 });

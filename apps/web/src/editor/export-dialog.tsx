@@ -5,14 +5,16 @@ import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { projectStore } from '../store/database';
 import type { ProjectDocument } from '../store/model';
-import { startExport } from '../export';
 import { durationLabel } from '../export/job';
-import { trackExport } from './export-job';
+import { rememberExport } from '../export/last-used';
+import { estimateBytes } from '../export/sinks';
+import { launchExport } from './export-job';
 import {
   MIN_BITRATE, PRESETS, RESOLUTIONS, RANGE_STEP, applyPreset, bitrateCap, defaultFilename, defaultSettings, estimateLabel, isWholeRange,
   outputDimensions, rangeKeyDelta, setBitrate, setEnd, setResolution, setStart,
 } from '../export/settings';
-import type { ExportSettings, PresetId, Resolution } from '../export/settings';
+import type { ExportFormat, ExportSettings, PresetId, Resolution } from '../export/settings';
+import { WEBM_NOTE } from '../export/webm';
 import { Dialog } from '../ui';
 
 export const RESOLUTION_NAMES: Record<Resolution, string> = { '4k': '4K', '1440p': '1440p', original: 'Original', '1080p': '1080p', '720p': '720p', '480p': '480p' };
@@ -24,6 +26,10 @@ export const PRESET_NOTES: Record<PresetId, string> = {
 };
 export const BITRATE_LABELS = { low: 'Smaller file', high: 'Higher quality' } as const;
 export const FORMAT_LABEL = { name: 'MP4', note: 'H.264 · Best compatibility' } as const;
+/** T16 W8: WebM, a documented difference from Xapp (export/webm.ts). It has MP4's resolutions and bitrate caps (lane A, 14 Nov).
+ *  The note's wording is the D26 default, not from spec; its text is export/webm.ts WEBM_NOTE. */
+export const WEBM_LABEL = { name: 'WebM', note: WEBM_NOTE } as const;
+export const FORMAT_LABELS: Record<ExportFormat, { name: string; note: string }> = { mp4: FORMAT_LABEL, webm: WEBM_LABEL };
 
 const dims = (d: { width: number; height: number }) => `${d.width}×${d.height}`;
 /** m:ss.d (the range readout, findings l.118). */
@@ -45,15 +51,19 @@ export function resolutionSubtitle(doc: Pick<ProjectDocument, 'size'>, r: Resolu
 
 export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; title: string; close: () => void }) {
   const duration = doc.duration / 1000, [s, setS] = useState<ExportSettings>(() => defaultSettings(duration));
-  const whole = isWholeRange(s, duration), cap = bitrateCap(s.resolution);
+  const whole = isWholeRange(s, duration), cap = bitrateCap(s.resolution), format = FORMAT_LABELS[s.format ?? 'mp4'];
   const keys = (move: (t: number) => void, at: number) => (e: KeyboardEvent) => {
     const delta = rangeKeyDelta(e.key);
     if (delta) { e.preventDefault(); move(at + delta); }
   };
-  const run = () => {
-    const range = whole ? undefined : { startS: s.start, endS: s.end };
-    const job = trackExport(title);
-    job.start(startExport({ store: projectStore, doc, title, filename: s.filename, resolution: s.resolution, bitrate: s.bitrate * 1_000_000, range, onProgress: job.progress }));
+  const run = async () => {
+    const range = whole ? undefined : { startS: s.start, endS: s.end }, bitrate = s.bitrate * 1_000_000;
+    // Findings §7 step 2: the save picker may open first; a cancel abandons the export and leaves this dialog open (D26 default, not from spec).
+    // The picker's suggested name is Cutframe's default file name (project title), not Xapp's "xapp-export" (D26 default, not from spec).
+    const out = { estimate: estimateBytes(bitrate, whole ? duration : s.end - s.start), suggestedName: defaultFilename(s, title) };
+    if (!await launchExport({ store: projectStore, doc, title, filename: s.filename, resolution: s.resolution, bitrate, range, format: s.format }, out)) return;
+    // The export started: its settings are the last-used ones for an agent export (export/last-used.ts, Author, 14 Nov).
+    rememberExport({ resolution: s.resolution, format: s.format ?? 'mp4', filename: s.filename, bitrate: s.bitrate, preset: s.preset, range });
     close();
   };
   return <Dialog title="Export Video" close={close}>
@@ -78,12 +88,14 @@ export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; titl
         <div className="export-ends"><small>{BITRATE_LABELS.low}</small><small>{BITRATE_LABELS.high}</small></div>
       </fieldset>
       <fieldset className="export-field"><legend>Format</legend>
-        <select aria-label="Format" value="mp4" onChange={() => undefined}><option value="mp4">{FORMAT_LABEL.name}</option></select>
-        <small>{FORMAT_LABEL.note}</small>
+        <select aria-label="Format" value={s.format ?? 'mp4'} onChange={e => setS({ ...s, format: e.target.value as ExportFormat })}>
+          {(['mp4', 'webm'] as const).map(f => <option key={f} value={f}>{FORMAT_LABELS[f].name}</option>)}
+        </select>
+        <small data-testid="format-note">{format.note}</small>
       </fieldset>
       <label className="export-field">Filename (optional)
-        <input aria-label="Filename" /* D26 default, not from §46.15: the placeholder is the name an empty field gets (project title + .mp4). */
-        placeholder={defaultFilename({ filename: '' }, title)} value={s.filename} onChange={e => setS({ ...s, filename: e.target.value })} />
+        <input aria-label="Filename" /* D26 default, not from §46.15: the placeholder is the name an empty field gets (project title + .mp4, or .webm). */
+        placeholder={defaultFilename({ filename: '', format: s.format }, title)} value={s.filename} onChange={e => setS({ ...s, filename: e.target.value })} />
       </label>
       <fieldset className="export-field"><legend>Time Range</legend>
         <div className="export-range">
@@ -96,8 +108,8 @@ export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; titl
       </fieldset>
     </div>
     <div className="dialog-actions export-footer">
-      <span data-testid="export-estimate">{FORMAT_LABEL.name} · {estimateLabel(s)}</span>
-      <button onClick={close}>Cancel</button><button className="primary" onClick={run}>Export</button>
+      <span data-testid="export-estimate">{format.name} · {estimateLabel(s)}</span>
+      <button onClick={close}>Cancel</button><button className="primary" onClick={() => void run()}>Export</button>
     </div>
   </Dialog>;
 }

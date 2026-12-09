@@ -164,7 +164,7 @@ test('B5 every label string (written-spec oracle: part 3 §46.15, literals): tit
   const resText: [string, string][] = [['4k', '3840×2160 · Upscale'], ['1440p', '2560×1440 · Upscale'], ['original', 'Keep source resolution'], ['1080p', '1920×1080'], ['720p', '1280×720'], ['480p', '854×480']];
   for (const [id, text] of resText) { await f.resolution.selectOption(id); await expect(res, id).toHaveText(text); }
   await expect(d.getByText('Smaller file', { exact: true })).toBeVisible(); await expect(d.getByText('Higher quality', { exact: true })).toBeVisible();
-  await expect(f.format.locator('option')).toHaveText(['MP4']); await expect(d.getByText('H.264 · Best compatibility', { exact: true })).toBeVisible();
+  await expect(f.format.locator('option')).toHaveText(['MP4', 'WebM']); await expect(d.getByText('H.264 · Best compatibility', { exact: true })).toBeVisible(); // T16 W8 (assertion edit): was ['MP4']
   await expect(f.filename).toHaveAttribute('placeholder', `${TITLE}.mp4`);
   await expect(d.getByTestId('range-length')).toHaveText('Full duration');
   await expect(d.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible(); await expect(d.getByRole('button', { name: 'Export', exact: true })).toBeVisible();

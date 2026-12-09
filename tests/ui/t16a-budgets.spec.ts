@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T16a budgets, sinks, progress and audio chunking in Chromium (ledger L2, L6, L7, L11, L12, L14). Every export goes through
 // startExport / getExportStatus (L12). Oracles: "written-spec oracle" = findings §7 / master plan §1b (decoder cap 4, prefetch
-// <= 2 s, encoder queue <= 2, handle -> OPFS -> memory with room = 2.5 x estimate, stale after 2 min, progress every 5 frames
+// <= 2 s, encoder queue <= 2, handle -> OPFS -> memory with no sink room test (RC 5.7 §1, Author, 14 Nov 21:5x), stale after 2 min, progress every 5 frames
 // with ETA, audio in 120 s chunks above 300 s, no network); "ffprobe ground truth" and "formula oracle" for the exported file.
 // No test skips on the audio encoder: where AAC-LC cannot be encoded the export writes Opus (Q-F) and these tests do not assert the codec.
 import { test, expect, type Page, type Request } from '@playwright/test';
@@ -103,17 +103,22 @@ test('L6 sinks: with room the export goes to OPFS cutframe/exports/export-<ts>.m
   expect(inOpfs).toBe(r.blobSize);
   expect(Number(formatOf(run.file!).duration)).toBeCloseTo(2, 1);
 });
-test('L6 sinks, boundary: free = 2.5 x estimate - 1 -> memory; free = 2.5 x estimate -> OPFS (written-spec oracle: findings §7 room rule)', async ({ page }) => {
+test('L6 sinks, no room test in the sink: free = 2.5 x estimate - 1 and free = 2.5 x estimate both go to OPFS (written-spec oracle: RC 5.7 §1 (Author, 14 Nov 21:5x))', async ({ page }) => {
   const { id } = await setup(page, imageDoc(2000, 30), { img: media('pattern.png') });
-  // Free space is whole bytes: ceil(2.5 x est) is the least free that has room, ceil(2.5 x est) - 1 the most that has not.
+  // The sink never reads the storage estimate (the 2.5 x rule is only the picker's, tests/ui/t16-output.spec.ts): both sides of the old boundary give OPFS.
   const below = await runExport(page, id, {}, roomHook('Math.ceil(need) - 1 + usage'), false);
-  expect(completed(below).sink).toBe('memory');
+  expect(completed(below).sink).toBe('opfs');
   const at = await runExport(page, id, {}, roomHook('Math.ceil(need) + usage'), false);
   expect(completed(at).sink).toBe('opfs');
 });
-test('L6 sinks, memory fallback: the file is complete, index in front (fast start), and ffprobe reads it', async ({ page }) => {
+// OPFS refusing to open the export file (getFileHandle rejects for export-*) is what sends the export to memory now (RC 5.7 §1).
+const OPFS_REFUSES = `
+  const orig = FileSystemDirectoryHandle.prototype.getFileHandle;
+  FileSystemDirectoryHandle.prototype.getFileHandle = function (name, o) { return String(name).startsWith('export-') ? Promise.reject(new DOMException('refused', 'NotAllowedError')) : orig.call(this, name, o); };
+  return {};`;
+test('L6 sinks, memory fallback (OPFS fails to open the file): the file is complete, index in front (fast start), and ffprobe reads it (written-spec oracle: RC 5.7 §1 (Author, 14 Nov 21:5x))', async ({ page }) => {
   const { id } = await setup(page, imageDoc(2000, 30), { img: media('pattern.png') });
-  const run = await runExport(page, id, {}, roomHook('0'));
+  const run = await runExport(page, id, {}, OPFS_REFUSES);
   const r = completed(run);
   expect(r.sink).toBe('memory');
   expect(r.messages.join(' ')).toMatch(/in memory/);
@@ -186,11 +191,12 @@ test('L7 supersede: a second startExport on the same project fails the first as 
   }, id);
   expect(out).toEqual({ a: 'failed', aCode: 'SUPERSEDED', b: 'completed', bFrames: 15 });
 });
-test('L7 format: format "webm" is NOT_IMPLEMENTED (T16 owns WebM)', async ({ page }) => {
+// T16 W8 (input edit): was format "webm", which T16 now exports (tests/ui/t16-webm.spec.ts); an unknown format keeps the refusal.
+test('L7 format: an unknown format ("mov") is NOT_IMPLEMENTED', async ({ page }) => {
   const { id } = await setup(page, imageDoc(1000, 30), { img: media('pattern.png') });
   const out = await page.evaluate(async id => {
     const s = '/src/store/database.ts', e = '/src/export/index.ts', { projectStore } = await import(s), ex = await import(e), { document } = await projectStore.read(id);
-    try { ex.startExport({ store: projectStore, doc: document, format: 'webm' }); return { threw: false }; } catch (err) { return { threw: true, code: (err as { code?: string }).code }; }
+    try { ex.startExport({ store: projectStore, doc: document, format: 'mov' as never }); return { threw: false }; } catch (err) { return { threw: true, code: (err as { code?: string }).code }; }
   }, id);
   expect(out).toEqual({ threw: true, code: 'NOT_IMPLEMENTED' });
 });

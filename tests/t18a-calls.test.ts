@@ -176,9 +176,12 @@ describe('t18a schemas (row 6)', () => {
     ['searchProjectAssets', { limit: 51 }, [{ path: '$.limit', code: 'MAXIMUM', message: 'must be <= 50' }]],
     ['searchUserLibrary', { showResults: true }, [{ path: '$.showResults', code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties' }]],
     ['addAssetToProject', { assetId: 1 }, [{ path: '$.assetId', code: 'TYPE', message: 'must be string' }]],
+    // T16 (C8): exportProject and getExportStatus are served, listed last.
+    ['exportProject', { resolution: '480p' }, [{ path: '$.resolution', code: 'ENUM', message: 'must be equal to one of the allowed values' }]],
+    ['getExportStatus', {}, [{ path: '$.renderId', code: 'REQUIRED', message: REQUIRED('renderId') }]],
   ];
 
-  it('row 6: the table covers exactly the 63 served tools', () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; served 63 = 46 + 3 T23 + 14 T18
+  it('row 6: the table covers exactly the 65 served tools', () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; T16 (C8): 63 → 65; served 65 = 46 + 3 T23 + 14 T18 + 2 T16
     expect(TABLE.map(r => r[0])).toEqual([...SERVED_TOOLS]);
   });
 
@@ -259,7 +262,7 @@ describe('t18a schemas (row 6)', () => {
     expect(await helper.call('addMedia', { assetId: 'a', trackId: 't', timelineStart: 1 }, undefined)).toEqual(open);
   });
 
-  it('row 6: valid minimal input for all 63 tools passes the schema (and only then meets the tab)', async () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; served 63 = 46 + 3 T23 + 14 T18
+  it('row 6: valid minimal input for all 65 tools passes the schema (and only then meets the tab)', async () => { // T09 (C8 assertion-only edit): 40 → 43; T22 (C8): 43 → 46; T23 (C8): 46 → 49; T18 (C8 assertion-only edit): 49 → 63; T16 (C8): 63 → 65; served 65 = 46 + 3 T23 + 14 T18 + 2 T16
     const { helper } = await start();
     const valid: Record<string, unknown> = {
       addCaptions: { trackId: 'C1' } /* T09 (C8) */, addLayout: { layoutType: 'grid-2x2' } /* T07 (C8) */, addMedia: { assetId: 'video_1' }, addMotionGraphic: { code: 'export const G = () => null;', summary: 'A graphic.', width: 100, height: 100, x: 0, y: 0, trackId: 't' },
@@ -293,6 +296,7 @@ describe('t18a schemas (row 6)', () => {
       listEffects: {}, getEffectDetails: {}, captureFrame: {}, setStatus: { label: 'x' }, viewReferenceVideo: {}, viewReferenceFrame: { timestamps: [1] },
       listAllowedDir: {}, importFromAllowedDir: { paths: ['Footage/a.mp4'] }, searchExternalMedia: { query: 'rain', type: 'audio' },
       addExternalToProject: { items: [{ candidateId: 'c', type: 'video' }] }, viewProjectAssets: {}, searchProjectAssets: {}, searchUserLibrary: {}, addAssetToProject: { assetId: 'a1' },
+      exportProject: {}, getExportStatus: { renderId: 'render_1' }, // T16 (C8)
     };
     expect(Object.keys(valid)).toEqual([...SERVED_TOOLS]);
     for (const tool of SERVED_TOOLS) expect(await helper.call(tool, valid[tool], undefined), tool).toEqual({ success: false, code: 'TAB_NOT_CONNECTED', error: NOT_CONNECTED_ERROR });

@@ -23,6 +23,8 @@ import { keyframesBlock } from '../timeline/properties';
 import type { Runtime } from '../timeline/runtime';
 import { contextTool, readContext } from './context';
 import { GUIDE_TOOLS } from './guides/tools';
+import { NO_PROJECT_OPEN, exportProject, exportStatus } from './export';
+import type { ExportDeps } from './export';
 import { Ledger } from './ledger';
 import { HELP_TOOLS, NO_PROJECT, readOnlyCall, TIMELINE_GATED } from './protocol';
 import type { HelperMessage, ToolResult } from './protocol';
@@ -140,6 +142,8 @@ export type ExecutorOptions = {
   dryRun?: DryRun;
   /** viewItemDetails' and syncAndSwap's store and analysis service (T19); loaded on first use by default. */
   analysis?: () => Promise<AnalysisDeps>;
+  /** exportProject's store and job UI; default: the project store and the editor's top bar (T16 W16). */
+  exportDeps?: () => Promise<Omit<ExportDeps, 'doc'>>;
 };
 /** T08: one sandbox run at frame 0, loaded on first use. */
 const sandboxDryRun: DryRun = async (code, assetMap) => {
@@ -155,6 +159,10 @@ const analysisDeps = async (): Promise<AnalysisDeps> => {
   const [{ projectStore }, { analysisService }] = await Promise.all([import('../store/database'), import('../analysis/service')]);
   return { store: projectStore, service: analysisService };
 };
+const storeExportDeps = async (): Promise<Omit<ExportDeps, 'doc'>> => {
+  const [{ projectStore }, { trackExport }] = await Promise.all([import('../store/database'), import('../editor/export-job')]);
+  return { store: projectStore, track: title => trackExport(title, undefined, { modal: false }) };
+};
 
 export class Executor {
   readonly gate = new Gate();
@@ -163,11 +171,13 @@ export class Executor {
   private ui: () => { selection: string[]; playheadMs: number };
   private dryRun: DryRun;
   private analysis: () => Promise<AnalysisDeps>;
+  private exportDeps: () => Promise<Omit<ExportDeps, 'doc'>>;
   constructor(options: ExecutorOptions = {}) {
     this.ledger = new Ledger(options.storage);
     this.ui = options.ui ?? view;
     this.dryRun = options.dryRun ?? sandboxDryRun;
     this.analysis = options.analysis ?? analysisDeps;
+    this.exportDeps = options.exportDeps ?? storeExportDeps;
     this.watcher = new Watcher((c: Change, before, after) => {
       if (c.user) {
         this.gate.userChanged(c.at);
@@ -190,6 +200,10 @@ export class Executor {
     if (GUIDE_TOOLS.has(call.toolName)) return import('./guides/tools').then(g => readOnlyCall(call.toolName, input) ? g.guideTool(call.toolName, input)
       : this.ledger.run(call.executionKey, call.toolName, input, () => g.guideTool(call.toolName, input)));
     if (HELP_TOOLS.has(call.toolName)) return import('../settings/help').then(help => help.helpTool(call.toolName, input));
+    // T16 W16: getExportStatus needs no open project; exportProject starts a job, so a re-sent call (same key) starts none.
+    // D26 default, not from contract: exportProject goes through the ledger but not the timeline stale-read gate.
+    if (call.toolName === 'getExportStatus') return Promise.resolve(exportStatus(input));
+    if (call.toolName === 'exportProject') return this.ledger.run(call.executionKey, call.toolName, input, () => this.export(input));
     // Read-only per call (protocol readOnlyCall): no ledger entry.
     const run = () => this.guard(call.projectId, () => this.route(call.toolName, input, session));
     return readOnlyCall(call.toolName, input) ? run() : this.ledger.run(call.executionKey, call.toolName, input, run);
@@ -358,6 +372,16 @@ export class Executor {
       const err = e as { code?: unknown; message?: unknown };
       return { success: false, code: typeof err?.code === 'string' && err.code ? err.code : 'PROJECT_UNAVAILABLE', error: typeof err?.message === 'string' && err.message ? err.message : 'Unable to verify the open project.' };
     }
+  }
+  /** exportProject (T16 W16): not gated, no document change. The deps load (async) first; the export runs on the document of
+   *  the runtime it was asked on, refused if another project was opened meanwhile. */
+  private async export(input: Record<string, unknown>): Promise<ToolResult> {
+    const runtime = this.watcher.sync();
+    if (!runtime) return NO_PROJECT_OPEN;
+    let deps: Omit<ExportDeps, 'doc'>;
+    try { deps = await this.exportDeps(); } catch (e) { return unavailable(e); }
+    if (this.watcher.sync() !== runtime) return NO_PROJECT_OPEN;
+    return exportProject({ ...deps, doc: runtime.bus.doc }, input);
   }
   /** T12's smart-mask tools: not gated (results §2), and asynchronous. A job's document write runs as the agent, on the runtime it
    *  started on; closing that project ends the job (masks/jobs.ts). */
