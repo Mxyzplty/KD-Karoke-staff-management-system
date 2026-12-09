@@ -26,12 +26,14 @@ const bez = (c: readonly number[], x: number) => {
   for (let i = 0; i < 100; i++) { const m = (lo + hi) / 2; if (B(c[0], c[2], m) < x) lo = m; else hi = m; }
   return B(c[1], c[3], (lo + hi) / 2);
 };
-const c1 = 1.70158, c2 = c1 * 1.525, c3 = c1 + 1, c4 = (2 * Math.PI) / 3;
+// easeInOutBack and easeOutElastic are Xapp's (RC `Xapp reference compares and facts (C).md` §16.3 B1; lane A 17 Nov 23:21, G-02): in-out back with
+// s = 1.70158 and no × 1.525; elastic 1 − 2^(−10p)·cos(2πp / P) with P = (1 − min(1, 0.999))².
+const c1 = 1.70158, c3 = c1 + 1, P = (1 - Math.min(1, 0.999)) ** 2, bk = (u: number) => u * u * ((c1 + 1) * u - c1);
 const FN: Record<string, (x: number) => number> = {
   easeInBack: x => c3 * x * x * x - c1 * x * x,
   easeOutBack: x => 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2,
-  easeInOutBack: x => x < 0.5 ? ((2 * x) ** 2 * ((c2 + 1) * 2 * x - c2)) / 2 : ((2 * x - 2) ** 2 * ((c2 + 1) * (x * 2 - 2) + c2) + 2) / 2,
-  easeOutElastic: x => x === 0 ? 0 : x === 1 ? 1 : 2 ** (-10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1,
+  easeInOutBack: x => x < 0.5 ? bk(x * 2) / 2 : 1 - bk(2 - x * 2) / 2,
+  easeOutElastic: x => x === 0 ? 0 : x === 1 ? 1 : 1 - 2 ** (-10 * x) * Math.cos((2 * Math.PI * x) / P),
   easeOutBounce: x => { const n = 7.5625, d = 2.75; if (x < 1 / d) return n * x * x; if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75; if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375; return n * (x -= 2.625 / d) * x + 0.984375; },
 };
 const ease = (e: any, p: number) => typeof e === 'object' && e ? bez(e.points, p) : FN[e] ? FN[e](p) : bez(TABLE[e] ?? TABLE.linear, p); // unknown stored name → linear (§40)

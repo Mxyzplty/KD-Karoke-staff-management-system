@@ -71,13 +71,16 @@ export const storedProperties = (values: Record<string, unknown>): Record<string
 /** Rewrites every stored property in the stored shape, through the read seam (copies made by split / clone / paste). */
 export const normaliseProperties = (item: RecordData) => { for (const k of Object.keys(item.properties ?? {})) { const p = prop(item, k); if (p) item.properties[k] = p; } };
 
-// ---- Easings (§40): stored as names, evaluated as cubic beziers; back / elastic / bounce use the standard functions.
+// ---- Easings (§40): stored as names, evaluated as cubic beziers; back / elastic / bounce as Xapp's (RC 16.3): in-out back without × 1.525, elastic with a ~1e-6 period.
 export const BEZIER: Record<string, [number, number, number, number]> = {
   linear: [0, 0, 1, 1], easeIn: [0.42, 0, 1, 1], easeOut: [0, 0, 0.58, 1], easeInOut: [0.42, 0, 0.58, 1],
   easeInQuad: [0.55, 0.085, 0.68, 0.53], easeOutQuad: [0.25, 0.46, 0.45, 0.94], easeInOutQuad: [0.455, 0.03, 0.515, 0.955],
   easeInCubic: [0.55, 0.055, 0.675, 0.19], easeOutCubic: [0.215, 0.61, 0.355, 1], easeInOutCubic: [0.645, 0.045, 0.355, 1],
 };
-const C1 = 1.70158, C2 = C1 * 1.525, C3 = C1 + 1, C4 = (2 * Math.PI) / 3;
+const C1 = 1.70158, C3 = C1 + 1;
+const back = (u: number) => u * u * (C3 * u - C1);
+const ELASTIC_P = (1 - Math.min(1, 0.999)) ** 2; // bounciness 1
+const elastic = (u: number) => 2 ** (-10 * (1 - u)) * Math.cos((2 * Math.PI * (1 - u)) / ELASTIC_P);
 function outBounce(x: number) {
   const n = 7.5625, d = 2.75;
   if (x < 1 / d) return n * x * x;
@@ -88,8 +91,8 @@ function outBounce(x: number) {
 export const FUNCTIONS: Record<string, (x: number) => number> = {
   easeInBack: x => C3 * x ** 3 - C1 * x ** 2,
   easeOutBack: x => 1 + C3 * (x - 1) ** 3 + C1 * (x - 1) ** 2,
-  easeInOutBack: x => x < 0.5 ? ((2 * x) ** 2 * ((C2 + 1) * 2 * x - C2)) / 2 : ((2 * x - 2) ** 2 * ((C2 + 1) * (2 * x - 2) + C2) + 2) / 2,
-  easeOutElastic: x => x === 0 ? 0 : x === 1 ? 1 : 2 ** (-10 * x) * Math.sin((10 * x - 0.75) * C4) + 1,
+  easeInOutBack: x => x < 0.5 ? back(2 * x) / 2 : 1 - back(2 * (1 - x)) / 2,
+  easeOutElastic: x => x === 0 ? 0 : x === 1 ? 1 : 1 - elastic(1 - x),
   easeOutBounce: outBounce,
 };
 /** The 15 easing names (order of the "Options:" list is a provisional choice). */
