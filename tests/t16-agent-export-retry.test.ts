@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const job = vi.hoisted(() => ({ launchExport: vi.fn(async () => true) }));
 vi.mock('../apps/web/src/editor/export-job', () => job);
+// finalContainer's probes stubbed: by default each container encodes (the requested one is final).
+const probe = vi.hoisted(() => ({ finalContainer: vi.fn(async (c: string) => c) }));
+vi.mock('../apps/web/src/export/webm', async importOriginal => ({ ...(await importOriginal<typeof import('../apps/web/src/export/webm')>()), finalContainer: probe.finalContainer }));
 vi.mock('../apps/web/src/settings/meter', () => ({ countExport: () => undefined }));
 
 import { exportProject } from '../apps/web/src/agent/export';
@@ -27,7 +30,7 @@ function call(input: Record<string, unknown>, ms = 10_000) {
 }
 const flush = () => new Promise(r => setTimeout(r, 0));
 
-beforeEach(() => { job.launchExport.mockClear(); });
+beforeEach(() => { job.launchExport.mockClear(); probe.finalContainer.mockReset(); probe.finalContainer.mockImplementation(async (c: string) => c); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('Xapp client (lane A pick 2): an agent export has a retry, the same export again with the save picker forced', () => {
@@ -53,6 +56,17 @@ describe('Xapp client (lane A pick 2): an agent export has a retry, the same exp
     retry!(); await flush();
     const [options, out] = job.launchExport.mock.calls[0] as unknown as [Record<string, unknown>, { suggestedName: string }];
     expect(options).toMatchObject({ format: 'webm', filename: 'cut' }); expect(out.suggestedName).toBe('cut.webm');
+  });
+  it('review r3 R3-2: a WebM retry whose encoders fall back to MP4 names the picker <base>.mp4, as the UI does (finalContainer before the picker)', async () => {
+    probe.finalContainer.mockImplementation(async () => 'mp4');
+    const { retry, sent } = call({ filename: 'cut', format: 'webm', resolution: '720p' });
+    retry!(); await flush();
+    const [options, out] = job.launchExport.mock.calls[0] as unknown as [Record<string, unknown>, { suggestedName: string }];
+    expect(out.suggestedName).toBe('cut.mp4');
+    // The export still asks for WebM; its own negotiation reports the fallback (export-dialog.tsx, r1 F8).
+    expect(options.format).toBe('webm');
+    // emptyDocument is 1080×1920, so 720p is 720×1280.
+    expect(probe.finalContainer).toHaveBeenCalledWith('webm', expect.objectContaining({ width: 720, height: 1280, fps: 30, bitrate: sent.bitrate }));
   });
   it('a generated export_<ms> name is retried under that same name', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(4321);

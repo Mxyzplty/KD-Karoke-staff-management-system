@@ -160,8 +160,8 @@ const analysisDeps = async (): Promise<AnalysisDeps> => {
   return { store: projectStore, service: analysisService };
 };
 const storeExportDeps = async (): Promise<Omit<ExportDeps, 'doc'>> => {
-  const [{ projectStore }, { trackExport }] = await Promise.all([import('../store/database'), import('../editor/export-job')]);
-  return { store: projectStore, track: (title, retry) => trackExport(title, retry, { modal: false }) };
+  const [{ projectStore }, { storageEstimate, trackExport }] = await Promise.all([import('../store/database'), import('../editor/export-job')]);
+  return { store: projectStore, track: (title, retry, size) => trackExport(title, retry, { modal: false, estimate: size ? storageEstimate(size.bitrate, size.durationMs) : null }) };
 };
 
 export class Executor {

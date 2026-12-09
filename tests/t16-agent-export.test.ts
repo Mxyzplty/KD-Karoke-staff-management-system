@@ -218,7 +218,7 @@ describe('exportProject drives the editor job UI (RC 5.7 §3)', () => {
     const start = vi.fn((_o: unknown) => { calls.push('start'); return 'render_t'; });
     exportProject({ doc: mkDoc(), store, start: start as never, track }, { filename: 'Reel' });
     expect(calls).toEqual(['track(Reel)', 'start', 'job.start(render_t)']);
-    expect(track).toHaveBeenCalledTimes(1); expect(track).toHaveBeenCalledWith('Reel', expect.any(Function)); // the dialog's retry (t16-agent-export-retry.test.ts)
+    expect(track).toHaveBeenCalledTimes(1); expect(track).toHaveBeenCalledWith('Reel', expect.any(Function), expect.objectContaining({ bitrate: expect.any(Number) })); // the dialog's retry and the estimate's inputs (t16-agent-export-retry, -estimate)
     expect((start.mock.calls[0][0] as { title: string }).title).toBe('Reel');
     expect((start.mock.calls[0][0] as { onProgress: unknown }).onProgress).toBe(onProgress);
     expect(jobStart).toHaveBeenCalledTimes(1); expect(jobStart).toHaveBeenCalledWith('render_t');

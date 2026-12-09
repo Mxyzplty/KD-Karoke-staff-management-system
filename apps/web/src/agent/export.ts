@@ -9,7 +9,9 @@ import { awaitExport, classifyExportError, getExportStatus, startExport } from '
 import { exportFilename } from '../export/pipeline';
 import type { ExportFormat, ExportOptions, Progress } from '../export';
 import { agentSettings, givenFilename, rememberExport } from '../export/last-used';
-import { clampBitrate } from '../export/settings';
+import { clampBitrate, outputDimensions } from '../export/settings';
+import { finalContainer } from '../export/webm';
+import { fpsOf } from '../render/model';
 import type { Resolution } from '../export/settings';
 import type { ProjectStore } from '../store/database';
 import type { ProjectDocument } from '../store/model';
@@ -18,11 +20,11 @@ import type { ToolResult } from './protocol';
 export const EXPORT_TOOLS: ReadonlySet<string> = new Set(['exportProject', 'getExportStatus']);
 export const AGENT_RESOLUTIONS = ['original', '720p', '1080p', '1440p', '4k'] as const;
 
-/** track: the editor's job UI for this export (editor/export-job.tsx trackExport, modal off), given the failure dialog's retry;
- *  none in tests. */
+/** track: the editor's job UI for this export (editor/export-job.tsx trackExport, modal off), given the failure dialog's retry and the
+ *  storage estimate's inputs (storageEstimate: the bitrate in bps and the whole timeline, doc.duration; lane R s2, s3); none in tests. */
 export type ExportDeps = {
   doc: ProjectDocument; store: ProjectStore; start?: (o: ExportOptions & { format?: ExportFormat }) => string;
-  track?: (title: string, retry?: () => void) => { progress: (p: Progress) => void; start: (renderId: string) => void };
+  track?: (title: string, retry?: () => void, size?: { bitrate: number; durationMs: number }) => { progress: (p: Progress) => void; start: (renderId: string) => void };
 };
 /** What getExportStatus shows of the exports started here beyond the job: the requested preset and the start and end times. */
 const rows = new Map<string, { resolution: string; startedAt: string; completedAt?: string }>();
@@ -50,11 +52,16 @@ export function exportProject(deps: ExportDeps, input: Record<string, unknown>):
   // The bitrate is lowered to the resolution's cap, as the dialog's resolution change does (D26 default, not from contract).
   const settings = { ...s, bitrate: clampBitrate(s.resolution, s.bitrate) }, { resolution, format, filename, range } = settings;
   // The file is <base>.<format>; the Library row and the top bar show the same base.
-  const suggestedName = exportFilename(filename, undefined, format), title = suggestedName.slice(0, -(format.length + 1));
+  const title = exportFilename(filename, undefined, format).slice(0, -(format.length + 1));
   const options = { store: deps.store, doc: deps.doc, title, filename, format, resolution, range, bitrate: settings.bitrate * 1_000_000 };
   // The failure dialog's retry (Xapp client, lane A pick 2): the same export again with the save picker forced, as a UI export's.
-  const retry = () => { void import('../editor/export-job').then(m => m.launchExport(options, { estimate: 0, suggestedName, force: true })); };
-  const job = deps.track?.(title, retry);
+  // The picker is named for the container the export will write, negotiated first as the dialog does (review r1 F8, r3 R3-2).
+  const retry = () => { void (async () => {
+    const container = await finalContainer(format, { ...outputDimensions(deps.doc, resolution), fps: fpsOf(deps.doc), bitrate: options.bitrate });
+    const m = await import('../editor/export-job');
+    await m.launchExport(options, { estimate: 0, suggestedName: exportFilename(filename, undefined, container), force: true });
+  })(); };
+  const job = deps.track?.(title, retry, { bitrate: options.bitrate, durationMs: deps.doc.duration });
   let renderId: string;
   try {
     renderId = (deps.start ?? startExport)({ ...options, onProgress: job?.progress });
