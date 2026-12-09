@@ -187,7 +187,7 @@ test.describe('T16 §53.7.6 on export frames (formula oracle parity/oracle/layou
   test('(8) underline at F 64: a rectangle from line top + 58.88, 4 px high', async ({ page }) => {
     const style: TextStyle = { fontSize: 64, lineHeight: 'normal' }, top = textLineTop(style, 0);
     const over = decorationRect({ ...style, textDecoration: 'overline' }, top)!, under = decorationRect({ ...style, textDecoration: 'underline' }, top)!;
-    expect([under.y - top, under.height]).toEqual([0.92 * 64, 4]);
+    expect([under.y, under.height]).toEqual([top + 0.92 * 64, 4]);
     const found = bands(await frameOf(page, textDoc(spaces(64), { fontSize: 64, textDecoration: 'overline underline' })));
     note('(8)', `bands ${found.map(b => `${b.centre.toFixed(2)} (mass ${b.mass.toFixed(0)})`).join(', ')}; line top ${BOX.y + top}`);
     expect(found.length, 'overline and underline bands').toBe(2);
