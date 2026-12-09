@@ -60,9 +60,14 @@ export const IMPORT_INVENTORY = ['/src/store/database.ts', '/src/store/model.ts'
  *  upper-case drive letter and no leading or trailing slash. The Linux form (a POSIX root drops its leading slash) is NOT verified:
  *  #7b runs only on Windows. A root with characters that a URL path percent-encodes would not match, and fails the gate closed. */
 export const REPO_FS_PREFIX = `/@fs/${fileURLToPath(new URL('../../', import.meta.url)).replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').replace(/^[a-z]:/, d => d.toUpperCase())}`;
-/** Pre-bundled bare imports (vite.config.ts:33 optimizeDeps.include has mediabunny). The deps file names under Vite 8.3.5 are NOT
- *  verified: an unexpected name fails the gate closed, and then this list needs a reviewed revision, never a silent widening. */
-const DEP = /^\/node_modules\/\.vite\/deps\/(mediabunny\.js|chunk-[\w-]+\.js)$/;
+/** Pre-bundled bare imports (vite.config.ts:33 optimizeDeps.include has mediabunny). Vite 8.3.5 pre-bundles with rolldown, and its
+ *  cache (<repo>/node_modules/.vite, outside the root 'apps/web') is served under REPO_FS_PREFIX, as #7b run1 saw it (27 Nov); the
+ *  root form is kept, and classify() sends both forms through this rule, on the pathname only (the ?v= query is ignored). The entry
+ *  is exact; src-<hash>.js and rolldown-runtime-<hash>.js are its static chunk chain (mediabunny.js -> src-* -> rolldown-runtime-*,
+ *  no import() calls; _metadata.json `chunks`). A chunk loads only when an importer asks for it, so another dep loading in setup
+ *  still fails on its own entry name. esbuild's chunk-<hash>.js is dropped. A renamed chunk prefix fails the gate closed, by design,
+ *  and then this list needs a reviewed revision (lane A 27 Nov 07:00), never a silent widening. */
+const DEP = /^\/node_modules\/\.vite\/deps\/(mediabunny\.js|src-[\w-]+\.js|rolldown-runtime-[\w-]+\.js)$/;
 /** N4: exact paths only, never a /@vite/ prefix. */
 const APP_ENTRY = ['/@vite/client', '/src/main.tsx'];
 /** F9: loaded by the export graph after startExport (render/decoder-pool.ts:97, render/sources.ts:79); legitimate after the gate. */
@@ -225,7 +230,7 @@ export function classify(url: string): 'inert' | 'module' | 'dep' | 'font' | 'in
   if (/^fonts\.(googleapis|gstatic)\.com$/.test(u.hostname)) return 'font';
   if (u.pathname === INERT_PATH) return 'inert';
   if ((IMPORT_INVENTORY as readonly string[]).includes(u.pathname)) return 'module';
-  if (DEP.test(u.pathname)) return 'dep';
+  if (DEP.test(u.pathname.startsWith(`${REPO_FS_PREFIX}/`) ? u.pathname.slice(REPO_FS_PREFIX.length) : u.pathname)) return 'dep';
   // Chromium may ask for /favicon.ico for a top-level document; whether it does here is not verified.
   if (u.pathname === '/favicon.ico') return 'browser';
   return null;
