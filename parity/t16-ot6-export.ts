@@ -274,7 +274,7 @@ export async function runOt6Export(a: Ot6Args) {
   const doc = ot6Document(fx, { speech: sourceMsOf(files.speech.file), action: sourceMsOf(files.action.file), music: sourceMsOf(files.music.file) });
   const given = p.boxes ? givenBoxes(JSON.parse(await readFile(p.boxes, 'utf8')), '--boxes') : undefined;
   const theirs = streamFacts(probeFile(p.ref), '--ref'), served = { '400': 0, '700': 0 };
-  const base = { version: 1, check: 'OT-6 full export against the stored Xapp export (A11, A15 on OT-6; EX-P01, P04, P05, P09, P11)', ref: p.ref, boxes: p.boxes ? 'given (--boxes)' : 'measured from --ref',
+  const base = { version: 1, check: 'OT-6 full export against the stored Xapp export (A11, A15 on OT-6; EX-P01, P04, P05, P09, P11)', ref: p.ref, boxes: p.boxes ? 'captions given (--boxes); heading measured from --ref' : 'measured from --ref',
     media: Object.entries(files).map(([name, f]) => ({ name, ...f })) as unknown as Json, gates: { minSsim: MIN_SSIM, minPsnrDb: MIN_PSNR_DB, boxTolerancePx: BOX_TOLERANCE_PX, loudnessToleranceLu: LOUDNESS_TOLERANCE_LU, maxTruePeakDbfs: MAX_TRUE_PEAK_DBFS },
     choices: { caption2Box: captionBox(fx, fx.items.find(x => x.id === 'c1-caption-2')), captionFont: 'OpenSans-Regular from the fixture store (routed; never the network)' } as unknown as Json,
     fonts: { files: fonts.files, servedFromStore: served } as unknown as Json };
