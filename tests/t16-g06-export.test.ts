@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T16 W13: the G-06 export comparison (parity/g06-export.ts, `parity --g06-export …`; RC 5.6, plan row R19). Six parts:
 //   (1) ourFrame: N = round(t x 30 / 1000), the printed-frame override M = N - (natural - printed), notes and refusals;
-//   (2) notScored: the --not-scored list; (3) assetOrder: the scenario's assets as agent ids in store order;
+//   (2) notScored and loadNotScored: parity/g06-not-scored.json, the one list (D29); (3) assetOrder: the scenario's assets as agent ids in store order;
 //   (4) readReference: frames.json version 2 and the 16-bit PNGs, checked before any export;
 //   (5) scoreExport with a FAKE exporter (no browser): a small MP4 per range whose frame M is the reference frame of its sample,
 //       so a correct match scores SSIM ~ 1 and an M shifted by one frame drops under the gate;
@@ -9,12 +9,13 @@
 // Synthetic only: replayDocument / runG06Export's replay are never called. This proves the runner is self-consistent, NOT Xapp parity.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile, spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { assetOrder, notScored, ourFrame, readReference, scoreExport, ssimTable, toFrame, type Exporter, type G06Row } from '../parity/g06-export';
-import { decodeFrames } from '../parity/g08-export';
+import { assetOrder, failedEdits, frameSpan, loadNotScored, NOT_SCORED_FILE, notScored, ourFrame, readReference, runG06Export, scoreExport, ssimTable, toFrame, type Exporter, type G06Row } from '../parity/g06-export';
+import { decodeFrames, rangeOf } from '../parity/g08-export';
+import { exportPlan } from '../apps/web/src/render/model';
 import { encodePng16, frameFileName, sha256 } from '../parity/frames';
 import type { Scenario } from '../parity/runner';
 import type { ProjectDocument } from '../apps/web/src/store/model';
@@ -80,23 +81,59 @@ describe('(1) ourFrame: Xapp\'s frame N = round(t x 30 / 1000), ours M = N - (na
   });
 });
 
-describe('(2) notScored: --not-scored is a JSON array of the scenario\'s sample times, none twice', () => {
+describe('(2) notScored: the not-scored list is an array of the scenario\'s sample times, none twice', () => {
   const times = [0, 500, 1000];
   it('an array of sample times is accepted (also empty) and returned as a set', () => {
     expect([...notScored([500, 0], times)].sort()).toStrictEqual([0, 500]);
     expect(notScored([], times).size).toBe(0);
   });
   it('a non-array, a non-number and a non-finite entry are refused', () => {
-    const message = '--not-scored must be a JSON array of sample times in ms';
+    const message = 'The not-scored list must be an array of sample times in ms';
     for (const bad of [undefined, null, 500, '500', { 500: true }, ['500'], [500, null], [Number.NaN], [Infinity]]) expect(() => notScored(bad, times), JSON.stringify(bad)).toThrow(new Error(message));
   });
   it('an unknown time is refused with the times named', () => {
-    expect(() => notScored([501], times)).toThrow(new Error('--not-scored names 501 ms, which are not sample times of the scenario'));
-    expect(() => notScored([500, 7, 9], times)).toThrow(new Error('--not-scored names 7, 9 ms, which are not sample times of the scenario'));
+    expect(() => notScored([501], times)).toThrow(new Error('The not-scored list names 501 ms, which are not sample times of the scenario'));
+    expect(() => notScored([500, 7, 9], times)).toThrow(new Error('The not-scored list names 7, 9 ms, which are not sample times of the scenario'));
   });
   it('a duplicate is refused, each time named once', () => {
-    expect(() => notScored([500, 500], times)).toThrow(new Error('--not-scored names 500 ms more than once'));
-    expect(() => notScored([0, 500, 0, 500, 500], times)).toThrow(new Error('--not-scored names 0, 500 ms more than once'));
+    expect(() => notScored([500, 500], times)).toThrow(new Error('The not-scored list names 500 ms more than once'));
+    expect(() => notScored([0, 500, 0, 500, 500], times)).toThrow(new Error('The not-scored list names 0, 500 ms more than once'));
+  });
+});
+
+// ---- (2b) parity/g06-not-scored.json: RC 5.6 §2's table, the only list the runner reads (lane R had passed 35 by hand, not 37).
+describe('(2b) loadNotScored: the 37 frames of RC 5.6 §2 with D29, cross-checked against the reference\'s sample times', () => {
+  // RC 5.6 §2 (master 20b7dce): the black 04 (30–39), 05 (40–49) and 14 (140–149), and 7 more by index and time.
+  const RC = new Map<number, number>([
+    ...[15000, 15167, 15334, 15500, 15667, 16000, 16500, 17000, 18000, 19967].map((t, k) => [30 + k, t] as [number, number]),
+    ...[20000, 20334, 20834, 21334, 21834, 22334, 22834, 23334, 24000, 24967].map((t, k) => [40 + k, t] as [number, number]),
+    ...[71000, 71500, 72000, 72500, 73000, 73500, 74000, 74500, 75000, 75967].map((t, k) => [140 + k, t] as [number, number]),
+    [57, 27000], [66, 32500], [67, 33000], [68, 34000], [69, 34967], [101, 51067], [105, 53900]]);
+  // 180 sample times holding RC's at their indices (the reference itself is private); the others are distinct and unused.
+  const samples = Array.from({ length: 180 }, (_, i) => RC.get(i) ?? 100_000 + i);
+  type Entry = { index: number; timeMs: number; snippet: string; reason: string };
+  it('the file holds 37 entries, 66 and 67 (D29) among them, each index / time pair as RC 5.6 gives it, none twice; 180 − 37 = 143 scored', async () => {
+    const file = JSON.parse(await readFile(NOT_SCORED_FILE, 'utf8')) as { source: string; entries: Entry[] };
+    expect(file.entries).toHaveLength(37);
+    expect(file.entries.filter(e => e.reason === 'D29').map(e => e.index)).toStrictEqual([66, 67]);
+    expect(new Map(file.entries.map(e => [e.index, e.timeMs]))).toStrictEqual(RC);
+    expect(new Set(file.entries.map(e => e.timeMs)).size).toBe(37);
+    expect(file.source).toMatch(/RC 5\.6 §2/);
+    const times = await loadNotScored(samples);
+    expect(times).toHaveLength(37);
+    expect(samples.length - times.length).toBe(143);                            // RC 5.6: "37 are left out and 143 are scored"
+  });
+  it('an entry whose index does not give its time in the reference is refused', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'g06-ns-')), file = path.join(dir, 'ns.json');
+    try {
+      await writeFile(file, JSON.stringify({ entries: [{ index: 66, timeMs: 32500 }, { index: 67, timeMs: 33001 }] }));
+      await expect(loadNotScored(samples, file)).rejects.toThrow(/1 entries whose index does not give their timeMs .*"index":67,"timeMs":33001/);
+      await writeFile(file, JSON.stringify({ entries: [{ index: 66, timeMs: 32500 }] }));
+      expect(await loadNotScored(samples, file)).toStrictEqual([32500]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('runG06Export refuses a hand-passed list (cli.ts still passes --not-scored)', async () => {
+    await expect(runG06Export('nowhere.json', 'nowhere', { notScoredFile: 'times.json' })).rejects.toThrow(new Error('--not-scored is retired; the list comes from parity/g06-not-scored.json'));
   });
 });
 
@@ -265,7 +302,7 @@ describe('(4) readReference / (5) scoreExport (a fake exporter, no browser)', ()
       expect(seen).toStrictEqual([[[0, 0], [28, 28], [45, 45]]]);
       // listed sorted, and an unknown or repeated time is refused before any export
       expect((await score(good, scenario(), { notScored: [1500, 0] })).notScored).toStrictEqual([0, 1500]);
-      await expect(score(good, scenario(), { notScored: [501] })).rejects.toThrow(/--not-scored names 501 ms/);
+      await expect(score(good, scenario(), { notScored: [501] })).rejects.toThrow(/The not-scored list names 501 ms/);
     }, T);
 
     it('an M shifted by one frame drops the SSIM under the gate: that sample fails, the report fails, the others pass', async () => {
@@ -341,9 +378,12 @@ describe('(4) readReference / (5) scoreExport (a fake exporter, no browser)', ()
       expect(seen).toStrictEqual([[[15, 30]]]);
     }, T);
 
-    it('a document that starts with a leading gap is refused: stored frames cannot be placed', async () => {
-      const gap = docOf([{ id: 'A', from: 5000 }], { duration: 20000 });
-      await expect(score(good, scenario(), { doc: gap })).rejects.toThrow(/^The document starts with a 5000 ms gap, which Cutframe's full export drops/);
+    it('a document that starts with a leading gap is scored like any other: range exports have no shift, so M stays a timeline frame (F14, D26)', async () => {
+      const gap = docOf([{ id: 'A', from: 500 }], { duration: 2000 }), ref = await writeRef('ref-plain', { frameOf: i => [0, 15, 30, 45][i] }), seen: [number, number][][] = [];
+      const r = await score(ref, scenario({ overrides: {} }), { doc: gap, exporter: fake(seen) });
+      expect(r).toMatchObject({ status: 'passed', scored: 4, problems: [] });
+      expect(r.rows.map(x => x.M)).toStrictEqual([0, 15, 30, 45]);
+      expect(seen.flat().flat()).toContain(0);                             // frame 0 (the gap) is exported, not dropped
     }, T);
 
     it('the media of project.assets are written as files and named in the report (no browser)', async () => {
@@ -351,6 +391,44 @@ describe('(4) readReference / (5) scoreExport (a fake exporter, no browser)', ()
       const r = await score(good, s);
       expect(r.media).toStrictEqual(['image_1', 'video_1']);
     }, T);
+  });
+});
+
+// ---- (5a) frameSpan: the seconds asked for frames a…b (lane R: 6 of 180 samples were single-frame clusters, sent as [n, n]).
+describe('(5a) frameSpan: frames a…b as [a / fps, (b + 1) / fps], one frame when a = b', () => {
+  const doc = docOf([{ id: 'A', to: 90000 }], { duration: 90000 });
+  it.each([270, 448, 1647, 1750, 2128, 2428])('frame %i alone: a non-empty range whose plan is count 1, first = N', n => {
+    const r = frameSpan([n, n], 30, doc.duration);
+    expect(r.endS).toBeGreaterThan(r.startS);                                     // prep.ts refuses endS <= startS
+    expect(exportPlan(doc, r)).toMatchObject({ count: 1, first: n, shiftMs: 0 });
+    const old = rangeOf([n, n], 30, doc.duration);                               // the red: rangeOf gives a = b an empty range
+    expect(old.endS).toBe(old.startS);
+  });
+  it('a cluster a…b gives b − a + 1 frames from a; the end is capped at the timeline', () => {
+    expect(exportPlan(doc, frameSpan([15, 45], 30, doc.duration))).toMatchObject({ count: 31, first: 15 });
+    expect(frameSpan([2699, 2699], 30, doc.duration)).toEqual({ startS: 2699 / 30, endS: 90 });
+    expect(exportPlan(doc, frameSpan([2699, 2699], 30, doc.duration))).toMatchObject({ count: 1, first: 2699 });
+  });
+});
+
+// ---- (5b) the replay results and the output folder (F14), without a browser.
+describe('(5b) failedEdits and runG06Export\'s --output check (F14)', () => {
+  const edits = [{ tool: 'mg.add', input: {} }, { tool: 'manageTrack', input: {} }, { tool: 'addMotionGraphic', input: {} }, { tool: 'trimItem', input: {} }] as Scenario['edits'];
+  it('failedEdits names every edit whose result is not success: true, with its index, tool, code and message', () => {
+    expect(failedEdits(edits, [{ success: true }, { success: true }, { success: true }, { success: true }])).toStrictEqual([]);
+    expect(failedEdits(edits, [{ success: true }, { success: false, code: 'TRACK_OVERLAP', message: 'busy' }, { success: false, code: 'MG_RENDER_FAILED' }, {}]))
+      .toStrictEqual(['edit 1 manageTrack: TRACK_OVERLAP (busy)', 'edit 2 addMotionGraphic: MG_RENDER_FAILED', 'edit 3 trimItem: no success flag']);
+    expect(failedEdits(edits.slice(0, 1), [null])).toStrictEqual(['edit 0 mg.add: no success flag']);
+  });
+  it('an --output equal to, inside or around --xapp-ref is refused before the reference is read or the replay starts', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'g06-out-')), ref = path.join(root, 'ref'), file = path.join(root, 'scenario.json');
+    try {
+      await mkdir(ref);                                                     // no frames.json: reaching readReference would say so
+      await writeFile(file, JSON.stringify({ version: 1, name: 's', project: {}, edits: [], sampleTimesMs: [0] }));
+      const refused = /^--output and --xapp-ref overlap or alias: the run would write into the reference/;
+      for (const output of [ref, path.join(ref, 'out'), root]) await expect(runG06Export(file, ref, { output }), output).rejects.toThrow(refused);
+      await expect(runG06Export(file, ref, { output: path.join(root, 'elsewhere') })).rejects.toThrow(new Error(`No frames.json in ${await realpath(ref)}`));
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
 

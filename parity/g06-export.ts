@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// `parity --g06-export --sequence <tl-B-scenario.json> --xapp-ref <ref-export dir> [--not-scored <times.json>] [--output <dir>]`
+// `parity --g06-export --sequence <tl-B-scenario.json> --xapp-ref <ref-export dir> [--output <dir>]`
 // (T16 W13; plan row R19; lane A ruling 14 Nov, option A): the stored G-06 motion-graphic suite through Cutframe's real export
 // (I420 + H.264), the path the `--sequence` runner never reaches. It replaces research's private g06_export.mts once its per-frame
 // SSIMs equal the script's to 4 decimals (RC 5.4; lane R runs that compare on ssim.tsv). It does the script's four things:
@@ -12,13 +12,14 @@
 //      export frame M = N − (natural − p), natural being the graphic frame our timeline gives at N. No entry: M = N.
 //   3. Our frames are decoded by ffmpeg with the stream's tags (g08-export.ts decodeFrames) and scored with the runner's
 //      compareFrames against the reference's 16-bit PNGs; the gate is the scenario's tolerance (minSsim, maxPixelError).
-//   4. --not-scored names sample times in ms that are left out (RC 5.6 part 2: Xapp's black 04 / 05 / 14, Q5, Q6, Q7, and D29's
-//      two). 06 without the tint (D25) is already in the timeline scenario's code (RC 5.6 part 3): one reference, no switch.
+//   4. The sample times left out come from parity/g06-not-scored.json, the one source (RC 5.6 part 2: Xapp's black 04 / 05 / 14,
+//      Q5, Q6, Q7, and D29's two; 37 of 180). --not-scored is retired and refused. 06 without the tint (D25) is already in the timeline scenario's code (RC 5.6 part 3): one reference, no switch.
 // The reference is the runner layout (RC 5.6 part 1): frames.json version 2 and frames/NNNN.png, entry i at sampleTimesMs[i].
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Json } from './normalise';
-import { compareFrames, inside, type Frame, type Scenario } from './runner';
+import { compareFrames, inside, resolvedDestination, type Frame, type Scenario } from './runner';
 import { decodePng16, sha256, validateFramesMeta } from './frames';
 import { clusters, decodeFrames, exportRanges, type RangeRun } from './g08-export';
 import { exportPlan, fpsOf, framePlan, frameTime } from '../apps/web/src/render/model';
@@ -47,13 +48,25 @@ export function ourFrame(doc: ProjectDocument, timeMs: number, overrides: Overri
 }
 
 // ---- 4. The not-scored list.
-/** --not-scored: a JSON array of sample times in ms, each one of the scenario's sample times, none twice. */
+/** A list of sample times in ms, each one of the scenario's sample times, none twice. */
 export function notScored(json: unknown, sampleTimesMs: number[]): Set<number> {
-  if (!Array.isArray(json) || !json.every(t => typeof t === 'number' && Number.isFinite(t))) throw Error('--not-scored must be a JSON array of sample times in ms');
+  if (!Array.isArray(json) || !json.every(t => typeof t === 'number' && Number.isFinite(t))) throw Error('The not-scored list must be an array of sample times in ms');
   const unknown = json.filter(t => !sampleTimesMs.includes(t)), twice = json.filter((t, i) => json.indexOf(t) !== i);
-  if (unknown.length) throw Error(`--not-scored names ${unknown.join(', ')} ms, which are not sample times of the scenario`);
-  if (twice.length) throw Error(`--not-scored names ${[...new Set(twice)].join(', ')} ms more than once`);
+  if (unknown.length) throw Error(`The not-scored list names ${unknown.join(', ')} ms, which are not sample times of the scenario`);
+  if (twice.length) throw Error(`The not-scored list names ${[...new Set(twice)].join(', ')} ms more than once`);
   return new Set(json as number[]);
+}
+/** The one source of the frames left out (RC 5.6 §2, with D29's two): 37 of the 180 samples. */
+export const NOT_SCORED_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'g06-not-scored.json');
+/** The times of g06-not-scored.json's entries. Times are the key; each entry's index must give its time in sampleTimesMs. */
+export async function loadNotScored(sampleTimesMs: number[], file = NOT_SCORED_FILE): Promise<number[]> {
+  const entries = (JSON.parse(await readFile(file, 'utf8')) as Rec).entries;
+  if (!Array.isArray(entries)) throw Error(`${file}: no entries array`);
+  const bad = entries.filter(e => { const x = e as Rec; return typeof x?.index !== 'number' || sampleTimesMs[x.index] !== x.timeMs; }).map(e => JSON.stringify(e));
+  if (bad.length) throw Error(`${file}: ${bad.length} entries whose index does not give their timeMs in the reference's sampleTimesMs: ${bad.join(', ')}`);
+  const times = entries.map(e => (e as Rec).timeMs as number);
+  notScored(times, sampleTimesMs);
+  return times;
 }
 
 // ---- Media: the scenario's project.assets (agent id → data URL) as files, in the order the project store gives the same agent
@@ -109,10 +122,15 @@ export const ssimTable = (rows: G06Row[]) => 'index\ttimeMs\tN\tssim\n' + [...ro
 
 export type Exporter = (doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string) => Promise<RangeRun[]>;
 export type G06Options = { notScored?: number[]; exporter?: Exporter };
+/** Frames a…b in seconds: [a / fps, (b + 1) / fps], so rangeFrameSpan gives first a and last b, one frame when a = b (g08-export's
+ *  rangeOf gives [a, a] an empty range, which the export refuses). Capped at the timeline. */
+export const frameSpan = ([a, b]: [number, number], fps: number, durationMs: number) => ({ startS: a / fps, endS: Math.min((b + 1) / fps, durationMs / 1000) });
+
 /** Scores the document's export against the reference. `scenario` gives the gate, the overrides and the assets. */
 export async function scoreExport(doc: ProjectDocument, scenario: Scenario, reference: G06Reference, out: string, o: G06Options = {}) {
-  const plan = exportPlan(doc), project = scenario.project as Rec, { width: W, height: H } = doc.size ?? { width: 1080, height: 1920 };
-  if (plan.shiftMs > 0) throw Error(`The document starts with a ${plan.shiftMs} ms gap, which Cutframe's full export drops (§53.8.2); stored frames cannot be placed on the timeline`);
+  // Range exports have no leading-gap shift (exportPlan with a range: shiftMs 0), so frame M of a range is timeline frame M and a
+  // document that starts with a gap is scored like any other (review F14, D26). The bound is the timeline's own frame count.
+  const plan = exportPlan(doc, { startS: 0, endS: (doc.duration ?? 8000) / 1000 }), project = scenario.project as Rec, { width: W, height: H } = doc.size ?? { width: 1080, height: 1920 };
   const minSsim = scenario.tolerance?.minSsim, maxPixelError = scenario.tolerance?.maxPixelError;
   if (minSsim === undefined) throw Error('No SSIM gate: the scenario has no tolerance.minSsim');
   const overrides = (project.itemFrameOverrides ?? {}) as unknown as Overrides, skip = notScored(o.notScored ?? [], reference.sampleTimesMs);
@@ -122,7 +140,7 @@ export async function scoreExport(doc: ProjectDocument, scenario: Scenario, refe
   const inPlan = scored.filter(s => s.M >= 0 && s.M < plan.count);
   await mkdir(out, { recursive: true });
   const media = await mediaFiles((project.assets ?? {}) as Record<string, string>, out);
-  const runs = await (o.exporter ?? ((d, m, r, dir) => exportRanges(d, m, r, dir, { title: 'G-06 export' })))(doc, media, clusters([...new Set(inPlan.map(s => s.M))]), out);
+  const runs = await (o.exporter ?? ((d, m, r, dir) => exportRanges(d, m, r, dir, { title: 'G-06 export', span: frameSpan })))(doc, media, clusters([...new Set(inPlan.map(s => s.M))]), out);
   const rows: G06Row[] = [];
   for (const run of runs) {
     const [a, b] = run.range, want = inPlan.filter(s => s.M >= a && s.M <= b);
@@ -141,12 +159,23 @@ export async function scoreExport(doc: ProjectDocument, scenario: Scenario, refe
     problems, media: Object.keys(media), ranges: runs.map(r => ({ range: r.range, file: r.file ?? null, error: r.error ?? null })), rows };
 }
 
-/** The scenario replayed on T08's MG adapter; returns its timeline document and the mg.add graphics it leaves out of the export. */
+/** The replay's edits whose result is not `success: true` (review F14): one line each, with the edit's index, tool, code and message. */
+export function failedEdits(edits: Scenario['edits'], results: Json[]): string[] {
+  return results.flatMap((r, i) => {
+    const o = (r && typeof r === 'object' && !Array.isArray(r) ? r : {}) as Rec;
+    return o.success === true ? [] : [`edit ${i} ${edits[i].tool}: ${String(o.code ?? 'no success flag')}${o.message === undefined ? '' : ` (${String(o.message)})`}`];
+  });
+}
+/** The scenario replayed on T08's MG adapter; returns its timeline document and the mg.add graphics it leaves out of the export.
+ *  An edit that does not succeed stops the run: a dropped graphic would otherwise show up only as low SSIM blamed on the export. */
 export async function replayDocument(scenario: Scenario): Promise<{ doc: ProjectDocument; notExported: number }> {
   const { createAdapter } = await import('../apps/web/src/mg/adapter'), adapter = createAdapter();
   try {
     await adapter.open(structuredClone(scenario.project), { noProvider: true });
-    for (const step of scenario.edits) await adapter.execute(step.tool, structuredClone(step.input));
+    const results: Json[] = [];
+    for (const step of scenario.edits) results.push(await adapter.execute(step.tool, structuredClone(step.input)));
+    const failed = failedEdits(scenario.edits, results);
+    if (failed.length) throw Error(`The replay of ${scenario.name} failed at ${failed.length} of ${results.length} edits, so its document is not the scenario's: ${failed.join('; ')}`);
     const project = await adapter.project() as Rec;
     if (!project.document) throw Error('The scenario made no timeline call, so the MG adapter holds no document to export (use the timeline scenario, RC 5.6 part 4)');
     return { doc: project.document as unknown as ProjectDocument, notExported: Array.isArray(project.graphics) ? project.graphics.length : 0 };
@@ -154,16 +183,18 @@ export async function replayDocument(scenario: Scenario): Promise<{ doc: Project
 }
 
 /** The whole run: reference read and checked first, then the replay, the export and the score; report.json and ssim.tsv in `output`. */
-export async function runG06Export(scenarioFile: string, referenceDir: string, o: G06Options & { output?: string; notScoredFile?: string } = {}) {
-  const scenario = JSON.parse(await readFile(scenarioFile, 'utf8')) as Scenario, out = path.resolve(o.output ?? 'parity-reports/g06-export');
+export async function runG06Export(scenarioFile: string, referenceDir: string, o: { exporter?: Exporter; output?: string; notScoredFile?: string } = {}) {
+  if (o.notScoredFile !== undefined) throw Error('--not-scored is retired; the list comes from parity/g06-not-scored.json');
+  const scenario = JSON.parse(await readFile(scenarioFile, 'utf8')) as Scenario, out = await resolvedDestination(path.resolve(o.output ?? 'parity-reports/g06-export'));
+  const base = await realpath(referenceDir).catch(() => { throw Error(`No reference directory ${referenceDir}`); });
+  if (inside(base, out) || inside(out, base)) throw Error('--output and --xapp-ref overlap or alias: the run would write into the reference (as runner.ts refuses)');
   const size = { width: Number((scenario.project as Rec).width ?? 1080), height: Number((scenario.project as Rec).height ?? 1920) };
-  const reference = await readReference(referenceDir, scenario.sampleTimesMs, size);
-  const skip = o.notScored ?? (o.notScoredFile ? JSON.parse(await readFile(o.notScoredFile, 'utf8')) : []);
-  notScored(skip, reference.sampleTimesMs);
+  const reference = await readReference(base, scenario.sampleTimesMs, size);
+  const skip = await loadNotScored(reference.sampleTimesMs);
   const { doc, notExported } = await replayDocument(scenario);
   const report = { version: 1, golden: 'G-06', export: 'real (I420, H.264)', scenario: scenario.name,
     notExported: { graphics: notExported, note: 'mg.add graphics sit on the adapter\'s own layer, not in the document, so the export has none of them' },
-    ...await scoreExport(doc, scenario, reference, out, { ...o, notScored: skip }) };
+    ...await scoreExport(doc, scenario, reference, out, { exporter: o.exporter, notScored: skip }) };
   await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2));
   return report;
 }

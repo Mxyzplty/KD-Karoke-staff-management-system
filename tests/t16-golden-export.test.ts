@@ -10,11 +10,11 @@
 // Synthetic only: no browser, no fixture store, no real export. This proves the runner is self-consistent, NOT Xapp parity.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile, spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { compareFacts, compareGoldenExport, G02, G07, g02Frame, g07Frame, g07Slot, mediaFiles, probeFile, storedFrames, streamFacts, withPlaceholders,
+import { avOffsets, compareFacts, compareGoldenExport, G02, G07, g02Frame, g07Frame, g07Slot, mediaFiles, probeFile, storedFrames, streamFacts, withPlaceholders,
   type Exporter, type GoldenExport, type StreamFacts } from '../parity/golden-export';
 import { manifestFiles } from '../parity/fixtures';
 import { MIN_SSIM } from '../parity/g08-export';
@@ -42,19 +42,21 @@ const docOf = (assetId: string, from = 0) => ({ fps: 30, duration: 30000, size: 
   items: [{ id: 'i1', trackId: 't1', type: 'video', display: { from, to: 30000 }, metadata: { assetId } }] }) as unknown as ProjectDocument;
 const fake = (file: string, seen: { doc: ProjectDocument; media: Record<string, string> }[] = []): Exporter => async (doc, media) => { seen.push({ doc, media }); return { file }; };
 
-describe('(1) g02Frame: E-<t>.png shows frame ceil(30 x t), less a rounding slack of fps x 1/2 x 10^-decimals (RC 5.3 part B item 4)', () => {
-  it('E-0.016667 is frame 1, E-0.05 is frame 2, E-0.066667 (an exact frame time, inside the slack) is frame 2, E-0 is frame 0', () => {
+describe('(1) g02Frame: E-<t>.png (<t> with 6 decimals) shows frame ceil(30 x t), less a rounding slack of fps x 1/2 x 10^-6 (RC 5.3 part B items 1, 4)', () => {
+  it('E-0.016667 is frame 1, E-0.05 is frame 2, E-0.066667 (an exact frame time, inside the slack) is frame 2, E-0.000000 is frame 0', () => {
     expect(g02Frame('E-0.016667.png', 30)).toStrictEqual({ file: 'E-0.016667.png', frame: 1 });
     expect(g02Frame('E-0.050000.png', 30)).toStrictEqual({ file: 'E-0.050000.png', frame: 2 });
     expect(g02Frame('E-0.066667.png', 30)).toStrictEqual({ file: 'E-0.066667.png', frame: 2 });
-    expect(g02Frame('E-0.png', 30)).toStrictEqual({ file: 'E-0.png', frame: 0 });
+    expect(g02Frame('E-0.000000.png', 30)).toStrictEqual({ file: 'E-0.000000.png', frame: 0 });
+    expect(Object.is(g02Frame('E-0.000000.png', 30).frame, 0)).toBe(true);          // 0, not −0 (ceil of −slack)
+    expect(g02Frame('E-1.000000.png', 30).frame).toBe(30);
   });
   it('all 40 frame centres (k + 0.5) / 30, printed with 6 decimals, give frame k + 1 (floor(30 t) + 1)', () => {
     for (let k = 0; k < 40; k++) expect(g02Frame(`E-${((k + 0.5) / 30).toFixed(6)}.png`, 30).frame, `k ${k}`).toBe(k + 1);
   });
-  it('a name off the pattern is refused by name', () => {
-    for (const bad of ['E-x.png', 'frame-3.png', 'E-0.5.jpg', 'E-.png', 'E--1.png', 'E-0.016667.PNG'])
-      expect(() => g02Frame(bad, 30), bad).toThrow(new Error(`exports/frames/${bad}: not E-<t>.png with <t> in seconds (RC 5.3 part B item 1)`));
+  it('a name off the pattern is refused by name, including <t> without exactly 6 decimals (E-1.png would be frame 15 by the slack)', () => {
+    for (const bad of ['E-x.png', 'frame-3.png', 'E-0.5.jpg', 'E-.png', 'E--1.png', 'E-0.016667.PNG', 'E-0.png', 'E-1.png', 'E-0.5.png', 'E-0.01667.png', 'E-0.0166667.png'])
+      expect(() => g02Frame(bad, 30), bad).toThrow(new Error(`exports/frames/${bad}: not E-<t>.png with <t> in seconds to 6 decimals (RC 5.3 part B item 1)`));
   });
 });
 
@@ -91,21 +93,22 @@ describe('(1) storedFrames: every file by the golden\'s rule, sorted by frame; t
 // ---- (2) stream facts.
 const GOOD = () => ({
   format: { format_name: 'mov,mp4,m4a,3gp,3g2,mj2', tags: { major_brand: 'isom' } },
-  streams: [{ codec_type: 'video', codec_name: 'h264', profile: 'High', width: 1080, height: 1920, r_frame_rate: '30/1', nb_read_frames: '300', duration: '10.000000' },
-    { codec_type: 'audio', codec_name: 'aac', sample_rate: '44100', channels: 2 }],
+  streams: [{ codec_type: 'video', codec_name: 'h264', profile: 'High', width: 1080, height: 1920, r_frame_rate: '30/1', nb_read_frames: '300', start_time: '0.000000', duration: '10.000000' },
+    { codec_type: 'audio', codec_name: 'aac', sample_rate: '44100', channels: 2, start_time: '0.000000', duration: '10.005333' }],
 }) as { format: Record<string, any>; streams: Record<string, any>[] };
 
 describe('(2) streamFacts: the A14 facts of an ffprobe JSON; a missing field is refused by name', () => {
   it('reads every fact (numeric strings are numbers)', () => {
     expect(streamFacts(GOOD(), 'x')).toStrictEqual<StreamFacts>({ container: { formatName: 'mov,mp4,m4a,3gp,3g2,mj2', majorBrand: 'isom' },
-      video: { codec: 'h264', profile: 'High', width: 1080, height: 1920, fps: '30/1', frames: 300, durationS: 10 }, audio: { codec: 'aac', sampleRate: 44100, channels: 2 } });
+      video: { codec: 'h264', profile: 'High', width: 1080, height: 1920, fps: '30/1', frames: 300, startS: 0, durationS: 10 },
+      audio: { codec: 'aac', sampleRate: 44100, channels: 2, startS: 0, durationS: 10.005333 } });
   });
-  it('no audio stream: audio null; nb_frames stands in for nb_read_frames; missing major brand, profile, sample rate and channels are null', () => {
-    const p = GOOD(); p.streams.pop(); delete p.format.tags; delete p.streams[0].profile; p.streams[0].nb_frames = p.streams[0].nb_read_frames; delete p.streams[0].nb_read_frames;
+  it('no audio stream: audio null; nb_frames stands in for nb_read_frames; missing major brand, profile, sample rate, channels, starts and audio duration are null', () => {
+    const p = GOOD(); p.streams.pop(); delete p.format.tags; delete p.streams[0].profile; delete p.streams[0].start_time; p.streams[0].nb_frames = p.streams[0].nb_read_frames; delete p.streams[0].nb_read_frames;
     expect(streamFacts(p, 'x')).toStrictEqual<StreamFacts>({ container: { formatName: 'mov,mp4,m4a,3gp,3g2,mj2', majorBrand: null },
-      video: { codec: 'h264', profile: null, width: 1080, height: 1920, fps: '30/1', frames: 300, durationS: 10 }, audio: null });
-    const a = GOOD(); delete a.streams[1].sample_rate; delete a.streams[1].channels;
-    expect(streamFacts(a, 'x').audio).toStrictEqual({ codec: 'aac', sampleRate: null, channels: null });
+      video: { codec: 'h264', profile: null, width: 1080, height: 1920, fps: '30/1', frames: 300, startS: null, durationS: 10 }, audio: null });
+    const a = GOOD(); delete a.streams[1].sample_rate; delete a.streams[1].channels; delete a.streams[1].start_time; a.streams[1].duration = 'N/A';
+    expect(streamFacts(a, 'x').audio).toStrictEqual({ codec: 'aac', sampleRate: null, channels: null, startS: null, durationS: null });
   });
   it('no format (or no streams list) is refused with the top-level keys named', () => {
     const p = GOOD() as any; delete p.format;
@@ -176,6 +179,54 @@ describe('(2) compareFacts: one diff per changed field; none when equal or withi
   });
   it('several changed fields give several diffs, in the fixed order', () => {
     expect(paths(ours(o => { o.audio!.channels = 1; o.container.formatName = 'x'; o.video.frames = 1; }))).toStrictEqual(['exports.container.formatName', 'exports.video.frames', 'exports.audio.channels']);
+  });
+});
+
+describe('(2) compareFacts, the A/V rule on our export (F3): AAC audio ends 0 <= audio − video < 21.4 ms after the video (EX-P05, D54 C-12); the audio starts within 1 frame of the video (ticket l.187)', () => {
+  const base = () => streamFacts(GOOD(), 'x');
+  const ours = (f: (o: StreamFacts) => void) => { const o = structuredClone(base()); f(o); return o; };
+  const END = (actual: number, expected = '0 <= audio − video < 21.4 ms (EX-P05, D54 C-12)') => ({ part: 'frame', path: 'exports.audio.audioMinusVideoMs', expected, actual, note: 'audio end − video end' });
+  const START = (actual: number) => ({ part: 'frame', path: 'exports.audio.startOffsetMs', expected: '|audio start − video start| <= 33.333 ms (1 frame, ticket l.187)', actual, note: 'audio start − video start' });
+  it('the stored G-02 offset (5.333 ms, RC 5.3 part A) and the edges of the window pass', () => {
+    expect(compareFacts(base(), base())).toStrictEqual([]);
+    expect(compareFacts(base(), ours(o => { o.audio!.durationS = 10; }))).toStrictEqual([]);                     // 0 ms
+    expect(compareFacts(base(), ours(o => { o.audio!.durationS = 10.021399; }))).toStrictEqual([]);              // 21.399 ms
+  });
+  it('audio that ends 40 ms after the video is a diff', () => {
+    expect(compareFacts(base(), ours(o => { o.audio!.durationS = 10.04; }))).toStrictEqual([END(40)]);
+  });
+  it('audio that ends at 21.4 ms, or 1 ms before the video, is a diff', () => {
+    expect(compareFacts(base(), ours(o => { o.audio!.durationS = 10.0214; }))).toStrictEqual([END(21.4)]);
+    expect(compareFacts(base(), ours(o => { o.audio!.durationS = 9.999; }))).toStrictEqual([END(-1)]);
+  });
+  it('audio that starts 2 frames late is a diff (its end is late too)', () => {
+    expect(compareFacts(base(), ours(o => { o.audio!.startS = 0.066667; o.audio!.durationS = 10; }))).toStrictEqual([END(66.667), START(66.667)]);
+    expect(compareFacts(base(), ours(o => { o.audio!.startS = 0.066667; o.audio!.durationS = 9.94; }))).toStrictEqual([START(66.667)]);
+  });
+  it('a start 1 frame late, or 1 frame early, passes', () => {
+    expect(compareFacts(base(), ours(o => { o.audio!.startS = 0.033333; o.audio!.durationS = 9.98; }))).toStrictEqual([]);
+    expect(compareFacts(base(), ours(o => { o.audio!.startS = -0.033333; o.audio!.durationS = 10.038666; }))).toStrictEqual([]);
+  });
+  it('the offsets are measured from the video start, not from 0', () => {
+    expect(compareFacts(base(), ours(o => { o.video.startS = 1; o.audio!.startS = 1; }))).toStrictEqual([]);
+    expect(compareFacts(base(), ours(o => { o.video.startS = 1; o.audio!.startS = 1; o.audio!.durationS = 10.04; }))).toStrictEqual([END(40)]);
+  });
+  it('audio that is not AAC (no AAC encoder, T16a L3 Q-F): |audio − video| <= 1 frame', () => {
+    const opus = ours(o => { o.audio!.codec = 'opus'; }), lim = '|audio − video| <= 33.333 ms (1 frame; not AAC: T16a L3, Q-F)';
+    expect(compareFacts(opus, ours(o => { o.audio!.codec = 'opus'; o.audio!.durationS = 10.03; }))).toStrictEqual([]);
+    expect(compareFacts(opus, ours(o => { o.audio!.codec = 'opus'; o.audio!.durationS = 9.99; }))).toStrictEqual([]);
+    expect(compareFacts(opus, ours(o => { o.audio!.codec = 'opus'; o.audio!.durationS = 10.04; }))).toStrictEqual([END(40, lim)]);
+  });
+  it('our audio without a start or duration is one diff; the stored JSON without them is not compared', () => {
+    const missing = { part: 'frame', path: 'exports.audio.avOffset', expected: 'start_time and duration of our audio and video streams', actual: null, note: 'the A/V offset cannot be measured' };
+    expect(compareFacts(base(), ours(o => { o.audio!.durationS = null; }))).toStrictEqual([missing]);
+    expect(compareFacts(base(), ours(o => { o.video.startS = null; }))).toStrictEqual([missing]);
+    expect(compareFacts(ours(o => { o.audio!.startS = null; o.audio!.durationS = null; }), base())).toStrictEqual([]);
+  });
+  it('avOffsets gives both sides\' numbers for the report', () => {
+    expect(avOffsets(base())).toStrictEqual({ audioMinusVideoMs: 5.333, startOffsetMs: 0 });
+    expect(avOffsets(ours(o => { o.audio = null; }))).toBeNull();
+    expect(avOffsets(ours(o => { o.audio!.startS = null; }))).toBeNull();
   });
 });
 
@@ -275,10 +326,22 @@ describe('(3) compareGoldenExport with a fake exporter (self-consistency of the 
       expect(r.diffs).toStrictEqual([{ part: 'frame', path: `exports/frames/${g02Name(7)}.size`, expected: [W, H], actual: [16, 16] }]);
     }, T);
 
+    it('our export at another size than the document (F13): a size diff, no frame decoded, every row unscored, and the run still returns its report', async () => {
+      const odd = path.join(root, `odd-${++n}.mp4`);
+      ffmpeg(['-f', 'lavfi', '-i', `nullsrc=s=${W}x${H - 2}:r=30`, '-frames:v', String(N02), '-vf', "geq=lum='mod(60*N,256)':cb=128:cr=128,format=yuv420p", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', odd]);
+      const r = await c02(ref02, { exporter: fake(odd) }) as { diffs: unknown[]; summary: any };
+      expect(r.diffs).toStrictEqual([
+        { part: 'frame', path: 'exports.video.size', expected: [W, H], actual: [W, H - 2] },
+        { part: 'frame', path: 'export.size', expected: [W, H], actual: [W, H - 2], note: 'our export is not the document\'s size, so no frame is decoded; every stored frame is uncompared' }]);
+      expect(r.summary).toMatchObject({ stored: 40, scored: 0, failed: 0, lowestSsim: null, file: odd });
+      expect(r.summary.rows).toHaveLength(40);
+      expect(r.summary.rows.every((x: { ssim: unknown }) => x.ssim === null)).toBe(true);
+    }, T);
+
     it('a stored name off the pattern, a missing folder and a missing ffprobe JSON are refused by name', async () => {
       const dir = await copyOf(ref02);
       await cp(png02(1), path.join(g02Dir(dir), 'frame-1.png'));
-      await expect(c02(dir)).rejects.toThrow(new Error('exports/frames/frame-1.png: not E-<t>.png with <t> in seconds (RC 5.3 part B item 1)'));
+      await expect(c02(dir)).rejects.toThrow(new Error('exports/frames/frame-1.png: not E-<t>.png with <t> in seconds to 6 decimals (RC 5.3 part B item 1)'));
       const empty = path.join(root, `empty-${++n}`); await mkdir(empty);
       await expect(c02(empty)).rejects.toThrow(new Error(`No exports/frames in ${empty}`));
       const noProbe = await copyOf(ref02); await rm(path.join(noProbe, 'exports', 'ffprobe.json'));
@@ -413,10 +476,11 @@ describe('(4) the `export` option of runG02 / runG07: where the state is taken, 
     it('with an exportProject step: the doc is taken AT that step, the step passes, report.export is filled, the summary and notCompared say so', async () => {
       const { ex, calls } = stub();
       const at = steps02().indexOf('R02') + 1, mixed = [...steps02().slice(0, at), EXPORT, X2, ...steps02().slice(at)];
-      const r = await g02([mixed], ex);
+      const output = out(), r = await runG02(d02, { ...s02, calls: [mixed] as never, output, export: ex }) as any;
       expect(calls).toHaveLength(1);
       expect(calls[0].at).toBe('step X1 (exportProject)');
-      expect(calls[0].out).toBe(r.parts && calls[0].out);
+      expect(calls[0].out).toBe(await realpath(output));                    // the report directory, where report.json is written
+      expect(await readdir(calls[0].out)).toContain('report.json');
       expect(OPACITY(calls[0].doc)).toBe(6);              // before X2 replaced the curve by one keyframe
       const step = r.parts[0].steps.find((s: any) => s.id === 'X1');
       expect(step).toMatchObject({ tool: 'exportProject', status: 'passed', compared: ['export'], diffs: [] });

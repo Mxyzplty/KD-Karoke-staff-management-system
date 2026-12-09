@@ -4,12 +4,13 @@
 // parity/g07.ts) holds at its exportProject step, or at the end of the replay, is exported once in full by Cutframe's own export
 // (startExport / awaitExport in headless Chromium on a Vite dev server, parity/g08-export.ts exportRanges). Then:
 //   - A14: the stream facts of the stored export's ffprobe JSON against ffprobe of ours (container, video codec and profile,
-//     W × H, frame rate, counted frames, video duration; the audio stream's presence, codec, sample rate and channels);
+//     W × H, frame rate, counted frames, video duration; the audio stream's presence, codec, sample rate and channels), then the
+//     A/V rule on ours (audio end − video end inside [0, 21.4) ms for AAC, the audio start within 1 frame; see avDiffs);
 //   - A15 / R14 / R26: every stored export frame against our frame, mean SSIM over 8 × 8 windows of Rec. 709 luma >= 0.98 (the
 //     metric of the other export runners, parity/transition-metrics.ts). Both sides are decoded by ffmpeg with the stream's tags.
 // The layout and the frame rule of each golden are research's facts (Xapp reference compares and facts (C).md 5.3 part B, ruled
 // D57), so nothing here is a flag:
-//   - G-02: exports/frames/E-<t>.png, 40 files, <t> in seconds; E-<t> shows frame ceil(30 × t) (RC 5.3 B item 4), not round;
+//   - G-02: exports/frames/E-<t>.png, 40 files, <t> in seconds to 6 decimals; E-<t> shows frame ceil(30 × t) (RC 5.3 B item 4), not round;
 //     ffprobe exports/ffprobe.json.
 //   - G-07: frames/export-cut/slotNN-fxNNN-<effect>-<level>-fNNN.png, 36 files (D57: all 36 count), N the frame number, inside
 //     slot NN's second [30 (NN − 1), 30 NN); ffprobe exports/G-07-effects-subset.ffprobe.json. Slot 5 ran as sepia low (RC 5.3 B
@@ -49,13 +50,13 @@ export type GoldenSpec = {
 };
 
 // ---- G-02 (RC 5.3 part B items 1, 2, 4).
-/** E-<t>.png shows frame ceil(fps × t). <t> is printed with d decimals, so fps × t carries up to fps × ½ × 10^−d of rounding:
- *  that much is taken off before the ceiling, or a time printed just above a frame boundary would name the next frame. */
+/** E-<t>.png shows frame ceil(fps × t). <t> is printed with 6 decimals (RC 5.3 part B item 1), so fps × t carries up to
+ *  fps × ½ × 10^−6 of rounding: that much is taken off before the ceiling, or a time printed just above a frame boundary would
+ *  name the next frame. Other names are refused: with fewer decimals the slack would reach a whole frame. */
 export function g02Frame(file: string, fps: number): StoredFrame {
-  const m = /^E-(\d+)(?:\.(\d+))?\.png$/.exec(file);
-  if (!m) throw Error(`exports/frames/${file}: not E-<t>.png with <t> in seconds (RC 5.3 part B item 1)`);
-  const t = Number(`${m[1]}.${m[2] ?? '0'}`), slack = fps * 0.5 * 10 ** -(m[2]?.length ?? 0);
-  return { file, frame: Math.max(0, Math.ceil(fps * t - slack)) };
+  const m = /^E-(\d+\.\d{6})\.png$/.exec(file);
+  if (!m) throw Error(`exports/frames/${file}: not E-<t>.png with <t> in seconds to 6 decimals (RC 5.3 part B item 1)`);
+  return { file, frame: Math.ceil(fps * Number(m[1]) - fps * 0.5e-6) + 0 };       // + 0: E-0.000000 gives −0
 }
 export const G02: GoldenSpec = {
   golden: 'G-02', frames: 'exports/frames', probe: 'exports/ffprobe.json', count: 40, frameOf: g02Frame,
@@ -94,8 +95,8 @@ export function storedFrames(spec: GoldenSpec, names: string[], fps: number): St
 // ---- A14: stream facts.
 export type StreamFacts = {
   container: { formatName: string; majorBrand: string | null };
-  video: { codec: string; profile: string | null; width: number; height: number; fps: string; frames: number; durationS: number };
-  audio: { codec: string; sampleRate: number | null; channels: number | null } | null;
+  video: { codec: string; profile: string | null; width: number; height: number; fps: string; frames: number; startS: number | null; durationS: number };
+  audio: { codec: string; sampleRate: number | null; channels: number | null; startS: number | null; durationS: number | null } | null;
 };
 const keys = (v: unknown) => v && typeof v === 'object' ? Object.keys(v).join(', ') || '(none)' : typeof v;
 const num = (v: unknown) => typeof v === 'number' ? v : typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : NaN;
@@ -110,16 +111,40 @@ export function streamFacts(probe: unknown, label: string): StreamFacts {
   if (!Number.isFinite(frames)) throw Error(`${label}: the video stream has no nb_read_frames or nb_frames (its keys: ${keys(v)})`);
   const durationS = num(need(v, 'duration', 'video stream'));
   if (!Number.isFinite(durationS)) throw Error(`${label}: the video stream's duration is not a number`);
-  const tags = (f.tags && typeof f.tags === 'object' ? f.tags : {}) as Rec;
+  const tags = (f.tags && typeof f.tags === 'object' ? f.tags : {}) as Rec, seconds = (x: Json | undefined) => { const s = num(x); return Number.isFinite(s) ? s : null; };
   return {
     container: { formatName: String(need(f, 'format_name', 'format')), majorBrand: tags.major_brand === undefined ? null : String(tags.major_brand) },
     video: { codec: String(need(v, 'codec_name', 'video stream')), profile: v.profile === undefined ? null : String(v.profile), width: num(need(v, 'width', 'video stream')),
-      height: num(need(v, 'height', 'video stream')), fps: String(need(v, 'r_frame_rate', 'video stream')), frames, durationS },
-    audio: a ? { codec: String(need(a, 'codec_name', 'audio stream')), sampleRate: a.sample_rate === undefined ? null : num(a.sample_rate), channels: a.channels === undefined ? null : num(a.channels) } : null,
+      height: num(need(v, 'height', 'video stream')), fps: String(need(v, 'r_frame_rate', 'video stream')), frames, startS: seconds(v.start_time), durationS },
+    audio: a ? { codec: String(need(a, 'codec_name', 'audio stream')), sampleRate: a.sample_rate === undefined ? null : num(a.sample_rate), channels: a.channels === undefined ? null : num(a.channels),
+      startS: seconds(a.start_time), durationS: seconds(a.duration) } : null,
   };
 }
+// The A/V rule (F3). Ticket l.187: "A/V offset ≤ 1 frame". RC 5.3 part A's "Audio − video" column is the audio end less the video
+// end, and "in" means inside A14's window [0, 21.4) ms (D54 C-12, EX-P05: 0 ≤ audio − video < 21.4 ms, AAC padding to whole
+// 1024-sample frames). Without AAC (T16a L3, Q-F) the end keeps the 1-frame rule. The start offset keeps the 1-frame rule always.
+export const AAC_WINDOW_MS = 21.4;
+const ms = (s: number) => Math.round(s * 1e6) / 1e3;
+/** Our A/V numbers in ms (rounded to 1 µs, the precision of ffprobe's times): audio end − video end, audio start − video start. */
+export function avOffsets(f: StreamFacts): { audioMinusVideoMs: number; startOffsetMs: number } | null {
+  const a = f.audio, v = f.video;
+  if (!a || a.startS === null || a.durationS === null || v.startS === null) return null;
+  return { audioMinusVideoMs: ms(a.startS + a.durationS - v.startS - v.durationS), startOffsetMs: ms(a.startS - v.startS) };
+}
+function avDiffs(ours: StreamFacts): Diff[] {
+  if (!ours.audio) return [];
+  const o = avOffsets(ours);
+  if (!o) return [{ part: 'frame', path: 'exports.audio.avOffset', expected: 'start_time and duration of our audio and video streams', actual: null, note: 'the A/V offset cannot be measured' }];
+  const [n, d = 1] = ours.video.fps.split('/').map(Number), frameMs = 1000 * d / n, frame = `${frameMs.toFixed(3)} ms`, diffs: Diff[] = [];
+  const aac = ours.audio.codec === 'aac', end = o.audioMinusVideoMs;
+  if (aac ? !(end >= 0 && end < AAC_WINDOW_MS) : !(Math.abs(end) <= frameMs))
+    diffs.push({ part: 'frame', path: 'exports.audio.audioMinusVideoMs', expected: aac ? `0 <= audio − video < ${AAC_WINDOW_MS} ms (EX-P05, D54 C-12)` : `|audio − video| <= ${frame} (1 frame; not AAC: T16a L3, Q-F)`, actual: end, note: 'audio end − video end' });
+  if (!(Math.abs(o.startOffsetMs) <= frameMs)) diffs.push({ part: 'frame', path: 'exports.audio.startOffsetMs', expected: `|audio start − video start| <= ${frame} (1 frame, ticket l.187)`, actual: o.startOffsetMs, note: 'audio start − video start' });
+  return diffs;
+}
 export const DURATION_TOLERANCE_S = 0.001;
-/** Ours against the stored facts. A field the stored JSON lacks (major brand, profile, sample rate, channels) is not compared. */
+/** Ours against the stored facts, then the A/V rule on ours. A field the stored JSON lacks (major brand, profile, sample rate,
+ *  channels) is not compared. */
 export function compareFacts(theirs: StreamFacts, ours: StreamFacts): Diff[] {
   const diffs: Diff[] = [], check = (at: string, a: Json, b: Json, ok = a === b) => { if (!ok) diffs.push({ part: 'frame', path: `exports.${at}`, expected: a, actual: b }); };
   check('container.formatName', theirs.container.formatName, ours.container.formatName);
@@ -137,7 +162,7 @@ export function compareFacts(theirs: StreamFacts, ours: StreamFacts): Diff[] {
     if (theirs.audio.sampleRate !== null) check('audio.sampleRate', theirs.audio.sampleRate, ours.audio.sampleRate);
     if (theirs.audio.channels !== null) check('audio.channels', theirs.audio.channels, ours.audio.channels);
   }
-  return diffs;
+  return [...diffs, ...avDiffs(ours)];
 }
 /** ffprobe of our export, counting frames, in the stored JSONs' form. */
 export function probeFile(file: string): unknown {
@@ -211,11 +236,16 @@ export function compareGoldenExport(spec: GoldenSpec, referenceDir: string, o: G
     diffs.push(...factDiffs);
     const inPlan = stored.filter(s => s.frame < ours.video.frames);
     for (const s of stored.filter(s => s.frame >= ours.video.frames)) diffs.push({ part: 'frame', path: `${spec.frames}/${s.file}`, expected: `frame ${s.frame}`, actual: null, note: `past the end of our export (${ours.video.frames} frames)` });
-    const exported = inPlan.length ? decodeFrames(run.file, inPlan.map(s => s.frame), W, H) : new Map<number, Uint8Array>(), rows: Rec[] = [];
+    // Our frames are decoded at the document's size; a file of another size cannot be (F13): one diff, every row unscored.
+    const sized = ours.video.width === W && ours.video.height === H;
+    if (!sized) diffs.push({ part: 'frame', path: 'export.size', expected: [W, H], actual: [ours.video.width, ours.video.height], note: 'our export is not the document\'s size, so no frame is decoded; every stored frame is uncompared' });
+    const exported = sized && inPlan.length ? decodeFrames(run.file, inPlan.map(s => s.frame), W, H) : new Map<number, Uint8Array>(), rows: Rec[] = [];
     for (const s of inPlan) {
-      const png = path.join(folder, s.file), size = videoSize(png), at = `${spec.frames}/${s.file}`;
+      const png = path.join(folder, s.file), at = `${spec.frames}/${s.file}`;
       const row: Rec = { file: s.file, frame: s.frame, ...(s.label ? { label: s.label } : {}), ssim: null };
       rows.push(row);
+      if (!sized) continue;
+      const size = videoSize(png);
       if (size.width !== W || size.height !== H) { diffs.push({ part: 'frame', path: `${at}.size`, expected: [W, H], actual: [size.width, size.height] }); continue; }
       const value = row.ssim = ssim(exported.get(s.frame)!, decodeFrames(png, [0], W, H).get(0)!, W, H);
       if (value < MIN_SSIM) diffs.push({ part: 'frame', path: `${at}.ssim`, expected: `>= ${MIN_SSIM}`, actual: value, note: `frame ${s.frame}${s.label ? `, ${s.label}` : ''}` });
@@ -223,6 +253,6 @@ export function compareGoldenExport(spec: GoldenSpec, referenceDir: string, o: G
     const scored = rows.map(r => r.ssim).filter((v): v is number => typeof v === 'number');
     return { diffs, summary: { fps, minSsim: MIN_SSIM, durationToleranceS: DURATION_TOLERANCE_S, file: run.file, stored: stored.length, scored: scored.length,
       failed: scored.filter(v => v < MIN_SSIM).length, lowestSsim: scored.length ? Math.min(...scored) : null,
-      facts: { stored: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length }, media: media.rows, rows } };
+      facts: { stored: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length, avOffsetsMs: { stored: avOffsets(theirs), ours: avOffsets(ours) } }, media: media.rows, rows } };
   };
 }
