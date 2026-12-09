@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EXPORT_FAILURES } from '../../apps/web/src/export/errors';
 import { ffmpegAvailable, media } from '../media-fixtures';
-import { openEditor, skipTour } from './t02-support';
+import { notices, openEditor, skipTour } from './t02-support';
 import { grayscale } from './t10-failures-support';
 import { imageDoc, makeAudioClip, makeClip, mkDoc, runExport, setup, type Run } from './t16a-support';
 
@@ -230,8 +230,9 @@ test('R6 ASSETS_STILL_UPLOADING: the used asset\'s processing_status is "uploadi
   const { assets } = await imageProject(page), file = await assetName(page, assets.img);
   await page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); await projectStore.updateAsset(id, (a: object) => ({ ...a, processing_status: 'uploading' })); }, assets.img);
   await pressExport(page);
-  const notice = page.getByText(`1 clip is still uploading: ${file}. Export again once it has finished uploading.`, { exact: true });
-  await expect(notice).toBeVisible({ timeout: 90_000 });
+  const text = `1 clip is still uploading: ${file}. Export again once it has finished uploading.`;
+  const notice = page.getByRole('button', { name: `Dismiss ${text}`, exact: true }); // ui.tsx: a notice's Dismiss button is named by its whole text; exact getByText can't match the notice, whose text ends in "×"
+  await expect(notice).toBeVisible({ timeout: 90_000 }); await expect(notices(page)).toContainText(text);
   await expect(failedOf(page)).toHaveCount(0); await expect(barOf(page)).toHaveCount(0);
   await expect(notice).toHaveCount(0, { timeout: 12_000 }); // dismissed after 8000 ms
   await expect(barOf(page)).toHaveCount(0); await expect(successOf(page)).toHaveCount(0); // nothing started again
