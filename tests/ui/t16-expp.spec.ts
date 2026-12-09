@@ -291,7 +291,7 @@ test.describe('OT-6 EX-P rows', { annotation: { type: 'method', description: EXP
   });
 
   test('EX-P11 in-repo: caption 1\'s ink box on its displayed frames is within ±4 px of the fixture\'s published glyph box; captions on exactly 89–145 / 224–275 and Heading on exactly 0–149 (RC 5.2 text-box method on our export; written-spec oracle: fixture measuredChecks)', () => {
-    // The child runs parity/t16-ot6-export.ts captionInkBox / nearWhite / headingMask / boxOffset on every frame (CHUNK_FRAMES per decode).
+    // The child runs parity/t16-ot6-export.ts captionInkBox / nearWhite / headingMask / boxOffset on every frame (CHUNK_FRAMES per decode). Presence comes from compareFrames' joined check (tests/ui/t16-expp-presence.ts).
     const m = measure<{ captions: { id: string; boxes: (Box | null)[]; offsets: (number | null)[]; presenceWrong: number[] }[]; heading: { box: Box | null; present: boolean[]; pixels: number } }>(1_200_000, 'boxes', full.file!, JSON.stringify(CAPTION1_BOX));
     const caps = L.captions.map(c => m.captions.find(x => x.id === c.id)!.boxes);
     for (const c of L.captions)
@@ -300,6 +300,7 @@ test.describe('OT-6 EX-P rows', { annotation: { type: 'method', description: EXP
     const offsets = rangeOf(L.captions[c1].shown).map(f => c1Offsets[f] ?? Infinity);
     note('EX-P11 caption 1 box', 'lane R: fixture box = white fill, no stroke; a comparison of two derived boxes, not a proof (24 Nov)');
     note('EX-P11 caption 1', `fixture box ${JSON.stringify(CAPTION1_BOX)}; ours on frame ${L.captions[c1].shown[0]} ${JSON.stringify(caps[c1][L.captions[c1].shown[0]])}; max offset ${Math.max(...offsets)} px`);
+    note('EX-P11 caption presence', 'D143 (gate change granted by Author, 27 Nov 20:12, item 1): D135\'s joined check, as D138 did for #8, on compareFrames\' self-compare of our export; EX-P11 reads its caption-frames failures only. Written limit (parity/t16-ot6-export.ts l.17–21): on a frame outside caption k\'s window where caption j shows, k is present if either (i) its count is >= 50 px once j\'s steady pixels (inked on every frame of j\'s window, same side) are left out, or (ii) fewer than 50 of k\'s own steady pixels (from k\'s window, same side) are unlit (D131, D135). Not caught by either: a stale caption that is moved, re-wrapped or faded through the whole window, or one whose own steady pixels are under 50 px (rule (ii) is then off). D135\'s blind spot is carried into EX-P11.');
     expect.soft(Math.max(...offsets), `caption 1: largest edge offset to the fixture box over its displayed frames (gate ${K.BOX_TOLERANCE_PX} px)`).toBeLessThanOrEqual(K.BOX_TOLERANCE_PX);
     const h = m.heading, shownH = new Set(rangeOf(L.heading.shown));
     note('EX-P11 Heading', `mask ${h.pixels} px, box ${JSON.stringify(h.box)}`);
