@@ -53,7 +53,13 @@ export type ExportOptions = {
   storage?: SinkOptions['storage']; forceWasm?: boolean; maxDecoders?: number;
   /** false skips the remux fast path (default: taken when eligible). */
   remux?: boolean;
+  /** Test only (T16 R28): called synchronously just before and just after each composite() of the frame loop, and right after
+   *  a WebGPU frame's one-task wait (O10). No product caller passes it. */
+  onDrawCheckpoint?: (c: DrawCheckpoint) => void;
 };
+/** One frame-loop checkpoint: the stage, the zero-based frame index, whether this draw is the O10 redraw, the device losses
+ *  counted so far, and the backend of the last effect frame. */
+export type DrawCheckpoint = { stage: 'composite-start' | 'composite-end' | 'post-yield'; frame: number; redraw: boolean; losses: number; backend: ReturnType<typeof effectsBackend> };
 export type ExportStats = {
   path: 'encode' | 'remux'; remuxSkipped: string | null; maxEncodeQueue: number; encodeWaits: number; heapPeakBytes: number | null;
   decoders: DecoderStats | null; audioChunks: number; renderMs: number;
@@ -244,10 +250,14 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
         // An effect failure fails the export rather than writing a file without the item (§12). O10: a WebGPU frame waits one
         // task; a loss reported meanwhile draws it once more (WebGL2 by then), a second loss fails it (D26: never a blank frame).
         for (let again = false; ; again = true) {
-          const losses = effectsDeviceLosses(), failed = composite(ctx, draws, sources, size, 'black');
+          const losses = effectsDeviceLosses();
+          o.onDrawCheckpoint?.({ stage: 'composite-start', frame: k, redraw: again, losses, backend: effectsBackend() });
+          const failed = composite(ctx, draws, sources, size, 'black');
+          o.onDrawCheckpoint?.({ stage: 'composite-end', frame: k, redraw: again, losses: effectsDeviceLosses(), backend: effectsBackend() });
           if (failed.length) throw new ExportError(failed[0].code ?? 'CLIENT_BUG', `${failed[0].message ?? failed[0].what} (item ${failed[0].itemId})`);
           if (effectsBackend() !== 'webgpu') break;
           await nextTask();
+          o.onDrawCheckpoint?.({ stage: 'post-yield', frame: k, redraw: again, losses: effectsDeviceLosses(), backend: effectsBackend() });
           if (effectsDeviceLosses() === losses) break;
           if (again) throw new ExportError('WEBGL_UNSUPPORTED', `The GPU device was lost again while frame ${n} was redrawn.`);
         }
