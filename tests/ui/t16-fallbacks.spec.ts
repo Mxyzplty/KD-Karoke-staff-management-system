@@ -103,7 +103,10 @@ for (const f of FORMATS) {
     expect(videoFrames(run.file!)).toHaveLength(expected);
     // The picture is not black: a decoded frame from the middle of the export has some spread of luma.
     const mid = ff('ffmpeg', ['-v', 'error', '-i', run.file!, '-vf', `select=eq(n\\,${Math.floor(expected / 2)})`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], 'buffer') as Buffer;
-    expect(Math.max(...mid) - Math.min(...mid)).toBeGreaterThan(20);
+    // A loop, not Math.max(...mid): a spread of a 1080p frame (about 2.07 M bytes) overflows the stack. Starts as Math.min() / Math.max() do.
+    let lo = Infinity, hi = -Infinity;
+    for (const v of mid) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    expect(hi - lo).toBeGreaterThan(20);
     if (hasAudio) {
       if (await aacSupported(page)) { expect(r.audioCodec).toBe('aac'); expect(r.messages).not.toContain(OPUS_MESSAGE); }
       else expectOpus(run, FPS);
