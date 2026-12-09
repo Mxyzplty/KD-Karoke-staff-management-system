@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T16 W14 (plan row A11): the self-check of lane R's OT-6 export runner, parity/t16-ot6-export.ts. Five parts:
 //   (1) the arguments: parseArgs refusals (exit code 2) and checkPaths' overlap rule (--out may not hold or sit in --ref / --boxes);
+//       the store fonts are manifest-checked (a different or missing file is a usage error); a throw after the export writes
+//       report.json 'uncompared' (exit 2);
 //   (2) the pure measurements on synthetic RGBA frames: psnr, grown, captionInkBox (< 50 px: no box), nearWhite / headingMask,
 //       boxOffset, shownFrames, givenBoxes;
 //   (3) compareFrames end to end with in-memory frame sources: identical sides pass, a caption moved 6 px fails caption-box, a caption
 //       on a frame outside its window fails caption-frames, --boxes caption values (right / bottom exclusive) are used in place of
-//       the measured ones and its heading entries are not, a --ref heading outside its window fails heading-frames-ref;
-//   (4) parseEbur128 on a summary in ffmpeg's printed shape;
+//       the measured ones and its heading entries are not, a --ref heading outside its window fails heading-frames-ref, a --ref
+//       caption outside its window fails caption-frames-ref; --boxes must cover exactly the caption frames;
+//   (4) parseEbur128 on a summary in ffmpeg's printed shape; the loudness gate (true peak reported, never a runner failure);
 //   (5) ot6Document and ot6Layout from the in-repo OT-6 fixture with made-up source lengths.
 // Synthetic only: no browser, no fixture store, no stored Xapp export, no derived folder. This proves the runner is self-consistent,
 // NOT Xapp parity.
@@ -14,8 +17,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { boxOffset, captionBox, captionInkBox, checkPaths, compareFrames, givenBoxes, grown, headingMask, nearWhite, ot6Document, ot6Layout, parseArgs, parseEbur128, psnr,
-  shownFrames, UsageError, type FrameSource, type Ot6Layout } from '../parity/t16-ot6-export';
+import { boxOffset, captionBox, captionInkBox, checkBoxesCoverage, checkPaths, compareFrames, exitCodeOf, givenBoxes, grown, guarded, headingMask, loudnessFailures, nearWhite,
+  ot6Document, ot6Layout, parseArgs, parseEbur128, psnr, shownFrames, storeFontFiles, uncompared, UsageError, type FrameSource, type Ot6Layout } from '../parity/t16-ot6-export';
 import { OT6_FIXTURE } from '../parity/ot6-fade';
 
 const REPO = path.resolve(__dirname, '..');
@@ -61,6 +64,32 @@ describe('parseArgs and checkPaths', () => {
     expect(ok.ref).toBe(await realpath(ref));
     expect(ok.boxes).toBe(await realpath(boxes));
     expect(path.basename(ok.out)).toBe('out');
+  });
+  it('store fonts: a file that differs from the fixture manifest, or is missing, is a usage error naming it', async () => {
+    const store = path.join(dir, 'store');
+    await mkdir(path.join(store, 'fonts'), { recursive: true });
+    await expect(storeFontFiles(store)).rejects.toThrow(/OpenSans-Regular\.ttf cannot be used: Fixture missing: fonts\/OpenSans-Regular\.ttf/);
+    await writeFile(path.join(store, 'fonts', 'OpenSans-Regular.ttf'), 'not the manifest font');
+    await writeFile(path.join(store, 'fonts', 'OpenSans-Bold.ttf'), 'not the manifest font');
+    const error = await storeFontFiles(store).catch(e => e);
+    expect(error).toBeInstanceOf(UsageError);
+    expect((error as UsageError).exitCode).toBe(2);
+    expect((error as Error).message).toMatch(/OpenSans-Regular\.ttf cannot be used: Fixture mismatch: fonts\/OpenSans-Regular\.ttf/);
+  });
+  it('a throw after the export writes report.json with status uncompared, the export file and the error (exit 2); a stage that returns passes through', async () => {
+    const out = path.join(dir, 'report-out'), base = { version: 1, ref: 'r.mp4' };
+    await mkdir(out);
+    const partial = [{ check: 'stream', expected: 1, actual: 2 }];
+    const r = await guarded(out, base, { file: 'o/export/full.mp4', codec: 'avc1' }, partial, async () => { throw Error('Frame 7 did not decode on our side'); });
+    expect(r).toEqual({ report: { version: 1, ref: 'r.mp4', status: 'uncompared', export: { file: 'o/export/full.mp4', codec: 'avc1', error: 'Frame 7 did not decode on our side' }, failures: partial } });
+    expect(JSON.parse(await readFile(path.join(out, 'report.json'), 'utf8'))).toEqual((r as { report: unknown }).report);
+    expect(exitCodeOf((r as { report: Record<string, never> }).report)).toBe(2);
+    const routed = await guarded(out, base, {}, [], async () => { throw Error('The store-font routes were not installed on the export browser'); });
+    expect(JSON.parse(await readFile(path.join(out, 'report.json'), 'utf8'))).toMatchObject({ status: 'uncompared', export: { error: expect.stringMatching(/routes were not installed/) }, failures: [] });
+    expect('report' in routed).toBe(true);
+    expect(await guarded(out, base, {}, [], async () => 5)).toEqual({ value: 5 });
+    expect(await uncompared(out, base, { error: { code: 'EXPORT_FAILED' } })).toMatchObject({ status: 'uncompared', export: { error: { code: 'EXPORT_FAILED' } } });
+    expect([exitCodeOf({ status: 'passed' }), exitCodeOf({ status: 'failed' }), exitCodeOf({ status: 'uncompared' })]).toEqual([0, 1, 2]);
   });
 });
 
@@ -130,6 +159,7 @@ describe('the measurements', () => {
     expect(() => givenBoxes({ heading: {} }, 'b.json')).toThrow(/b\.json has no 'caption' object/);
     expect(() => givenBoxes({ caption: { x: [1, 2, 3, 4, 60] } }, 'b.json')).toThrow(/caption entry 'x'/);
     expect(() => givenBoxes({ caption: { 1: [1, 2, 3] } }, 'b.json')).toThrow(/caption entry '1'/);
+    expect(() => givenBoxes({ caption: { 1: [1, 2, 3] } }, 'b.json')).toThrow(UsageError);
   });
 });
 
@@ -182,6 +212,21 @@ describe('compareFrames with in-memory sides', () => {
     expect(r.failures.filter(f => f.check === 'heading-frames-ref').map(f => f.frame)).toEqual([6]);
     expect(r.failures.filter(f => f.check === 'heading-frames' || f.check === 'heading-box')).toEqual([]);
   });
+  it('a caption on a frame outside its window on the --ref side fails caption-frames-ref there, and one missing from a shown frame too', () => {
+    const r = compareFrames(L, source(), source({ capOn: f => f >= 7 && f <= 10 }), undefined, 5);
+    expect(r.failures.filter(f => f.check === 'caption-frames-ref').map(f => f.frame)).toEqual([6, 10]);
+    expect(r.failures.filter(f => f.check === 'caption-frames')).toEqual([]);
+  });
+  it('--boxes must give exactly the caption frames: a missing or an extra frame is a usage error that names counts, never values', () => {
+    const caption = (frames: number[]) => givenBoxes({ caption: Object.fromEntries(frames.map(f => [f, [26, 30, 50, 36, 144]])) }, 'given');
+    expect(() => checkBoxesCoverage(caption([6, 7, 8, 9]), L, '--boxes')).not.toThrow();
+    for (const [frames, message] of [[[6, 7, 9], /has 3 caption frames, 4 expected \(4\): 1 missing, 0 outside/], [[6, 7, 8, 9, 11], /has 5 caption frames, 4 expected \(4\): 0 missing, 1 outside/]] as const) {
+      const error = (() => { try { checkBoxesCoverage(caption([...frames]), L, '--boxes'); } catch (e) { return e; } })();
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as Error).message).toMatch(message);
+      expect((error as Error).message).not.toMatch(/26|30|50|36|144|11/);
+    }
+  });
   it('a side that does not decode a frame is an error, not a pass', () => {
     const short: FrameSource = list => new Map(list.filter(f => f !== 7).map(f => [f, frame(f)]));
     expect(() => compareFrames(L, source(), short, undefined, 5)).toThrow(/Frame 7 did not decode on the --ref side/);
@@ -212,6 +257,13 @@ describe('parseEbur128', () => {
   });
   it('refuses output without a summary', () => {
     expect(() => parseEbur128('[Parsed_ebur128_0 @ 0] t: 1 I: -20.0 LUFS')).toThrow(/no summary/);
+  });
+  it('the runner gates integrated loudness against --ref only: a true peak over -0.9 dBFS is reported, not a failure', () => {
+    const ok = loudnessFailures({ ours: { integratedLufs: -20, truePeakDbfs: 0.5 }, ref: { integratedLufs: -20.25, truePeakDbfs: -3 } });
+    expect(ok).toEqual({ integratedDifferenceLu: 0.25, failures: [] });
+    const off = loudnessFailures({ ours: { integratedLufs: -19.4, truePeakDbfs: 0.5 }, ref: { integratedLufs: -20, truePeakDbfs: -3 } });
+    expect(off.failures.map(f => (f as { check: string }).check)).toEqual(['loudness']);
+    expect(loudnessFailures({ ours: { integratedLufs: -Infinity, truePeakDbfs: -Infinity }, ref: { integratedLufs: -Infinity, truePeakDbfs: -Infinity } }).failures).toHaveLength(1);
   });
 });
 
@@ -251,5 +303,11 @@ describe('ot6Document and ot6Layout from the in-repo fixture', () => {
     expect(L).toMatchObject({ width: 1080, height: 1920, frames: 418, heading: { shown: [0, 149], region: { x0: 211, y0: 841, x1: 869, y1: 1079 } } });
     expect(L.captions.map(c => [c.id, c.shown])).toEqual([['c1-caption-1', [89, 145]], ['c1-caption-2', [224, 275]]]);
     expect(L.captions[0].region).toEqual({ x0: 174, y0: 1320, x1: 906, y1: 1496 });
+  });
+  it('--boxes coverage on OT-6 is caption frames 89-145 and 224-275 (57 + 52)', () => {
+    const L = ot6Layout(fx), frames = [...Array.from({ length: 57 }, (_, k) => 89 + k), ...Array.from({ length: 52 }, (_, k) => 224 + k)];
+    const given = (fs: number[]) => givenBoxes({ caption: Object.fromEntries(fs.map(f => [f, [1, 2, 3, 4, 60]])) }, 'b');
+    expect(() => checkBoxesCoverage(given(frames), L, '--boxes')).not.toThrow();
+    expect(() => checkBoxesCoverage(given(frames.slice(1)), L, '--boxes')).toThrow(/108 caption frames, 109 expected \(57 \+ 52\): 1 missing, 0 outside/);
   });
 });

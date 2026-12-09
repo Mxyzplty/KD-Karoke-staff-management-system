@@ -13,21 +13,25 @@
 //     grown 24 px; captions = the bounding rectangle of pixels with any channel >= 128 (< 50 px: no box); "Heading" = a time mask of
 //     pixels near-white (all channels >= 200) on >= 98 % of its frames 0–149, present on a frame when >= 99 % of the mask is near-white.
 //     Offset per item and frame = the largest of the four edge differences; gate ±4 px (EX-P11). Each caption's box must be on
-//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on our side (RC 5.2: the same holds on the stored file);
-//   - loudness (EX-P09, lane C ruling Q3): ffmpeg ebur128 on both files, integrated within ±0.5 LU of --ref, printed as numbers; our
-//     true peak <= −1.0 dBFS + 0.1 dB (AAC). A loudness failure with the in-repo mix row green is a fixture or mix finding.
+//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on both sides (RC l.1351: so it is on the stored file);
+//   - loudness (EX-P09, lane C ruling Q3): ffmpeg ebur128 on both files, integrated within ±0.5 LU of --ref, printed as numbers. Our
+//     true peak is reported, not gated: absolute peak and mix-relative loudness are the spec's, Xapp-relative loudness the runner's.
+//     A loudness failure with the in-repo mix row green is a fixture or mix finding.
 // --boxes <file>: lane R's per-frame boxes of the stored export ({ caption: {<frame>: [left, top, right, bottom, n]}, … }, lane R via
 // lane A 24 Nov ~02:05): frame px, left / top inclusive, right / bottom exclusive (max + 1, read as right − 1, bottom − 1), n the
 // thresholded pixel count (ignored). Only the caption entries are read: given, they are Xapp's caption boxes and the caption boxes
-// measured from --ref are compared with them as a method check. The file's heading entries are a plain per-frame threshold, the method
+// measured from --ref are compared with them as a method check; their frames must be exactly the captions' displayed frames (57 + 52
+// on OT-6), else a usage error that names counts only. The file's heading entries are a plain per-frame threshold, the method
 // RC 5.2 rejects (RC l.1352), so they are never read: Xapp's heading box is always the time-mask box measured from --ref on the heading's
 // displayed frames 0–149, and the heading must be present on 0–149 and absent from 150 on, on both sides (RC l.1340, l.1347, l.1353).
 // Privacy (RC 5.2): the file is read at its own path only; no Xapp box value is written or printed, only offsets and pass / fail.
 // Own provisional choices, not Xapp parity: caption 2's box (the fixture has no width) is the canvas width at x 0, so the line is
 // centred at 540 and unbroken, where a measured box would put it too. Fonts (lane A ruling 24 Nov 01:56): the captions' Open Sans
 // Regular is served from <store>/fonts by parity/t16-store-fonts.ts, routed on the export browser's context; no request reaches the
-// network. A store without OpenSans-Regular.ttf / OpenSans-Bold.ttf is a usage error naming the file.
-// Exit: 0 passed, 1 failed, 2 usage error or nothing compared (the export failed).
+// network. Both files are checked against the fixture manifest (size and SHA-256, g08-export.ts storeFile) before the export; a missing
+// or different file is a usage error naming the file.
+// Exit: 0 passed, 1 compared in full and failed, 2 usage error or no verdict: the export threw or failed, or the comparison threw part
+// way (its partial failures are not a verdict). Every path after the export writes report.json, status 'uncompared' with the error.
 import { spawnSync } from 'node:child_process';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -37,11 +41,11 @@ import { atomicJson, inside, resolvedDestination } from './runner';
 import { compareFacts, probeFile, storedDiffs, streamFacts } from './golden-export';
 import { decodeFrames, exportRanges, MIN_SSIM, ssim, storeFile } from './g08-export';
 import { OT6_FIXTURE } from './ot6-fade';
-import { routeStoreFonts, storeFonts } from './t16-store-fonts';
+import { routeStoreFonts, STORE_FONTS, type StoreWeight } from './t16-store-fonts';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const MIN_PSNR_DB = 30, BOX_TOLERANCE_PX = 4, LOUDNESS_TOLERANCE_LU = 0.5, MAX_TRUE_PEAK_DBFS = -1.0 + 0.1;
+export const MIN_PSNR_DB = 30, BOX_TOLERANCE_PX = 4, LOUDNESS_TOLERANCE_LU = 0.5;
 /** RC 5.2 method constants. */
 export const BOX_GROW_PX = 24, CAPTION_LEVEL = 128, CAPTION_MIN_PIXELS = 50, HEADING_LEVEL = 200, HEADING_MASK_SHARE = 0.98, HEADING_PRESENT_SHARE = 0.99;
 /** Frames decoded per ffmpeg call: 24 × 1080 × 1920 × 4 ≈ 200 MB per side. */
@@ -157,8 +161,9 @@ export function headingMask(all: Uint8Array[], shown: number[], r: Region): { bo
   const mask: number[] = [];
   for (let i = 0; i < size; i++) if (shown.length && counts[i] >= HEADING_MASK_SHARE * shown.length) mask.push(i);
   if (!mask.length) return { box: null, present: all.map(() => false), pixels: 0 };
-  const xs = mask.map(i => i % w), ys = mask.map(i => Math.floor(i / w));
-  const box = { left: r.x0 + Math.min(...xs), top: r.y0 + Math.min(...ys), right: r.x0 + Math.max(...xs), bottom: r.y0 + Math.max(...ys) };
+  let left = Infinity, top = Infinity, right = -1, bottom = -1;   // a loop, not Math.min(...): the mask can pass the spread argument limit
+  for (const i of mask) { const x = i % w, y = Math.floor(i / w); left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); }
+  const box = { left: r.x0 + left, top: r.y0 + top, right: r.x0 + right, bottom: r.y0 + bottom };
   return { box, present: all.map(m => { let on = 0; for (const i of mask) on += m[i]; return on >= HEADING_PRESENT_SHARE * mask.length; }), pixels: mask.length };
 }
 /** RC 5.2 step 5: the largest of the four edge differences. */
@@ -168,15 +173,22 @@ export const shownFrames = (d: { from: number; to: number }, fps: number): [numb
 
 /** Lane R's boxes file: per frame, [left, top, right, bottom, n], right / bottom exclusive, so the inclusive Box is right − 1,
  *  bottom − 1; n is ignored. Only 'caption' is read (its 'heading' entries are the per-frame threshold RC 5.2 rejects). Malformed
- *  caption entries are refused by name. */
+ *  caption entries are refused by name (usage errors). */
 export type GivenBoxes = { caption: Map<number, Box> };
 export function givenBoxes(json: unknown, label: string): GivenBoxes {
   const o = (json as Record<string, unknown> | null)?.caption;
-  if (!o || typeof o !== 'object' || Array.isArray(o)) throw Error(`${label} has no 'caption' object of frame → box`);
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new UsageError(`${label} has no 'caption' object of frame → box`);
   return { caption: new Map(Object.entries(o as Record<string, unknown>).map(([k, v]) => {
-    if (!/^\d+$/.test(k) || !Array.isArray(v) || v.length < 4 || !v.slice(0, 4).every(Number.isFinite)) throw Error(`${label}: caption entry '${k}' is not <frame>: [left, top, right, bottom, n]`);
+    if (!/^\d+$/.test(k) || !Array.isArray(v) || v.length < 4 || !v.slice(0, 4).every(Number.isFinite)) throw new UsageError(`${label}: caption entry '${k}' is not <frame>: [left, top, right, bottom, n]`);
     return [Number(k), { left: v[0], top: v[1], right: v[2] - 1, bottom: v[3] - 1 }];
   })) };
+}
+/** The given caption frames must be exactly the captions' displayed frames (OT-6: 57 + 52), checked before the export. The refusal
+ *  names counts only, never a frame or a box (RC 5.2 privacy). */
+export function checkBoxesCoverage(g: GivenBoxes, L: Ot6Layout, label: string) {
+  const want = new Set(L.captions.flatMap(({ shown: [a, b] }) => Array.from({ length: b - a + 1 }, (_, k) => a + k)));
+  const extra = [...g.caption.keys()].filter(f => !want.has(f)).length, missing = [...want].filter(f => !g.caption.has(f)).length;
+  if (extra || missing) throw new UsageError(`${label} has ${g.caption.size} caption frames, ${want.size} expected (${L.captions.map(c => c.shown[1] - c.shown[0] + 1).join(' + ')}): ${missing} missing, ${extra} outside the captions' displayed frames. ${USAGE}`);
 }
 
 // ---- The frame comparison (pure but for the frame sources) -----------------------------------------------------------------------
@@ -211,12 +223,13 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
   }
   const range = ([a, b]: [number, number]) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
   const items: Record<string, Json> = {};
-  // Captions: on our side a box on exactly the displayed frames; on the shown frames the offset to Xapp's box (given, else measured).
+  // Captions: on each side a box on exactly the displayed frames; on the shown frames the offset to Xapp's box (given, else measured).
   L.captions.forEach((c, k) => {
     const shown = new Set(range(c.shown)), offsets: number[] = [], method: number[] = [];
     for (let f = 0; f < L.frames; f++) {
       const mine = caps.ours[k][f], measured = caps.theirs[k][f], xapp = given ? given.caption.get(f) ?? null : measured;
-      if (!!mine !== shown.has(f)) failures.push({ check: 'caption-frames', item: c.id, frame: f, expected: shown.has(f) ? 'a box (displayed frame)' : 'no box', actual: mine ? 'a box' : 'no box' });
+      for (const [check, box] of [['caption-frames', mine], ['caption-frames-ref', measured]] as const)
+        if (!!box !== shown.has(f)) failures.push({ check, item: c.id, frame: f, expected: shown.has(f) ? 'a box (displayed frame)' : 'no box', actual: box ? 'a box' : 'no box' });
       if (!shown.has(f)) continue;
       if (given && xapp && measured) method.push(boxOffset(xapp, measured));
       if (!mine || !xapp) { if (mine) failures.push({ check: 'caption-box', item: c.id, frame: f, expected: 'a box on the --ref side', actual: 'none' }); continue; }
@@ -259,6 +272,14 @@ export function loudness(file: string) {
   if (r.status !== 0) throw Error(`ffmpeg ebur128 ${file}: ${String(r.stderr ?? r.error).slice(-400)}`);
   return parseEbur128(r.stderr);
 }
+type Loudness = ReturnType<typeof parseEbur128>;
+/** The runner's loudness gate: integrated within ±LOUDNESS_TOLERANCE_LU of --ref. True peak is reported, never a failure here: the
+ *  absolute peak gate is the spec's (ruling: absolute peak and mix-relative loudness in the spec, Xapp-relative loudness in the runner). */
+export function loudnessFailures(loud: { ours: Loudness; ref: Loudness }): { integratedDifferenceLu: number; failures: Json[] } {
+  const dI = loud.ours.integratedLufs - loud.ref.integratedLufs;
+  return { integratedDifferenceLu: dI, failures: Math.abs(dI) <= LOUDNESS_TOLERANCE_LU ? []
+    : [{ check: 'loudness', expected: `|ours − ref| <= ${LOUDNESS_TOLERANCE_LU} LU`, actual: dI, note: 'a fixture or mix finding if the in-repo mix row is green (lane C ruling Q3)' }] };
+}
 
 // ---- The run ------------------------------------------------------------------------------------------------------------------
 const sourceMsOf = (file: string) => {
@@ -266,62 +287,95 @@ const sourceMsOf = (file: string) => {
   if (r.status !== 0) throw Error(`ffprobe ${file}: ${String(r.stderr)}`);
   return Math.round(Number(String(r.stdout).trim()) * 1000);
 };
-export async function runOt6Export(a: Ot6Args) {
+/** The store's Open Sans files, each checked against the fixture manifest (size and SHA-256, storeFile; manifestFiles maps the Fonts
+ *  section to fonts/). No store, a missing file or a different file is a usage error naming the file. */
+export async function storeFontFiles(store: string | undefined): Promise<Record<StoreWeight, string>> {
+  const files = {} as Record<StoreWeight, string>;
+  for (const [w, name] of Object.entries(STORE_FONTS) as [StoreWeight, string][]) {
+    try { files[w] = (await storeFile(`fonts/${name}`, store)).file; }
+    catch (e) { throw new UsageError(`The fixture store's ${name} cannot be used: ${e instanceof Error ? e.message : String(e)} (the captions' font is served from <store>/fonts, checked against the fixture manifest; never the network). ${USAGE}`); }
+  }
+  return files;
+}
+export type Ot6Report = Record<string, Json>;
+/** Runs one stage after the export is under way. A throw writes report.json { status 'uncompared', export: { ...exp, error }, failures:
+ *  `partial` } and returns it as `report` (exit 2: the failures found before the throw are kept but are not a verdict). */
+export async function guarded<T>(out: string, base: Ot6Report, exp: Ot6Report, partial: Json[], stage: () => Promise<T>): Promise<{ value: T } | { report: Ot6Report }> {
+  try { return { value: await stage() }; }
+  catch (e) { return { report: await uncompared(out, base, { ...exp, error: e instanceof Error ? e.message : String(e) }, partial) }; }
+}
+export async function uncompared(out: string, base: Ot6Report, exp: Ot6Report, failures: Json[] = []): Promise<Ot6Report> {
+  const report = { ...base, status: 'uncompared', export: exp, failures };
+  await atomicJson(out, 'report.json', report);
+  return report;
+}
+/** 0 passed, 1 compared in full and failed, 2 no verdict. */
+export const exitCodeOf = (r: Ot6Report) => r.status === 'passed' ? 0 : r.status === 'failed' ? 1 : 2;
+export async function runOt6Export(a: Ot6Args): Promise<Ot6Report> {
   const p = await checkPaths(a), fx = JSON.parse(await readFile(path.join(REPO, OT6_FIXTURE), 'utf8')) as Fx, L = ot6Layout(fx);
-  const store = a.store ?? process.env.CUTFRAME_FIXTURES, fonts = storeFonts(store);
-  if (fonts.missing.length) throw new UsageError(`The fixture store's Open Sans is missing: ${fonts.missing.join(', ')} (the captions' font is served from <store>/fonts, never the network). ${USAGE}`);
+  const store = a.store ?? process.env.CUTFRAME_FIXTURES, fontFiles = await storeFontFiles(store);
   const files = { speech: await storeFile('corpus/tos-speech-45s.mp4', store), action: await storeFile('corpus/tos-action-30s.mp4', store), music: await storeFile('corpus/tos-credits-music-40s.mp4', store) };
   const doc = ot6Document(fx, { speech: sourceMsOf(files.speech.file), action: sourceMsOf(files.action.file), music: sourceMsOf(files.music.file) });
-  const given = p.boxes ? givenBoxes(JSON.parse(await readFile(p.boxes, 'utf8')), '--boxes') : undefined;
+  let given: GivenBoxes | undefined;
+  if (p.boxes) {
+    let json: unknown;
+    try { json = JSON.parse(await readFile(p.boxes, 'utf8')); } catch { throw new UsageError(`--boxes ${p.boxes} is not JSON. ${USAGE}`); }
+    given = givenBoxes(json, '--boxes');
+    checkBoxesCoverage(given, L, '--boxes');
+  }
   const theirs = streamFacts(probeFile(p.ref), '--ref'), served = { '400': 0, '700': 0 };
-  const base = { version: 1, check: 'OT-6 full export against the stored Xapp export (A11, A15 on OT-6; EX-P01, P04, P05, P09, P11)', ref: p.ref, boxes: p.boxes ? 'captions given (--boxes); heading measured from --ref' : 'measured from --ref',
-    media: Object.entries(files).map(([name, f]) => ({ name, ...f })) as unknown as Json, gates: { minSsim: MIN_SSIM, minPsnrDb: MIN_PSNR_DB, boxTolerancePx: BOX_TOLERANCE_PX, loudnessToleranceLu: LOUDNESS_TOLERANCE_LU, maxTruePeakDbfs: MAX_TRUE_PEAK_DBFS },
-    choices: { caption2Box: captionBox(fx, fx.items.find(x => x.id === 'c1-caption-2')), captionFont: 'OpenSans-Regular from the fixture store (routed; never the network)' } as unknown as Json,
-    fonts: { files: fonts.files, servedFromStore: served } as unknown as Json };
+  const base: Ot6Report = { version: 1, check: 'OT-6 full export against the stored Xapp export (A11, A15 on OT-6; EX-P01, P04, P05, P09, P11)', ref: p.ref, boxes: p.boxes ? 'captions given (--boxes); heading measured from --ref' : 'measured from --ref',
+    media: Object.entries(files).map(([name, f]) => ({ name, ...f })) as unknown as Json, gates: { minSsim: MIN_SSIM, minPsnrDb: MIN_PSNR_DB, boxTolerancePx: BOX_TOLERANCE_PX, loudnessToleranceLu: LOUDNESS_TOLERANCE_LU },
+    choices: { caption2Box: captionBox(fx, fx.items.find(x => x.id === 'c1-caption-2')), captionFont: 'OpenSans-Regular from the fixture store (manifest-checked, routed; never the network)' } as unknown as Json,
+    fonts: { files: fontFiles, servedFromStore: served } as unknown as Json };
   if (theirs.video.width !== L.width || theirs.video.height !== L.height) throw new UsageError(`--ref is ${theirs.video.width} x ${theirs.video.height}, not the OT-6 canvas ${L.width} x ${L.height}`);
   // exportRanges launches its own persistent context and takes no hook, so its launch is wrapped for this one call: the store-font
   // routes go on the context before its first page loads. `routed` proves the wrap reached exportRanges' browser.
-  const { chromium } = await import('@playwright/test'), launch = chromium.launchPersistentContext;
-  let routed = false as boolean, runs: Awaited<ReturnType<typeof exportRanges>>;
-  chromium.launchPersistentContext = async (...args: Parameters<typeof launch>) => { const c = await launch.call(chromium, ...args); await routeStoreFonts(c, fonts.files, served); routed = true; return c; };
-  try {
-    runs = await exportRanges(doc, { speech: files.speech.file, action: files.action.file, music: files.music.file }, [[0, L.frames - 1]], p.out, { port: a.port, title: 'OT-6 export', full: true, persistent: true });
-  } finally { chromium.launchPersistentContext = launch; }
-  if (!routed) throw Error('The store-font routes were not installed on the export browser (no persistent context was launched through @playwright/test chromium); nothing was compared');
-  const [run] = runs;
-  if (!run.file) {
-    const report = { ...base, status: 'uncompared', export: { error: run.error ?? null }, failures: [] };
+  const exported = await guarded(p.out, base, {}, [], async () => {
+    const { chromium } = await import('@playwright/test'), launch = chromium.launchPersistentContext;
+    let routed = false as boolean, runs: Awaited<ReturnType<typeof exportRanges>>;
+    chromium.launchPersistentContext = async (...args: Parameters<typeof launch>) => { const c = await launch.call(chromium, ...args); await routeStoreFonts(c, fontFiles, served); routed = true; return c; };
+    try {
+      runs = await exportRanges(doc, { speech: files.speech.file, action: files.action.file, music: files.music.file }, [[0, L.frames - 1]], p.out, { port: a.port, title: 'OT-6 export', full: true, persistent: true });
+    } finally { chromium.launchPersistentContext = launch; }
+    if (!routed) throw Error('The store-font routes were not installed on the export browser (no persistent context was launched through @playwright/test chromium); nothing was compared');
+    return runs[0];
+  });
+  if ('report' in exported) return exported.report;
+  const run = exported.value;
+  if (!run.file) return uncompared(p.out, base, { error: run.error ?? null });
+  const file = run.file, failures: Json[] = [];
+  const compared = await guarded(p.out, base, { file, codec: run.codec ?? null }, failures, async () => {
+    const ours = streamFacts(probeFile(file), 'our export'), factDiffs = storedDiffs(theirs, ours), avFails = compareFacts(theirs, ours).slice(factDiffs.length);
+    failures.push(...[...factDiffs, ...avFails].map(d => ({ check: 'stream', ...d }) as unknown as Json));
+    if (!served['400']) failures.push({ check: 'fonts', expected: 'OpenSans-Regular.ttf served from the store for the captions', actual: 'not requested' });
+    if (ours.video.frames !== L.frames) failures.push({ check: 'frames', expected: L.frames, actual: ours.video.frames });
+    const n = Math.min(L.frames, ours.video.frames, theirs.video.frames);
+    const frames = compareFrames({ ...L, frames: n }, fileFrames(file, L.width, L.height), fileFrames(p.ref, L.width, L.height), given);
+    failures.push(...frames.failures as unknown as Json[]);
+    const loud = { ours: loudness(file), ref: loudness(p.ref) }, gate = loudnessFailures(loud);
+    failures.push(...gate.failures);
+    const report: Ot6Report = { ...base, status: failures.length ? 'failed' : 'passed', ours: { file, codec: run.codec ?? null }, framesCompared: n,
+      facts: { ref: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length, avRuleFailures: avFails.length },
+      loudness: { ...loud, integratedDifferenceLu: gate.integratedDifferenceLu, truePeak: 'reported, not gated here (the spec gates absolute peak)' } as unknown as Json,
+      lowestSsim: frames.lowestSsim, lowestPsnrDb: frames.lowestPsnrDb, items: frames.items, failures, rows: frames.rows as unknown as Json };
     await atomicJson(p.out, 'report.json', report);
     return report;
-  }
-  const ours = streamFacts(probeFile(run.file), 'our export'), factDiffs = storedDiffs(theirs, ours), avFails = compareFacts(theirs, ours).slice(factDiffs.length);
-  const failures: Json[] = [...factDiffs, ...avFails].map(d => ({ check: 'stream', ...d }) as unknown as Json);
-  if (!served['400']) failures.push({ check: 'fonts', expected: 'OpenSans-Regular.ttf served from the store for the captions', actual: 'not requested' });
-  if (ours.video.frames !== L.frames) failures.push({ check: 'frames', expected: L.frames, actual: ours.video.frames });
-  const n = Math.min(L.frames, ours.video.frames, theirs.video.frames);
-  const frames = compareFrames({ ...L, frames: n }, fileFrames(run.file, L.width, L.height), fileFrames(p.ref, L.width, L.height), given);
-  failures.push(...frames.failures as unknown as Json[]);
-  const loud = { ours: loudness(run.file), ref: loudness(p.ref) }, dI = loud.ours.integratedLufs - loud.ref.integratedLufs;
-  if (!(Math.abs(dI) <= LOUDNESS_TOLERANCE_LU)) failures.push({ check: 'loudness', expected: `|ours − ref| <= ${LOUDNESS_TOLERANCE_LU} LU`, actual: dI, note: 'a fixture or mix finding if the in-repo mix row is green (lane C ruling Q3)' });
-  if (!(loud.ours.truePeakDbfs <= MAX_TRUE_PEAK_DBFS)) failures.push({ check: 'true-peak', expected: `<= ${MAX_TRUE_PEAK_DBFS} dBFS`, actual: loud.ours.truePeakDbfs });
-  const report = { ...base, status: failures.length ? 'failed' : 'passed', ours: { file: run.file, codec: run.codec ?? null }, framesCompared: n,
-    facts: { ref: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length, avRuleFailures: avFails.length },
-    loudness: { ...loud, integratedDifferenceLu: dI } as unknown as Json, lowestSsim: frames.lowestSsim, lowestPsnrDb: frames.lowestPsnrDb, items: frames.items, failures, rows: frames.rows as unknown as Json };
-  await atomicJson(p.out, 'report.json', report);
-  return report;
+  });
+  return 'report' in compared ? compared.report : compared.value;
 }
 
 async function main() {
-  const report = await runOt6Export(parseArgs(process.argv.slice(2)));
-  const r = report as Record<string, any>;
+  const r = await runOt6Export(parseArgs(process.argv.slice(2))) as Record<string, any>;
   console.log(`OT-6 export: ${r.status}`);
   if (r.status !== 'uncompared') {
     console.log(`frames ${r.framesCompared}; lowest SSIM ${r.lowestSsim.toFixed(4)} (gate ${MIN_SSIM}); lowest PSNR ${r.lowestPsnrDb === null ? 'identical' : `${r.lowestPsnrDb.toFixed(2)} dB`} (gate ${MIN_PSNR_DB})`);
     for (const [id, it] of Object.entries(r.items as Record<string, any>)) console.log(`${id}: max box offset ${it.maxOffsetPx ?? 'none'} px over ${it.scoredFrames} frames (gate ${BOX_TOLERANCE_PX})${it.methodCheckMaxOffsetPx !== undefined ? `; --boxes vs measured ${it.methodCheckMaxOffsetPx ?? 'none'} px` : ''}`);
-    console.log(`loudness: ours ${r.loudness.ours.integratedLufs} LUFS, ref ${r.loudness.ref.integratedLufs} LUFS, difference ${r.loudness.integratedDifferenceLu.toFixed(2)} LU (gate ±${LOUDNESS_TOLERANCE_LU}); our true peak ${r.loudness.ours.truePeakDbfs} dBFS`);
+    console.log(`loudness: ours ${r.loudness.ours.integratedLufs} LUFS, ref ${r.loudness.ref.integratedLufs} LUFS, difference ${r.loudness.integratedDifferenceLu.toFixed(2)} LU (gate ±${LOUDNESS_TOLERANCE_LU}); our true peak ${r.loudness.ours.truePeakDbfs} dBFS (reported, not gated: the spec gates it)`);
     console.log(`stream facts differing: ${r.facts.differ}; A/V rule failures: ${r.facts.avRuleFailures}; failures in all: ${r.failures.length}`);
-  } else console.log(`the export failed: ${JSON.stringify(r.export.error)}`);
+  } else console.log(`no verdict${r.export.file ? ` (export ${r.export.file}; ${r.failures.length} failures found before the error)` : ''}: ${JSON.stringify(r.export.error)}`);
   console.log(`report: ${path.join(path.resolve(parseArgs(process.argv.slice(2)).out), 'report.json')}`);
-  process.exitCode = r.status === 'passed' ? 0 : r.status === 'uncompared' ? 2 : 1;
+  process.exitCode = exitCodeOf(r);
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(e => { console.error(e instanceof Error ? e.message : e); process.exitCode = e instanceof UsageError ? 2 : 1; });
+// A throw that reaches here came before the export (paths, store, media, --ref probe): nothing was compared, exit 2.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(e => { console.error(e instanceof Error ? e.message : e); process.exitCode = 2; });

@@ -13,7 +13,8 @@ export const STORE_FONTS = { '400': 'OpenSans-Regular.ttf', '700': 'OpenSans-Bol
 export type StoreWeight = keyof typeof STORE_FONTS;
 const WEIGHTS = Object.keys(STORE_FONTS) as StoreWeight[], GSTATIC = 'https://fonts.gstatic.com/t16/', CORS = { 'access-control-allow-origin': '*' };
 
-/** The store's Open Sans files, and those missing (no store: every file is missing). */
+/** The store's Open Sans files, and those missing (no store: every file is missing). Existence only: the spec's skip check (it draws no
+ *  Open Sans). The OT-6 runner hash-checks both files against the fixture manifest instead (t16-ot6-export.ts storeFontFiles). */
 export function storeFonts(store: string | undefined): { files: Record<StoreWeight, string>; missing: string[] } {
   const files = Object.fromEntries(WEIGHTS.map(w => [w, store ? path.join(store, 'fonts', STORE_FONTS[w]) : `<no fixture store>/fonts/${STORE_FONTS[w]}`])) as Record<StoreWeight, string>;
   return { files, missing: WEIGHTS.map(w => files[w]).filter(f => !store || !existsSync(f)) };
