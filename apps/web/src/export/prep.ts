@@ -114,14 +114,15 @@ export async function precheck(store: ProjectStore, doc: ProjectDocument): Promi
   const unresolved = items.filter(i => !assets.has(String(i.metadata?.assetId ?? '')));
   if (unresolved.length) throw new ExportError('UNRESOLVED_MEDIA', `Reconnect or re-add the media for ${names(unresolved.map(i => String(i.details?.name ?? i.id)))} before exporting.`, { itemIds: unresolved.map(i => i.id) });
   const used = [...new Set(items.map(i => String(i.metadata!.assetId)))].map(id => assets.get(id)!);
-  const missing: string[] = [], unreadable: string[] = [];
+  const missing: Asset[] = [], unreadable: string[] = [];
   for (const a of used) {
     try { await store.media.read(a.id); }
-    catch (e) { ((e as { code?: string }).code === 'WORKSPACE_FILE_MISSING' || (e as { name?: string }).name === 'NotFoundError' ? missing : unreadable).push(a.name); }
+    catch (e) { if ((e as { code?: string }).code === 'WORKSPACE_FILE_MISSING' || (e as { name?: string }).name === 'NotFoundError') missing.push(a); else unreadable.push(a.name); }
   }
   if (unreadable.length) throw new ExportError('LOCAL_STORAGE_UNAVAILABLE', `Browser storage could not read ${names(unreadable)}. Reopen the project and retry before relinking these files.`);
-  if (missing.length) throw new ExportError('MISSING_LOCAL_FILES', `MISSING_LOCAL_FILES: ${names(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on this device — re-add ${missing.length === 1 ? 'it' : 'them'} and export again.`);
+  // The data, one entry per asset: the relink dialog's asset ids and names, the uploading notice's count (T16 W10 A, B).
+  if (missing.length) throw new ExportError('MISSING_LOCAL_FILES', `MISSING_LOCAL_FILES: ${names(missing.map(a => a.name))} ${missing.length === 1 ? "isn't" : "aren't"} on this device — re-add ${missing.length === 1 ? 'it' : 'them'} and export again.`, { assetIds: missing.map(a => a.id), names: missing.map(a => a.name) });
   const uploading = used.filter(a => a.processing_status === 'uploading');
-  if (uploading.length) throw new ExportError('ASSETS_STILL_UPLOADING', `SYNCING_ASSETS: ${names(uploading.map(a => a.name))}`);
+  if (uploading.length) throw new ExportError('ASSETS_STILL_UPLOADING', `SYNCING_ASSETS: ${names(uploading.map(a => a.name))}`, { names: uploading.map(a => a.name) });
   return assets;
 }

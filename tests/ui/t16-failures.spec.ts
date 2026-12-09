@@ -220,7 +220,7 @@ async function expectDialog(page: Page, code: string, shown = textOf(code)) {
 /** The stored name of an asset (the precheck names files by it). */
 const assetName = (page: Page, id: string) => page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); return (await projectStore.library()).assets.find((a: { id: string }) => a.id === id)!.name as string; }, id);
 /** open() returns a name the dialog must not show: the precheck dialogs show the fixed §12 row text, with no names (EC §12 l.319,
- *  l.320, l.323; lane A 08:21, pick 3; lane R a5). MISSING_LOCAL_FILES keeps this dialog until the relink dialog lands (lane A, D). */
+ *  l.320, l.323; lane A 08:21, pick 3; lane R a5). MISSING_LOCAL_FILES opens the relink dialog instead (its own test below). */
 const cases: { code: string; name: string; open: (page: Page) => Promise<string | void> }[] = [
   { code: 'LOCAL_STORAGE_UNAVAILABLE', name: 'R2: store.media.read of the live store throws a plain Error (stubbed after the editor opened); the row text, no file name', open: async page => {
     const { assets } = await imageProject(page);
@@ -230,15 +230,6 @@ const cases: { code: string; name: string; open: (page: Page) => Promise<string 
   { code: 'UNRESOLVED_MEDIA', name: 'R2: an image item that was never linked to an asset; the row text, no item name', open: async page => {
     await openEditor(page, imageDoc(2000, 30), 'T16 unresolved');
     return 'for img'; // mkDoc names an item by its id (t16a-support.ts)
-  } },
-  { code: 'MISSING_LOCAL_FILES', name: 'R2: the OPFS file of the used asset is removed after the editor opened; the row text, no file name', open: async page => {
-    const { assets } = await imageProject(page), file = await assetName(page, assets.img);
-    await page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); await projectStore.media.remove('asset', id); }, assets.img);
-    return file;
-  } },
-  { code: 'ASSETS_STILL_UPLOADING', name: 'R6: the used asset\'s processing_status is "uploading"', open: async page => {
-    const { assets } = await imageProject(page);
-    await page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); await projectStore.updateAsset(id, (a: object) => ({ ...a, processing_status: 'uploading' })); }, assets.img);
   } },
   { code: 'UNSUPPORTED_INPUT', name: 'R7: a "video" whose bytes no demuxer reads (the real audio stage meets it first and keeps the code)', open: async page => { await videoProject(page, notAVideo()); } },
   { code: 'DECODE_ERROR', name: 'R7: an MP4 with a good index and noise for sample data fails in WebCodecs and again in WASM', open: async page => { await videoProject(page, brokenData(), 2000); } },
@@ -251,6 +242,34 @@ for (const c of cases) {
     if (name) await expect(failedOf(page)).not.toContainText(name);
   });
 }
+
+test('W10 A MISSING_LOCAL_FILES: the OPFS file of the used asset is removed after the editor opened; the relink dialog (no "Export failed") names it, 1 of 1; Locate file with the same original closes it and starts nothing; the next export succeeds (lane A 08:21; lane R a5; own words)', async ({ page }) => {
+  const { assets } = await imageProject(page), file = await assetName(page, assets.img);
+  await page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); await projectStore.media.remove('asset', id); }, assets.img);
+  await pressExport(page);
+  const relink = page.getByRole('dialog', { name: 'Relink missing file' });
+  await expect(relink).toBeVisible({ timeout: 90_000 }); await expect(failedOf(page)).toHaveCount(0);
+  await expect(relink.getByTestId('relink-name')).toHaveText(file); await expect(relink).toContainText('File 1 of 1');
+  await expect(relink.getByRole('button', { name: 'Skip', exact: true })).toHaveCount(1);
+  const chooser = page.waitForEvent('filechooser');
+  await relink.getByRole('button', { name: 'Locate file', exact: true }).click();
+  await (await chooser).setFiles(media('pattern.png'));
+  await expect(relink).toHaveCount(0, { timeout: 30_000 });
+  await expect(barOf(page)).toHaveCount(0); await expect(successOf(page)).toHaveCount(0); await expect(failedOf(page)).toHaveCount(0); // no automatic retry
+  await pressExport(page);
+  await expect(successOf(page)).toBeVisible({ timeout: 90_000 }); // relinked: the export reads the file again
+});
+
+test('R6 ASSETS_STILL_UPLOADING: the used asset\'s processing_status is "uploading"; no "Export failed" dialog, an 8000 ms notice with the count and the name, and no automatic retry (lane A 08:21, B; own words)', async ({ page }) => {
+  const { assets } = await imageProject(page), file = await assetName(page, assets.img);
+  await page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); await projectStore.updateAsset(id, (a: object) => ({ ...a, processing_status: 'uploading' })); }, assets.img);
+  await pressExport(page);
+  const notice = page.getByText(`1 clip is still uploading: ${file}. Export again once it has finished uploading.`, { exact: true });
+  await expect(notice).toBeVisible({ timeout: 90_000 });
+  await expect(failedOf(page)).toHaveCount(0); await expect(barOf(page)).toHaveCount(0);
+  await expect(notice).toHaveCount(0, { timeout: 12_000 }); // dismissed after 8000 ms
+  await expect(barOf(page)).toHaveCount(0); await expect(successOf(page)).toHaveCount(0); // nothing started again
+});
 
 test('R2 SUPERSEDED: a second export of the project started while the first runs ends the first as SUPERSEDED, which opens no "Export failed" dialog and no notice (EC §12 table: user_error, retry; no dialog)', async ({ page }) => {
   await imageProject(page);

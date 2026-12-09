@@ -4,11 +4,18 @@ import type { ReactNode } from 'react';
 import { create } from 'zustand';
 import { storageError, StoreError } from './store/model';
 type Notice = { id: number; text: string };
-const useNotices = create<{ notices: Notice[]; add: (text: string) => void; dismiss: (id: number) => void }>(set => ({
-  notices: [], add: text => set(s => ({ notices: [...s.notices.slice(-4), { id: Date.now() + Math.random(), text }] })),
-  dismiss: id => set(s => ({ notices: s.notices.filter(n => n.id !== id) })),
+/** The timers of notices added with ms; a manual dismiss clears its timer. */
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
+const useNotices = create<{ notices: Notice[]; add: (text: string, ms?: number) => void; dismiss: (id: number) => void }>((set, get) => ({
+  notices: [], add: (text, ms) => {
+    const id = Date.now() + Math.random();
+    set(s => ({ notices: [...s.notices.slice(-4), { id, text }] }));
+    if (ms !== undefined) timers.set(id, setTimeout(() => get().dismiss(id), ms));
+  },
+  dismiss: id => { clearTimeout(timers.get(id)); timers.delete(id); set(s => ({ notices: s.notices.filter(n => n.id !== id) })); },
 }));
-export const notify = (text: string) => useNotices.getState().add(text);
+/** With ms, the notice is dismissed after ms (T16 W10); without it, it stays until dismissed. */
+export const notify = (text: string, { ms }: { ms?: number } = {}) => useNotices.getState().add(text, ms);
 export function reportError(error: unknown) { const e = storageError(error); notify(`${e instanceof StoreError ? `${e.code}: ` : ''}${e.message}`); }
 export const unavailable = (feature: string, owner: string) => notify(`${feature} is not yet implemented (${owner}).`);
 export function Notifications() {

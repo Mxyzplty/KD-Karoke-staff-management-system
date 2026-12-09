@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// T16 W10 F: STORAGE_QUOTA and OUTPUT_STREAM_FAILED add storage advice to the failure dialog: the export's estimated size and twice it
+// (apps/web/src/editor/export-job.tsx storageEstimate, sizeText, storageAdvice). The dialog is rendered to static HTML. Oracles:
+//   "lane A (08:3x)" = (b) ruling, from lane R's stored client (RC 12.1 at 6462012): estimate = round((bitrate / 8) × (durationMs / 1000))
+//                      bytes; at 1 GB and up it is GB to 1 decimal, below that rounded MB with a 1 MB minimum; with no valid estimate the
+//                      advice is generic. Our own words, Xapp's numbers and formatting (clean room).
+//   "D26 (W10)"      = 1 MB = 10^6 bytes, 1 GB = 10^9 (as export/settings.ts estimateMB); the export's duration is the range's, or the
+//                      document's; the advice is its own line under the §12 text, which stays as it is.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { ExportStatus } from '../apps/web/src/export';
+
+vi.mock('react', async importOriginal => ({ ...(await importOriginal<typeof import('react')>()), useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
+const exportApi = vi.hoisted(() => ({ awaitExport: vi.fn(), cancelExport: vi.fn(), startExport: vi.fn() }));
+vi.mock('../apps/web/src/export', () => exportApi);
+vi.mock('../apps/web/src/export/output', async importOriginal => ({ ...(await importOriginal<typeof import('../apps/web/src/export/output')>()), chooseOutput: async () => ({ abandoned: false, handle: null }) }));
+
+import { ExportFailed, launchExport, sizeText, storageEstimate, trackExport } from '../apps/web/src/editor/export-job';
+import { ExportError, classifyExportError } from '../apps/web/src/export/errors';
+
+const ENTITIES: Record<string, string> = { '&#x27;': "'", '&quot;': '"', '&lt;': '<', '&gt;': '>', '&amp;': '&' };
+const text = (html: string) => html.replace(/<[^>]*>/g, '\u0001').split('\u0001').filter(Boolean).map(s => s.replace(/&#x27;|&quot;|&lt;|&gt;|&amp;/g, e => ENTITIES[e]));
+const html = () => renderToStaticMarkup(createElement(ExportFailed));
+const advice = () => /data-testid="export-storage-advice"[^>]*>([^<]*)</.exec(html())?.[1].replace(/&#x27;/g, "'") ?? null;
+const flush = () => new Promise(r => setTimeout(r, 0));
+const settles = new Map<string, (s: ExportStatus) => void>();
+const end = async (id: string, code: string) => { settles.get(id)!({ status: 'failed', error: classifyExportError(new ExportError(code, `${code}: x`)) } as ExportStatus); await flush(); };
+const WITH = (e: string, twice: string) => `This video needs about ${e}. Free at least ${twice} of disk space, then export again.`;
+const GENERIC = 'Free some disk space, then export again.';
+
+beforeEach(() => {
+  vi.stubGlobal('addEventListener', () => undefined); vi.stubGlobal('removeEventListener', () => undefined);
+  for (const f of Object.values(exportApi)) f.mockReset();
+  exportApi.awaitExport.mockImplementation((id: string) => new Promise<ExportStatus>(r => { settles.set(id, r); }));
+});
+afterEach(async () => {
+  trackExport('reset').start('reset'); await end('reset', 'USER_CANCELLED');
+  vi.unstubAllGlobals();
+});
+
+describe('the estimate (lane A 08:3x)', () => {
+  it('round((bitrate / 8) × (durationMs / 1000)) bytes', () => {
+    expect(storageEstimate(8_000_000, 10_000)).toBe(10_000_000);
+    expect(storageEstimate(1000, 1500)).toBe(188); // 187.5 rounds up
+    expect(storageEstimate(5_000_000, 2500)).toBe(1_562_500);
+  });
+  it('no valid estimate without a positive, finite bitrate and duration', () => {
+    for (const [b, d] of [[undefined, 1000], [0, 1000], [-1, 1000], [NaN, 1000], [Infinity, 1000], [8e6, 0], [8e6, -5], [8e6, NaN], [8e6, undefined]] as const) expect(storageEstimate(b, d), `${b}, ${d}`).toBeNull();
+  });
+});
+describe('the sizes (lane A 08:3x; D26 W10: 10^6, 10^9)', () => {
+  it('at 1 GB and up: GB to 1 decimal', () => {
+    expect(sizeText(1_000_000_000)).toBe('1.0 GB'); expect(sizeText(1_240_000_000)).toBe('1.2 GB'); expect(sizeText(12_960_000_000)).toBe('13.0 GB');
+  });
+  it('below 1 GB: rounded MB, 1 MB at least', () => {
+    expect(sizeText(2_600_000)).toBe('3 MB'); expect(sizeText(400_000)).toBe('1 MB'); expect(sizeText(1)).toBe('1 MB'); expect(sizeText(999_400_000)).toBe('999 MB');
+  });
+});
+describe('the failure dialog adds the advice (lane A 08:3x)', () => {
+  for (const code of ['STORAGE_QUOTA', 'OUTPUT_STREAM_FAILED']) {
+    it(`${code}: the estimate and twice it, under the §12 text`, async () => {
+      trackExport('User', () => undefined, { estimate: 600_000_000 }).start(`s-${code}`); await end(`s-${code}`, code);
+      expect(advice()).toBe(WITH('600 MB', '1.2 GB'));
+      expect(text(html())).toContain(classifyExportError(new ExportError(code, 'x')).message);
+    });
+    it(`${code}: generic advice with no valid estimate`, async () => {
+      trackExport('Agent', undefined, { modal: false }).start(`g-${code}`); await end(`g-${code}`, code);
+      expect(advice()).toBe(GENERIC);
+    });
+  }
+  it('other codes get no storage advice', async () => {
+    trackExport('User', () => undefined, { estimate: 600_000_000 }).start('o-1'); await end('o-1', 'ENCODE_ERROR');
+    expect(html()).toContain('Export failed'); expect(advice()).toBeNull();
+  });
+  it('a UI export passes its own estimate: the document duration, or the range\'s, and its bitrate', async () => {
+    exportApi.startExport.mockReturnValueOnce('l-1');
+    await launchExport({ store: {} as never, doc: { duration: 10_000 } as never, title: 'User', bitrate: 8_000_000 }, { estimate: 0, suggestedName: 'x.mp4' });
+    await end('l-1', 'STORAGE_QUOTA'); expect(advice()).toBe(WITH('10 MB', '20 MB'));
+    exportApi.startExport.mockReturnValueOnce('l-2');
+    await launchExport({ store: {} as never, doc: { duration: 10_000 } as never, title: 'User', bitrate: 8_000_000, range: { startS: 1, endS: 3.5 } }, { estimate: 0, suggestedName: 'x.mp4' });
+    await end('l-2', 'OUTPUT_STREAM_FAILED'); expect(advice()).toBe(WITH('3 MB', '5 MB'));
+    exportApi.startExport.mockReturnValueOnce('l-3');
+    await launchExport({ store: {} as never, doc: { duration: 10_000 } as never, title: 'User' }, { estimate: 0, suggestedName: 'x.mp4' });
+    await end('l-3', 'STORAGE_QUOTA'); expect(advice()).toBe(GENERIC);
+  });
+});

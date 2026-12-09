@@ -51,7 +51,8 @@ export const EXPORT_FAILURES: Row[] = [
 ];
 const UNKNOWN: Row = { code: 'UNKNOWN', category: 'unknown', kind: 'our_bug', text: 'The reason for this failure is not recognised yet. It has been logged and a person will look at it.' };
 
-export type ExportFailure = { code: string; category: ExportCategory; kind: ExportKind; message: string; detail: string };
+/** data: the ExportError's data (the precheck's asset ids and names), only when it has some. */
+export type ExportFailure = { code: string; category: ExportCategory; kind: ExportKind; message: string; detail: string; data?: Record<string, unknown> };
 /** An export error with a known code (prechecks, timing, sinks); `detail` is the specific text (file names, issues). */
 export class ExportError extends StoreError {
   constructor(code: string, public detail: string, public data?: Record<string, unknown>) {
@@ -63,9 +64,9 @@ const OOM = EXPORT_FAILURES.findIndex(r => r.code === 'OOM');
 /** A known code wins over every row's text, except that OOM's engine texts win over a code ranked after OOM (the table's
  *  order already gave them that); a missing or unknown code: the first row whose text matches, in the table's order. */
 export function classifyExportError(error: unknown): ExportFailure {
-  const e = error as { code?: unknown; name?: unknown; message?: unknown } | null, code = typeof e?.code === 'string' ? e.code : '';
+  const e = error as { code?: unknown; name?: unknown; message?: unknown; data?: Record<string, unknown> } | null, code = typeof e?.code === 'string' ? e.code : '';
   const name = typeof e?.name === 'string' ? e.name : '', text = typeof e?.message === 'string' ? e.message : String(error);
   const i = EXPORT_FAILURES.findIndex(r => r.code === code);
   const row = i < 0 ? EXPORT_FAILURES.find(r => r.match?.(name, text)) ?? UNKNOWN : EXPORT_FAILURES[i > OOM && EXPORT_FAILURES[OOM].match!(name, text) ? OOM : i];
-  return { code: row.code, category: row.category, kind: row.kind, message: row.text, detail: text };
+  return { code: row.code, category: row.category, kind: row.kind, message: row.text, detail: text, ...(error instanceof ExportError && error.data ? { data: error.data } : {}) };
 }

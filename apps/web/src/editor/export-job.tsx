@@ -10,15 +10,20 @@ import type { ExportOptions, ExportResult, Progress } from '../export';
 import { STEP_LABELS, durationLabel, etaLabel, exportSteps, sizeLabel, stepStates, topBarLabel, userMessages } from '../export/job';
 import { canRetryToFile, chooseOutput } from '../export/output';
 import { holdExport, unholdExport } from '../export/sinks';
-import { Dialog } from '../ui';
+import { relinkOriginal } from '../media/ingest';
+import { useFilePick } from '../media-ui';
+import { projectStore } from '../store/database';
+import { Dialog, notify } from '../ui';
 
 type Job = { id: string; title: string; progress: Progress | null };
 type Finished = { id: string; title: string; result: ExportResult; downloadUrl: string };
 /** Runs the export again with the save picker forced ("Save to a file"). */
 type Retry = () => void;
-/** No retry: its dialog has no "Save to a file". */
-type Failed = { title: string; error: ExportFailure; retry?: Retry };
-let current: { running: Job | null; finished: Finished | null; failed: Failed | null; confirming: boolean } = { running: null, finished: null, failed: null, confirming: false };
+/** No retry: its dialog has no "Save to a file". estimate: the export's size in bytes for the storage advice (null: none). */
+type Failed = { title: string; error: ExportFailure; retry?: Retry; estimate: number | null };
+/** The relink dialog's missing files (the precheck's data) and the one shown; error is the last Locate's failure for it. */
+type Relink = { ids: string[]; names: string[]; index: number; error: string | null };
+let current: { running: Job | null; finished: Finished | null; failed: Failed | null; relink: Relink | null; confirming: boolean } = { running: null, finished: null, failed: null, relink: null, confirming: false };
 const listeners = new Set<() => void>();
 function set(next: Partial<typeof current>) {
   const shown = current.finished;
@@ -37,8 +42,9 @@ function warnOnLeave(e: BeforeUnloadEvent) { e.preventDefault(); e.returnValue =
  *  the tracked one (export/index.ts supersedes it); only the tracked job updates the top bar or opens the modal. Every failure but a
  *  cancel or a supersede opens the failure dialog, a UI export's (with retry) and an agent export's alike (T16 W10, error codes §12;
  *  lane A, Xapp's client). An agent export (T16 W16; RC 5.7 §3) passes modal false: same top bar and leave warning, but its success
- *  opens no modal (its result goes to the agent), and its failure leaves an open failure dialog alone (review r1 F12; D26 W10). */
-export function trackExport(title: string, retry?: Retry, { modal = true }: { modal?: boolean } = {}) {
+ *  opens no modal (its result goes to the agent), and its failure leaves an open failure dialog alone (review r1 F12; D26 W10).
+ *  estimate is the export's size for a storage failure's advice (storageEstimate); without it the advice is generic. */
+export function trackExport(title: string, retry?: Retry, { modal = true, estimate = null }: { modal?: boolean; estimate?: number | null } = {}) {
   let id: string | null = null, early: Progress | null = null;
   return {
     progress(p: Progress) { const job = current.running; if (!id) early = p; else if (job?.id === id) set({ running: { ...job, progress: p } }); },
@@ -53,8 +59,12 @@ export function trackExport(title: string, retry?: Retry, { modal = true }: { mo
         if (st.status === 'completed' && st.result && st.downloadUrl) set({ running: null, confirming: false, ...(modal ? { finished: { id: renderId, title, result: st.result, downloadUrl: st.downloadUrl } } : {}) });
         else {
           set({ running: null, confirming: false });
-          if (!st.error || NO_DIALOG.includes(st.error.code) || (!modal && current.failed)) return;
-          set({ failed: { title, error: st.error, retry } });
+          if (!st.error || NO_DIALOG.includes(st.error.code)) return;
+          if (st.error.code === 'ASSETS_STILL_UPLOADING') return notify(uploadingNotice(st.error), { ms: UPLOADING_NOTICE_MS });
+          const relink = relinkOf(st.error);
+          if (relink) { if (!current.relink) set({ relink }); return; }
+          if (!modal && current.failed) return;
+          set({ failed: { title, error: st.error, retry, estimate } });
         }
       });
     },
@@ -66,7 +76,8 @@ export function trackExport(title: string, retry?: Retry, { modal = true }: { mo
 export async function launchExport(options: ExportOptions & { title: string }, out: { estimate: number; suggestedName: string; force?: boolean }): Promise<boolean> {
   const choice = await chooseOutput({ estimate: out.estimate, suggestedName: out.suggestedName, force: out.force });
   if (choice.abandoned) return false;
-  const job = trackExport(options.title, () => { set({ failed: null }); void launchExport(options, { ...out, force: true }); });
+  const durationMs = options.range ? (options.range.endS - options.range.startS) * 1000 : options.doc.duration;
+  const job = trackExport(options.title, () => { set({ failed: null }); void launchExport(options, { ...out, force: true }); }, { estimate: storageEstimate(options.bitrate, durationMs) });
   job.start(startExport({ ...options, handle: choice.handle, onProgress: job.progress }));
   return true;
 }
@@ -131,6 +142,67 @@ export function ExportJobStatus() {
   </>;
 }
 
+/** ASSETS_STILL_UPLOADING is a notice for this long, in place of the dialog (lane A, from Xapp's client). */
+export const UPLOADING_NOTICE_MS = 8000;
+/** The count of clips still uploading and their names (the precheck's data.names, one per asset); own words. Unlike Xapp's text it does
+ *  not say the export starts when they arrive, as nothing retries it (D26, lane C: a deliberate difference). */
+export function uploadingNotice(e: ExportFailure) {
+  const names = Array.isArray(e.data?.names) ? e.data.names as string[] : e.detail.replace(/^SYNCING_ASSETS: /, '').split(', '), one = names.length === 1;
+  return `${names.length} ${one ? 'clip is' : 'clips are'} still uploading: ${names.join(', ')}. Export again once ${one ? 'it has' : 'they have'} finished uploading.`;
+}
+/** MISSING_LOCAL_FILES with the precheck's data opens the relink dialog in place of the failure dialog, on every such failure (lane A
+ *  08:21: Xapp opens it only the first time per mounted panel, a deliberate difference); without the data it keeps the failure dialog. */
+function relinkOf(e: ExportFailure): Relink | null {
+  const ids = e.data?.assetIds;
+  if (e.code !== 'MISSING_LOCAL_FILES' || !Array.isArray(ids) || !ids.length) return null;
+  const names = Array.isArray(e.data?.names) ? e.data.names as string[] : ids as string[];
+  return { ids: ids as string[], names, index: 0, error: null };
+}
+/** Skip, or a relinked file: the next missing file, or the dialog closes after the last. Nothing retries the export (lane R a5); the
+ *  editor's panels re-read the assets on their poll. A stale call (the dialog moved on or closed meanwhile) changes nothing. */
+function nextFile(from: Relink) {
+  if (current.relink !== from) return;
+  set({ relink: from.index + 1 < from.ids.length ? { ...from, index: from.index + 1, error: null } : null });
+}
+/** The relink dialog (lane A 08:21, from Xapp's client; own words): one missing file at a time, its name and i of n; Locate file picks
+ *  the same original, which media/ingest relinkOriginal checks (size, then contents) before it relinks it; Skip goes on. A cancelled
+ *  pick or a different file stays on the file, the latter with its error (D26 W10). */
+function RelinkDialog() {
+  const { relink } = useExportJob(), { pick, element } = useFilePick();
+  if (!relink) return null;
+  const { ids, names, index, error } = relink;
+  const locate = () => void pick().then(async f => {
+    if (!f) return;
+    try { await relinkOriginal(projectStore, ids[index], f); nextFile(relink); }
+    catch (e) { if (current.relink === relink) set({ relink: { ...relink, error: e instanceof Error ? e.message : String(e) } }); }
+  });
+  return <Dialog title="Relink missing file" close={() => set({ relink: null })}>
+    <p data-testid="relink-name"><strong>{names[index] ?? ids[index]}</strong></p>
+    <p><small>File {index + 1} of {ids.length}</small></p>
+    <p>The original file isn't on this device.</p>
+    <p>Choose the same original file. Its size is checked before it is linked again.</p>
+    {error && <p role="alert" data-testid="relink-error">{error}</p>}
+    {element}
+    <div className="dialog-actions">
+      <button onClick={() => nextFile(relink)}>Skip</button>
+      <button className="primary" onClick={locate}>Locate file</button>
+    </div>
+  </Dialog>;
+}
+
+/** The export's size for the storage advice (lane A 08:3x, from Xapp's client): round((bitrate / 8) × (durationMs / 1000)) bytes; null
+ *  without a positive, finite bitrate and duration. */
+export function storageEstimate(bitrate: number | undefined, durationMs: number | undefined): number | null {
+  if (!bitrate || !durationMs || !Number.isFinite(bitrate) || !Number.isFinite(durationMs) || bitrate < 0 || durationMs < 0) return null;
+  return Math.round((bitrate / 8) * (durationMs / 1000));
+}
+/** GB to 1 decimal at 1 GB and up, otherwise rounded MB with 1 MB at least (lane A 08:3x); 10^6 and 10^9 bytes (D26 W10). */
+export const sizeText = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+/** The storage failures (STORAGE_QUOTA, OUTPUT_STREAM_FAILED) add the estimate and twice it, or generic advice (lane A 08:3x; own words). */
+const STORAGE_CODES = ['STORAGE_QUOTA', 'OUTPUT_STREAM_FAILED'];
+export const storageAdvice = (estimate: number | null) => estimate === null ? 'Free some disk space, then export again.'
+  : `This video needs about ${sizeText(estimate)}. Free at least ${sizeText(2 * estimate)} of disk space, then export again.`;
+
 /** Codes that open no failure dialog: the user stopped the export, or a newer one replaced it. */
 export const NO_DIALOG = ['USER_CANCELLED', 'SUPERSEDED'];
 /** UNKNOWN's text when the original error has none (lane A, from Xapp's client). */
@@ -144,15 +216,19 @@ export const dialogText = (e: ExportFailure) => e.code !== 'UNKNOWN' ? e.message
  *  picks. The title and the button words are D26 defaults. */
 export function ExportFailed() {
   const { failed } = useExportJob();
-  if (!failed) return null;
-  const { error, retry } = failed, close = () => set({ failed: null });
-  return <Dialog title="Export failed" close={close}>
-    <p data-testid="export-error" data-code={error.code} data-kind={error.kind}>{dialogText(error)}</p>
-    <div className="dialog-actions">
-      <button onClick={close}>Close</button>
-      {retry && error.kind !== 'our_bug' && canRetryToFile(error.code) && <button className="primary" onClick={() => { close(); retry(); }}>Save to a file</button>}
-    </div>
-  </Dialog>;
+  if (!failed) return <RelinkDialog />;
+  const { error, retry, estimate } = failed, close = () => set({ failed: null });
+  return <>
+    <RelinkDialog />
+    <Dialog title="Export failed" close={close}>
+      <p data-testid="export-error" data-code={error.code} data-kind={error.kind}>{dialogText(error)}</p>
+      {STORAGE_CODES.includes(error.code) && <p data-testid="export-storage-advice">{storageAdvice(estimate)}</p>}
+      <div className="dialog-actions">
+        <button onClick={close}>Close</button>
+        {retry && error.kind !== 'our_bug' && canRetryToFile(error.code) && <button className="primary" onClick={() => { close(); retry(); }}>Save to a file</button>}
+      </div>
+    </Dialog>
+  </>;
 }
 
 /** The success modal's Close: the modal lets go of its export (a release deferred while it was shown runs now). */

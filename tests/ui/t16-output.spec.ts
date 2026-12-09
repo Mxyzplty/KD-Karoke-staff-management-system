@@ -142,6 +142,8 @@ for (const [fault, code] of [['quota', 'STORAGE_QUOTA'], ['other', 'OUTPUT_STREA
     await pressExport(page);
     const failed = failedOf(page); await expect(failed).toBeVisible({ timeout: 90_000 });
     await expect(failed.getByTestId('export-error')).toHaveAttribute('data-code', code);
+    // W10 F (lane A 08:3x): the estimate and twice it, under the §12 text
+    await expect(failed.getByTestId('export-storage-advice')).toHaveText(/^This video needs about \d+ MB\. Free at least \d+ MB of disk space, then export again\.$/);
     expect((await w4(page)).pickerCalls).toEqual([]); // the first run had room: no ask
     await failed.getByRole('button', { name: 'Save to a file', exact: true }).click();
     await expect(successOf(page)).toBeVisible({ timeout: 90_000 });

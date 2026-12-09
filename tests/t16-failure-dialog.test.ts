@@ -44,13 +44,15 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const rows = [...EXPORT_FAILURES.filter(r => !NO_DIALOG.includes(r.code)).map(r => ({ code: r.code, kind: r.kind, text: r.text })),
+/** ASSETS_STILL_UPLOADING is a notice, not the dialog (lane A 08:21, B; tests/t16-uploading-notice.test.ts). */
+const NOTICE = ['ASSETS_STILL_UPLOADING'];
+const rows = [...EXPORT_FAILURES.filter(r => !NO_DIALOG.includes(r.code) && !NOTICE.includes(r.code)).map(r => ({ code: r.code, kind: r.kind, text: r.text })),
   { code: 'UNKNOWN', kind: 'our_bug', text: 'detail of UNKNOWN' }]; // lane A: UNKNOWN shows the original error text
 
-describe('every code but a cancel or a supersede opens the dialog (EC §12, D26)', () => {
-  it('the walk covers the whole table: 28 codes + the 5 T05 font codes, plus UNKNOWN, minus the 2 without a dialog', () => {
+describe('every code but a cancel, a supersede or a still-uploading clip opens the dialog (EC §12, D26, lane A)', () => {
+  it('the walk covers the whole table: 28 codes + the 5 T05 font codes, plus UNKNOWN, minus the 2 without a dialog and the notice', () => {
     expect(EXPORT_FAILURES.filter(r => !r.code.startsWith('FONT_'))).toHaveLength(28); // 27 §12 codes + INVALID_RANGE (D26, lane C 15 Nov); + UNKNOWN
-    expect(rows).toHaveLength(33 - 2 + 1);
+    expect(rows).toHaveLength(33 - 2 - 1 + 1);
   });
   it.each(rows)('$code ($kind): title, §12 text, no code shown, no "Try again", no "Save to a file" without a picker', async row => {
     trackExport('T', () => undefined).start(`r-${row.code}`);
