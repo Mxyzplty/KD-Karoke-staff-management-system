@@ -15,7 +15,9 @@
 // frame to another time), else a stream no caller used this frame, else a new stream, else the least recently used one
 // (a seek, as before). Streams count toward the cap of 4 decoders, and a new one leaves room for the frame's other
 // sources. The frame a time gets does not depend on the stream (the worker's pick is the export pick at that time).
+// T16 W10: a decoder the browser reclaimed (a background tab) fails the export as CODEC_RECLAIMED, with no WASM retry (§12).
 import { mediaError } from '../media/codes';
+import { ExportError } from './errors';
 import { mergeStackedAlpha } from '../render/merge-pool';
 import type { DecodeReply, DecodeRequest } from '../render/decoder.worker';
 import type { SourceRef } from '../render/decoder-pool';
@@ -28,6 +30,10 @@ export const MAX_DECODERS = 4, PREFETCH_S = 2, REQUEST_TIMEOUT_MS = 30_000;
  *  `failStart` fails the encode export once output.start() has returned (audit F10);
  *  `failFinalize` fails the encode export inside output.finalize(), before mediabunny closes the targets (audit F1, R2). */
 export const exportFaults = { timeouts: 0, noBackpressure: false, noAac: false, failSetup: false, failStart: false, failFinalize: false };
+/** A codec the browser took back: Chromium rejects it with a QuotaExceededError "Codec reclaimed due to inactivity."
+ *  (blink webcodecs/reclaimable_codec.cc). A worker's reply keeps only the message. */
+export const isReclaimed = (e: { name?: unknown; message?: unknown } | null | undefined) =>
+  e?.name === 'QuotaExceededError' || /codec reclaimed/i.test(typeof e?.message === 'string' ? e.message : '');
 export type ExportFrame = { bitmap: ImageBitmap; width: number; height: number; ts: number; from: number; to: number };
 type Waiter = { resolve: (r: DecodeReply & { ok: true }) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 /** One stream in a source's worker: `at` = the last time asked of it (ms), `frame` = the output frame it was last used in. */
@@ -52,7 +58,8 @@ export class ExportDecoders {
     slot.worker.onmessage = (e: MessageEvent<DecodeReply>) => {
       const w = slot.waiting.get(e.data.id); if (!w) return;
       slot.waiting.delete(e.data.id); clearTimeout(w.timer);
-      if (e.data.ok) w.resolve(e.data); else w.reject(mediaError(e.data.code ?? 'DECODE_ERROR', e.data.message));
+      if (e.data.ok) w.resolve(e.data);
+      else w.reject(isReclaimed(e.data) ? new ExportError('CODEC_RECLAIMED', e.data.message) : mediaError(e.data.code ?? 'DECODE_ERROR', e.data.message));
     };
     slot.worker.onerror = event => { event.preventDefault(); this.fail(slot, Object.assign(new Error(event.message || 'The decoder worker failed.'), { transient: true })); };
     this.slots.set(key, slot); this.stats.opened++; this.stats.open = this.slots.size; this.stats.maxOpen = Math.max(this.stats.maxOpen, this.slots.size);

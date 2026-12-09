@@ -151,11 +151,14 @@ for (const [fault, code] of [['quota', 'STORAGE_QUOTA'], ['other', 'OUTPUT_STREA
   });
 }
 
-test('B1 STORAGE_QUOTA with no picker: no "Save to a file" offer, the failure is a notice (written-spec oracle: findings §7 step 2 "and the picker exists")', async ({ page }) => {
+test('B1 STORAGE_QUOTA with no picker: the failure dialog without a "Save to a file" offer (written-spec oracle: findings §7 step 2 "and the picker exists"; T16 W10: error codes §12 l.39, l.315)', async ({ page }) => {
   await hooks(page, { picker: 'none', free: ROOM, opfsFault: 'quota' }); await openEditor(page, textDoc(2000), TITLE);
   await pressExport(page);
-  await expect(page.getByText(/^Export failed: /)).toBeVisible({ timeout: 90_000 });
-  await expect(failedOf(page)).toHaveCount(0);
+  const failed = failedOf(page); await expect(failed).toBeVisible({ timeout: 90_000 });
+  await expect(failed.getByTestId('export-error')).toHaveAttribute('data-code', 'STORAGE_QUOTA');
+  await expect(failed.getByRole('button', { name: 'Save to a file', exact: true })).toHaveCount(0);
+  await expect(failed.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
+  await expect(page.getByText(/^Export failed: /)).toHaveCount(0);
 });
 
 test('R40 the stale sweep skips an export whose download link is live; another export-*.mp4 older than 2 min is deleted (written-spec oracle: D30 Q-G, findings §7 "older than 2 min")', async ({ page }) => {

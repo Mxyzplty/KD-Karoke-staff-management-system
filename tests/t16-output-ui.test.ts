@@ -43,16 +43,18 @@ describe('ExportFailed (written-spec oracle: findings §7 step 2 (ii); texts pro
     expect(html).toContain(`data-code="${code}"`);
     expect(ui.notify).not.toHaveBeenCalled();
   });
-  it('without a picker: no dialog, the failure is notified', async () => {
+  it('without a picker: the dialog without "Save to a file", not notified (T16 W10: error codes §12 l.39, l.315)', async () => {
     trackExport('T', () => undefined).start('r-nop');
     await fail('STORAGE_QUOTA', 'full');
-    expect(failed()).toBe(''); expect(ui.notify).toHaveBeenCalledWith('Export failed: full');
+    const t = text(failed());
+    expect(t).toContain('Export failed'); expect(t).toContain('full'); expect(t).not.toContain('Save to a file'); expect(ui.notify).not.toHaveBeenCalled();
   });
-  it('another code (ENCODE_ERROR) with a picker: no dialog, the failure is notified', async () => {
+  it('another code (ENCODE_ERROR) with a picker: the dialog without "Save to a file", not notified (T16 W10: error codes §12 l.39, l.315)', async () => {
     vi.stubGlobal('showSaveFilePicker', async () => handle);
     trackExport('T', () => undefined).start('r-enc');
     await fail('ENCODE_ERROR', 'bad');
-    expect(failed()).toBe(''); expect(ui.notify).toHaveBeenCalledWith('Export failed: bad');
+    const t = text(failed());
+    expect(t).toContain('Export failed'); expect(t).toContain('bad'); expect(t).not.toContain('Save to a file'); expect(ui.notify).not.toHaveBeenCalled();
   });
   it('a retry code with no retry callback: no dialog, notified', async () => {
     vi.stubGlobal('showSaveFilePicker', async () => handle);

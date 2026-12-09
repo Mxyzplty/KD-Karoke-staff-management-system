@@ -13,7 +13,9 @@ import { Dialog, notify } from '../ui';
 
 type Job = { id: string; title: string; progress: Progress | null };
 type Finished = { title: string; result: ExportResult; downloadUrl: string };
-type Failed = { title: string; error: ExportFailure; retry: () => void };
+/** retry() or retry(true) runs the export again with the save picker forced ("Save to a file"), retry(false) as it was ("Try again"). */
+type Retry = (toFile?: boolean) => void;
+type Failed = { title: string; error: ExportFailure; retry: Retry };
 let current: { running: Job | null; finished: Finished | null; failed: Failed | null; confirming: boolean } = { running: null, finished: null, failed: null, confirming: false };
 const listeners = new Set<() => void>();
 function set(next: Partial<typeof current>) {
@@ -25,11 +27,11 @@ function set(next: Partial<typeof current>) {
 function warnOnLeave(e: BeforeUnloadEvent) { e.preventDefault(); e.returnValue = ''; }
 
 /** Starts tracking an export: pass progress as startExport's onProgress, then start() with its render id. A newer export replaces
- *  the tracked one (export/index.ts supersedes it); only the tracked job updates the top bar or opens the modal. With retry, a
- *  STORAGE_QUOTA / OUTPUT_STREAM_FAILED failure opens the failure dialog with "Save to a file" (findings §7 step 2) where the
- *  browser has the save picker. An agent export (T16 W16; RC 5.7 §3) passes modal false: same top bar and leave warning, but its
- *  success opens no modal; its result goes to the agent. */
-export function trackExport(title: string, retry?: () => void, { modal = true }: { modal?: boolean } = {}) {
+ *  the tracked one (export/index.ts supersedes it); only the tracked job updates the top bar or opens the modal. With retry (a UI
+ *  export), every failure but a cancel or a supersede opens the failure dialog (T16 W10, error codes §12). Without it (an agent
+ *  export) a failure is a notice, as before. An agent export (T16 W16; RC 5.7 §3) passes modal false: same top bar and leave
+ *  warning, but its success opens no modal; its result goes to the agent. */
+export function trackExport(title: string, retry?: Retry, { modal = true }: { modal?: boolean } = {}) {
   let id: string | null = null, early: Progress | null = null;
   return {
     progress(p: Progress) { const job = current.running; if (!id) early = p; else if (job?.id === id) set({ running: { ...job, progress: p } }); },
@@ -43,9 +45,10 @@ export function trackExport(title: string, retry?: () => void, { modal = true }:
         if (st.status === 'completed' && st.result && st.downloadUrl) set({ running: null, confirming: false, finished: modal ? { title, result: st.result, downloadUrl: st.downloadUrl } : null });
         else {
           set({ running: null, confirming: false });
-          // W4: the "save to a file" retry; each code's own failure text is T16 W10. A cancel needs no notice.
-          if (st.error && retry && canRetryToFile(st.error.code)) set({ failed: { title, error: st.error, retry } });
-          else if (st.error && st.error.code !== 'USER_CANCELLED') notify(`Export failed: ${st.error.message}`);
+          // A cancel needs no notice. An agent export (no retry) keeps the notice; a UI export opens the failure dialog.
+          if (!st.error || st.error.code === 'USER_CANCELLED') return;
+          if (!retry) notify(`Export failed: ${st.error.message}`);
+          else if (!NO_DIALOG.includes(st.error.code)) set({ failed: { title, error: st.error, retry } });
         }
       });
     },
@@ -57,7 +60,7 @@ export function trackExport(title: string, retry?: () => void, { modal = true }:
 export async function launchExport(options: ExportOptions & { title: string }, out: { estimate: number; suggestedName: string; force?: boolean }): Promise<boolean> {
   const choice = await chooseOutput({ estimate: out.estimate, suggestedName: out.suggestedName, force: out.force });
   if (choice.abandoned) return false;
-  const job = trackExport(options.title, () => { set({ failed: null }); void launchExport(options, { ...out, force: true }); });
+  const job = trackExport(options.title, (toFile = true) => { set({ failed: null }); void launchExport(options, { ...out, force: toFile }); });
   job.start(startExport({ ...options, handle: choice.handle, onProgress: job.progress }));
   return true;
 }
@@ -119,17 +122,31 @@ export function ExportJobStatus() {
   </>;
 }
 
-/** The failure dialog for a write failure (findings §7 step 2): the §12 message and "Save to a file", which retries to a file the user
- *  picks. The title "Export failed" is a D26 default, not from spec; W10 adds every code's own text. */
+/** Codes that open no failure dialog: the user stopped the export, or a newer one replaced it. */
+export const NO_DIALOG = ['USER_CANCELLED', 'SUPERSEDED'];
+/** Error codes §12: the precheck dialogs name the items and files, as the precheck's detail does (export/prep.ts precheck). */
+const NAMED: Record<string, RegExp> = {
+  UNRESOLVED_MEDIA: /^Reconnect or re-add the media for .+ before exporting\.$/,
+  LOCAL_STORAGE_UNAVAILABLE: /^Browser storage could not read .+\. Reopen the project and retry before relinking these files\.$/,
+  MISSING_LOCAL_FILES: /^(?:MISSING_LOCAL_FILES: )?(.+ (?:isn't|aren't) on this device — re-add (?:it|them) and export again\.)$/,
+};
+/** The dialog's text: for a precheck code, the detail with the names (without its MISSING_LOCAL_FILES: prefix); otherwise, or
+ *  when the detail has no names, the code's §12 row text. */
+export const dialogText = (e: ExportFailure) => { const m = NAMED[e.code]?.exec(e.detail ?? ''); return m ? m[1] ?? m[0] : e.message; };
+/** The failure dialog (error codes §12 l.39, l.315): the code's §12 text and the code; "Try again" when the kind allows a retry
+ *  (retry, user_fixable; not our_bug); "Save to a file" for a write failure where the browser has the save picker (findings §7
+ *  step 2), which retries to a file the user picks. The title, the button words and the code line are D26 defaults, not from spec. */
 export function ExportFailed() {
   const { failed } = useExportJob();
   if (!failed) return null;
-  const close = () => set({ failed: null });
+  const { error, retry } = failed, close = () => set({ failed: null });
   return <Dialog title="Export failed" close={close}>
-    <p data-testid="export-error" data-code={failed.error.code}>{failed.error.message}</p>
+    <p data-testid="export-error" data-code={error.code} data-kind={error.kind}>{dialogText(error)}</p>
+    <p><small data-testid="export-error-code">Error code: {error.code}</small></p>
     <div className="dialog-actions">
       <button onClick={close}>Close</button>
-      <button className="primary" onClick={failed.retry}>Save to a file</button>
+      {error.kind !== 'our_bug' && <button className={canRetryToFile(error.code) ? undefined : 'primary'} onClick={() => retry(false)}>Try again</button>}
+      {canRetryToFile(error.code) && <button className="primary" onClick={() => retry(true)}>Save to a file</button>}
     </div>
   </Dialog>;
 }

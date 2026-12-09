@@ -6,6 +6,8 @@
 // in one chunk, or 120 s chunks above 5 min, encoded to AAC-LC 48 kHz stereo 192 kb/s (Opus 48 kHz stereo with a message
 // when this browser has no AAC-LC encoder, Q-F provisional), kept about 1 s ahead of the video.
 // Any failure stops the run, closes everything it opened and is thrown for the caller to classify (errors.ts).
+// T16 W10: an encoder the browser reclaimed fails as CODEC_RECLAIMED, not ENCODE_ERROR; a frame drawn on WebGPU is held one
+// task and drawn once more when a device loss was reported meanwhile (T16a n. O10, capture.ts's rule), never written blank.
 import { AudioSample, AudioSampleSource, EncodedPacket, EncodedVideoPacketSource, Mp4OutputFormat, Output } from 'mediabunny';
 import type { ProjectStore } from '../store/database';
 import type { Asset, ProjectDocument, RecordData } from '../store/model';
@@ -14,6 +16,7 @@ import { composite } from '../render/compositor';
 import type { Source } from '../render/compositor';
 import { encodedTime, framePlan, isStackedAlpha, planTime } from '../render/model';
 import { readyMasks } from '../masks/render';
+import { effectsBackend, effectsDeviceLosses } from '../render/effects';
 import type { Draw, Pending, Size } from '../render/model';
 import { picture } from '../render/sources';
 import { graphicPicture } from '../mg/frames';
@@ -24,7 +27,7 @@ import { sourceTime } from '../timeline/properties';
 import { withCellItems } from '../timeline/layouts';
 import { CHUNK_S, CHUNKED_ABOVE_S, exportMix, hasAudioStream, SAMPLE_RATE } from './audio';
 import type { AudioStage, Pcm } from './audio';
-import { ExportDecoders, exportFaults, PREFETCH_S } from './decoders';
+import { ExportDecoders, exportFaults, isReclaimed, PREFETCH_S } from './decoders';
 import type { DecoderStats } from './decoders';
 import { ExportError } from './errors';
 import { BT709, rgbaToI420 } from './i420';
@@ -77,6 +80,9 @@ const waitFor = (target: EventTarget, type: string, ms: number) => new Promise<v
   function done() { clearTimeout(t); target.removeEventListener(type, done); r(); }
   target.addEventListener(type, done, { once: true });
 });
+/** One task later (a message, not a clamped timer): a device loss settled meanwhile has been counted. */
+const nextTask = () => new Promise<void>(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(null); });
+export const encoderError = (e: { name?: string; message: string }, at = '') => new ExportError(isReclaimed(e) ? 'CODEC_RECLAIMED' : 'ENCODE_ERROR', `VideoEncoder error${at}: ${e.message}`);
 const heap = () => (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? null;
 export const audioFailure = (e: unknown) => {
   const code = (e as { code?: unknown })?.code;
@@ -164,7 +170,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
         muxPending++;
         mux = mux.then(() => videoSource.add(packet, m)).catch(e => { muxError ??= e; }).finally(() => { muxPending--; });
       },
-      error: e => { encodeError ??= new ExportError('ENCODE_ERROR', `VideoEncoder error: ${e.message}`); },
+      error: e => { encodeError ??= encoderError(e); },
     });
     encoder.configure(negotiated.config);
 
@@ -234,9 +240,16 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
         lap('sourcesMs');
         // T12 (part 5 §54.10): the export waits for a smart mask's frame and fails rather than write the item unmasked.
         try { await readyMasks(draws); } catch (e) { throw new ExportError('WORKSPACE_FILE_MISSING', `Smart mask frame unavailable: ${(e as Error).message}`); }
-        // An effect failure fails the export rather than writing a file without the item (§12).
-        const failed = composite(ctx, draws, sources, size, 'black');
-        if (failed.length) throw new ExportError(failed[0].code ?? 'CLIENT_BUG', `${failed[0].message ?? failed[0].what} (item ${failed[0].itemId})`);
+        // An effect failure fails the export rather than writing a file without the item (§12). O10: a WebGPU frame waits one
+        // task; a loss reported meanwhile draws it once more (WebGL2 by then), a second loss fails it (D26: never a blank frame).
+        for (let again = false; ; again = true) {
+          const losses = effectsDeviceLosses(), failed = composite(ctx, draws, sources, size, 'black');
+          if (failed.length) throw new ExportError(failed[0].code ?? 'CLIENT_BUG', `${failed[0].message ?? failed[0].what} (item ${failed[0].itemId})`);
+          if (effectsBackend() !== 'webgpu') break;
+          await nextTask();
+          if (effectsDeviceLosses() === losses) break;
+          if (again) throw new ExportError('WEBGL_UNSUPPORTED', `The GPU device was lost again while frame ${n} was redrawn.`);
+        }
       } finally { for (const bitmap of owned) bitmap.close(); }
       decoders.sweep();
       lap('compositeMs');
@@ -259,7 +272,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     stats.mgCachePeakBytes = await graphicCacheCounter.peak();
     // ---- Finish: flush the encoder, close the sources, write the index, close the file.
     progress(o, 'finalize', plan.count, plan.count, t0);
-    try { await encoder.flush(); } catch (e) { throw encodeError ?? new ExportError('ENCODE_ERROR', `VideoEncoder error during flush: ${(e as Error).message}`); }
+    try { await encoder.flush(); } catch (e) { throw encodeError ?? encoderError(e as Error, ' during flush'); }
     await mux;
     if (encodeError) throw encodeError;
     if (muxError) throw muxError;
