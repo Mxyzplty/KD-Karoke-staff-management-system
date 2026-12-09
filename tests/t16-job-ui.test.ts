@@ -87,6 +87,19 @@ describe('A12 / B10 success modal (written-spec oracle: part 3 §44.8; provision
     const html = success();
     expect(html).toContain('aria-label="Export notes"'); expect(text(html)).toContain(note);
   });
+  it('sink lines are left out: the notes list shows exactly the two fallback notes (provisional: lane C ruling)', async () => {
+    const h264 = 'H.264 High is not supported by this browser at 1920×1080, 30 fps, 20 Mb/s; trying the next profile.';
+    const opus = 'AAC-LC 48 kHz stereo is not supported by this browser, so the audio is Opus 48 kHz stereo in the MP4.';
+    trackExport('T').start('r-s');
+    await finish({ status: 'completed', result: resultOf(['Writing to browser storage (export-1794614989529.mp4).', h264, opus]), downloadUrl: 'blob:abc' } as never);
+    const html = success(), items = [...html.matchAll(/<li>(.*?)<\/li>/g)].map(m => m[1]);
+    expect(items).toEqual([h264, opus]); expect(html).not.toMatch(/browser storage|in memory|Writing to/);
+  });
+  it('only sink lines: no "Export notes" list at all', async () => {
+    trackExport('T').start('r-t');
+    await finish({ status: 'completed', result: resultOf(['Building the file in memory.']), downloadUrl: 'blob:abc' } as never);
+    expect(success()).not.toContain('Export notes');
+  });
   it('a failed job closes the top bar and opens no success modal', async () => {
     trackExport('T').start('r-g');
     await finish({ status: 'failed', error: { code: 'ENCODE_ERROR', message: 'bad' } as never });

@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import { awaitExport, cancelExport } from '../export';
 import type { ExportResult, Progress } from '../export';
-import { STEP_LABELS, durationLabel, etaLabel, exportSteps, sizeLabel, stepStates, topBarLabel } from '../export/job';
+import { STEP_LABELS, durationLabel, etaLabel, exportSteps, sizeLabel, stepStates, topBarLabel, userMessages } from '../export/job';
 import { Dialog, notify } from '../ui';
 
 type Job = { id: string; title: string; progress: Progress | null };
@@ -64,12 +64,12 @@ export function ExportJobStatus() {
 export function ExportSuccess() {
   const { finished: done } = useExportJob();
   if (!done) return null;
-  const close = () => set({ finished: null }), r = done.result;
+  const close = () => set({ finished: null }), r = done.result, notes = userMessages(r.messages);
   return <Dialog title="Rendering Success!" close={close}>
     <div className="export-success">
       <p data-testid="export-filename">{r.filename}</p>
       <p>Duration <span data-testid="export-duration">{durationLabel(r.frames / r.fps)}</span> · Size <span data-testid="export-size">{sizeLabel(r.blob.size)}</span></p>
-      {r.messages.length > 0 && <ul className="export-messages" aria-label="Export notes">{r.messages.map(m => <li key={m}>{m}</li>)}</ul>}
+      {notes.length > 0 && <ul className="export-messages" aria-label="Export notes">{notes.map(m => <li key={m}>{m}</li>)}</ul>}
       <p><small>Saved to Library → Exports.</small></p>
     </div>
     <div className="dialog-actions">

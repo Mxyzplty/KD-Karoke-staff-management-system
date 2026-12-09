@@ -9,7 +9,9 @@
 // editor is tests/ui/t16-runtime.spec.ts.
 import { describe, expect, it } from 'vitest';
 import type { ExportResult, Progress } from '../apps/web/src/export/pipeline';
-import { STEP_LABELS, durationLabel, etaLabel, exportRecord, exportSteps, listExports, recordExport, sizeLabel, stepStates, topBarLabel } from '../apps/web/src/export/job';
+import { STEP_LABELS, durationLabel, etaLabel, exportRecord, exportSteps, listExports, recordExport, sizeLabel, stepStates, topBarLabel, userMessages } from '../apps/web/src/export/job';
+import { OPUS_MESSAGE } from '../apps/web/src/export/probe';
+import { isSinkMessage, openSink } from '../apps/web/src/export/sinks';
 import type { ExportRecord, StepId } from '../apps/web/src/export/job';
 
 const progress = (phase: Progress['phase'], percent: number, etaMs: number | null = null): Progress => ({ phase, frame: 1, frames: 10, percent, elapsedMs: 1000, etaMs, fps: 30 });
@@ -147,5 +149,37 @@ describe('B7 / R1 listExports (provisional: only "export:" rows of the settings 
   it('an empty or export-free table gives an empty list', async () => {
     expect(await listExports(store([]))).toEqual([]);
     expect(await listExports(store([{ id: 'journal:1' }]))).toEqual([]);
+  });
+});
+
+describe('B10 sink lines stay out of the success modal (provisional: lane C ruling, the destination line is an internal storage name)', () => {
+  const SINK = [
+    'Writing to My Cut.mp4.', 'Writing to the chosen file.', 'Writing to browser storage (export-1794614989529.mp4).',
+    'Browser storage has 12 MiB free, under 2.5 × the 40 MiB estimate: building the file in memory.', 'Building the file in memory.',
+  ];
+  const KEEP = [
+    OPUS_MESSAGE, 'H.264 High is not supported by this browser at 1920×1080, 30 fps, 20 Mb/s; trying the next profile.',
+    'Trims of a, b were clamped into their source before the export.',
+  ];
+  it('isSinkMessage recognises each of the four sink lines (five texts) and none of the other messages', () => {
+    for (const m of SINK) expect(isSinkMessage(m), m).toBe(true);
+    for (const m of KEEP) expect(isSinkMessage(m), m).toBe(false);
+  });
+  it('userMessages drops the sink lines, keeps the others in order, and does not change its input', () => {
+    const all = [SINK[2], KEEP[1], KEEP[0], SINK[4], KEEP[2]], before = [...all];
+    expect(userMessages(all)).toEqual([KEEP[1], KEEP[0], KEEP[2]]);
+    expect(all).toEqual(before);
+    expect(userMessages(SINK)).toEqual([]); expect(userMessages([])).toEqual([]);
+  });
+  it('a message that only mentions a sink phrase later in the text is kept (the match is at the start)', () => {
+    expect(isSinkMessage('The export was Writing to a file')).toBe(false);
+    expect(isSinkMessage('Check that Browser storage has room.')).toBe(false);
+  });
+  it('wiring: the messages openSink really produces on the memory paths are recognised', async () => {
+    const MiB = 2 ** 20;
+    const memory = await openSink({ estimate: 1000, storage: async () => ({ quota: 10 ** 12, usage: 0 }) });
+    expect(memory.message).toBe('Building the file in memory.'); expect(isSinkMessage(memory.message)).toBe(true);
+    const short = await openSink({ estimate: 100 * MiB, storage: async () => ({ quota: 200 * MiB, usage: 0 }) });
+    expect(short.message).toBe('Browser storage has 200 MiB free, under 2.5 × the 100 MiB estimate: building the file in memory.'); expect(isSinkMessage(short.message)).toBe(true);
   });
 });

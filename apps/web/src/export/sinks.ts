@@ -66,11 +66,23 @@ const streamSink = (kind: SinkKind, inner: WritableStream<StreamTargetChunk>, me
   };
 };
 
+/** The fixed starts of the destination line each sink adds to the export's messages, defined once: the lines below are built from
+ *  them and isSinkMessage matches only them (never the file name or the MiB figures), so the success modal can leave the line out
+ *  (T16 W5, lane C ruling) while result.messages keeps it. */
+export const SINK_PREFIXES = { stream: 'Writing to ', memory: 'Building the file in memory', short: 'Browser storage has ' } as const;
+const SINK_LINES = {
+  handle: (name: string) => `${SINK_PREFIXES.stream}${name}.`,
+  opfs: (name: string) => `${SINK_PREFIXES.stream}browser storage (${name}).`,
+  short: (freeMiB: number, estimateMiB: number) => `${SINK_PREFIXES.short}${freeMiB} MiB free, under 2.5 × the ${estimateMiB} MiB estimate: building the file in memory.`,
+  memory: () => `${SINK_PREFIXES.memory}.`,
+};
+export const isSinkMessage = (message: string) => Object.values(SINK_PREFIXES).some(p => message.startsWith(p));
+
 /** The first sink that can take the export, in §7 order. */
 export async function openSink(o: SinkOptions): Promise<Sink> {
   if (o.handle) {
     const handle = o.handle, writable = await handle.createWritable();
-    return streamSink('handle', writable, `Writing to ${handle.name ?? 'the chosen file'}.`, async () => ({ kind: 'handle', name: handle.name, blob: handle.getFile ? await handle.getFile() : new Blob([]) }));
+    return streamSink('handle', writable, SINK_LINES.handle(handle.name ?? 'the chosen file'), async () => ({ kind: 'handle', name: handle.name, blob: handle.getFile ? await handle.getFile() : new Blob([]) }));
   }
   const storage = o.storage ?? (() => navigator.storage?.estimate?.() ?? Promise.resolve({}));
   let free = 0;
@@ -80,13 +92,13 @@ export async function openSink(o: SinkOptions): Promise<Sink> {
       const now = o.now ?? Date.now(); await cleanStaleExports(now);
       const dir = await exportsDir(), name = `export-${now}.mp4`, fh = await dir.getFileHandle(name, { create: true });
       const writable = await fh.createWritable() as unknown as WritableStream<StreamTargetChunk>;
-      return streamSink('opfs', writable, `Writing to browser storage (${name}).`, async () => ({ kind: 'opfs', name, blob: await fh.getFile() }), () => dir.removeEntry(name));
+      return streamSink('opfs', writable, SINK_LINES.opfs(name), async () => ({ kind: 'opfs', name, blob: await fh.getFile() }), () => dir.removeEntry(name));
     } catch { /* OPFS refused: memory below */ }
   }
   const target = new BufferTarget();
   return {
     kind: 'memory', target, fastStart: 'in-memory',
-    message: free < ROOM_FACTOR * o.estimate ? `Browser storage has ${Math.floor(free / 2 ** 20)} MiB free, under 2.5 × the ${Math.ceil(o.estimate / 2 ** 20)} MiB estimate: building the file in memory.` : 'Building the file in memory.',
+    message: free < ROOM_FACTOR * o.estimate ? SINK_LINES.short(Math.floor(free / 2 ** 20), Math.ceil(o.estimate / 2 ** 20)) : SINK_LINES.memory(),
     finish: async () => ({ kind: 'memory', blob: new Blob([target.buffer ?? new ArrayBuffer(0)], { type: 'video/mp4' }) }), abort: async () => undefined,
   };
 }

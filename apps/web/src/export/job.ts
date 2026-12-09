@@ -4,6 +4,7 @@
 // No DOM: editor/export-job.tsx lays these out.
 import type { ProjectStore } from '../store/database';
 import type { ExportResult, Progress } from './pipeline';
+import { isSinkMessage } from './sinks';
 
 /** Findings §7 l.120, in Xapp's order. "Upload to cloud" only when cloud sync is on (ticket l.184); Cutframe has no export upload,
  *  so the editor passes false. */
@@ -43,6 +44,9 @@ export function durationLabel(seconds: number): string {
 }
 /** The size in MiB with one decimal, labelled "MB" as Xapp's modal does (part 3 §44.8). */
 export const sizeLabel = (bytes: number) => `${(bytes / 2 ** 20).toFixed(1)} MB`;
+
+/** The success modal's "Export notes": every message except the sink's destination line (an internal storage name; lane C ruling). */
+export const userMessages = (messages: string[]) => messages.filter(m => !isSinkMessage(m));
 
 /** A Library → Exports row (ticket l.185, T01). Kept in the settings store under "export:<render id>", like the journal rows.
  *  The file itself is not stored: its download link lives as long as the job in this tab (export/index.ts). */

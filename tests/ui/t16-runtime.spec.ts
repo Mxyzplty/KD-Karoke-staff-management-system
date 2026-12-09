@@ -138,6 +138,8 @@ test.describe('B10 forced codec fallback', () => {
     await startFromDialog(page, 'Fallback');
     const modal = successOf(page); await expect(modal).toBeVisible({ timeout: 120_000 });
     const notes = modal.getByRole('list', { name: 'Export notes' }); await expect(notes).toBeVisible(); await expect(notes.getByRole('listitem').filter({ hasText: OPUS_MESSAGE })).toHaveCount(1);
+    // The sink's destination line (an internal storage name) is not a user note (lane C ruling).
+    await expect(notes.getByRole('listitem').filter({ hasText: /browser storage|in memory|^Writing to / })).toHaveCount(0);
     expect(id).toBeTruthy();
   });
   test('B10 without the fault, an export with no fallback shows no "Export notes" list (provisional: the list is only drawn when there are messages)', async ({ page }) => {
