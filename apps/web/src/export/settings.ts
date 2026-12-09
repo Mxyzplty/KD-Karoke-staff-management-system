@@ -83,11 +83,12 @@ export function estimateLabel(s: ExportSettings): string {
 /** The dialog footer (lane R s4): the format uppercased, " · ", then the estimate or the bitrate. */
 export const estimateFooter = (format: string, s: ExportSettings) => `${format.toUpperCase()} · ${estimateLabel(s)}`;
 
-/** Slider moves keep the 100 ms grid, stay inside 0…duration and leave at least one step between the thumbs. */
+/** Slider moves keep the 100 ms grid, stay inside 0…duration and leave at least one step between the thumbs. The end never passes the
+ *  duration: on a duration off the grid it can stop less than one step above the start (landing review P1-1). */
 export const setStart = (s: ExportSettings, t: number): ExportSettings =>
   Number.isFinite(t) ? { ...s, start: Math.min(Math.max(0, tenths(t)), tenths(s.end - RANGE_STEP)) } : s;
 export const setEnd = (s: ExportSettings, t: number, durationSeconds: number): ExportSettings =>
-  Number.isFinite(t) ? { ...s, end: Math.max(Math.min(durationSeconds, tenths(t)), tenths(s.start + RANGE_STEP)) } : s;
+  Number.isFinite(t) ? { ...s, end: Math.max(Math.min(durationSeconds, tenths(t)), Math.min(durationSeconds, tenths(s.start + RANGE_STEP))) } : s;
 /** Keyboard step for a thumb: arrows 100 ms, PageUp / PageDown 1 s. */
 export function rangeKeyDelta(key: string): number {
   return key === 'ArrowRight' || key === 'ArrowUp' ? RANGE_STEP : key === 'ArrowLeft' || key === 'ArrowDown' ? -RANGE_STEP
