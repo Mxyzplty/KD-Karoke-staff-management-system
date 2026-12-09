@@ -562,7 +562,7 @@ describe('(6) CLI refusals (stderr text; the arguments are checked before any fi
     try { await run(process.execPath, [TSX, 'parity/cli.ts', ...args], { encoding: 'utf8', timeout: 180_000 }); return { code: 0, stderr: '' }; }
     catch (e) { const x = e as { code?: number; stderr?: string }; return { code: x.code ?? 1, stderr: String(x.stderr ?? '') }; }
   };
-  const USAGE = /Use --g06-export --sequence <timeline scenario\.json> --xapp-ref <ref-export dir> \[--output <dir>\]/;
+  const USAGE = /Use --g06-export --sequence <timeline scenario\.json> --xapp-ref <tl-ref dir> \[--output <dir>\]/;
   const ALWAYS = /\(it always replays on T08's MG adapter with no provider\)/;
   const both = ['--sequence', 'nowhere.json', '--xapp-ref', 'nowhere'];
   const cases: [string, string[], RegExp][] = [

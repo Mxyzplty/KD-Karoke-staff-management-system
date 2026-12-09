@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// `parity --g06-export --sequence <tl-B-scenario.json> --xapp-ref <ref-export dir> [--output <dir>]`
+// `parity --g06-export --sequence <tl-B-scenario.json> --xapp-ref <tl-ref dir> [--output <dir>]`
+// (--xapp-ref is tl-B's own reference, tl-ref: the replay is checked edit by edit against its command-results.json, 29 results.
+// ref-export holds the mg.add scenario's 24 and is refused on count; review r3 R3-1.)
 // (T16 W13; plan row R19; lane A ruling 14 Nov, option A): the stored G-06 motion-graphic suite through Cutframe's real export
 // (I420 + H.264), the path the `--sequence` runner never reaches. It replaces research's private g06_export.mts once its per-frame
 // SSIMs equal the script's to 4 decimals (RC 5.4; lane R runs that compare on ssim.tsv). It does the script's four things:
