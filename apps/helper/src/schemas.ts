@@ -253,8 +253,8 @@ const TOOL_LIST: Tool[] = [
   ...ASSET_TOOLS, ...MEDIA_TOOLS, ...REFERENCE_TOOLS, ...READ_TOOLS,
   // T16 W16 (contracts exportProject / getExportStatus, #36–40): no 480p, no bitrate or range (20 Mbps, whole timeline).
   { name: 'exportProject', description: 'Render the open project to a video file inside the editor tab. Returns a renderId at once; poll getExportStatus until it is completed or failed. The editor tab must stay open while it renders.',
-    inputSchema: obj({ filename: { type: 'string', description: 'Name without extension (default: the project title)' }, format: { enum: ['mp4', 'webm'], description: 'Container (default mp4)' },
-      resolution: { enum: ['original', '720p', '1080p', '1440p', '4k'], description: 'Output size (default original)' } }) },
+    inputSchema: obj({ filename: { type: 'string', description: 'Name without extension (default: the name given to the last export started in this page load, else export_<ms>; never the project title)' }, format: { enum: ['mp4', 'webm'], description: 'Container (default: the container of the last export started in this page load, else mp4)' },
+      resolution: { enum: ['original', '720p', '1080p', '1440p', '4k'], description: 'Output size (default: the size of the last export started in this page load, else original)' } }) },
   { name: 'getExportStatus', description: 'Poll an export started by exportProject: status rendering, completed (with downloadUrl) or failed (with error). Read-only.',
     inputSchema: obj({ renderId: { type: 'string', description: 'From exportProject' } }, ['renderId']) },
 ];
