@@ -13,10 +13,12 @@
 //     grown 24 px; captions = the bounding rectangle of pixels with any channel >= 128 (< 50 px: no box); "Heading" = a time mask of
 //     pixels near-white (all channels >= 200) on >= 98 % of its frames 0–149, present on a frame when >= 99 % of the mask is near-white.
 //     Offset per item and frame = the largest of the four edge differences; gate ±4 px (EX-P11). Each caption's box must be on
-//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on both sides (RC l.1351: so it is on the stored file); the two
-//     captions' grown regions overlap, so outside a caption's window the pixels the displayed caption inks on all of its own frames
-//     (same side) are left out of that caption's count (D131, option (a)). Not caught: a stale caption k shown on ALL of caption j's
-//     frames (caption-box on j only partly covers it);
+//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on both sides (RC l.1351: so it is on the stored file). The two
+//     captions' grown regions overlap, so on a frame outside caption k's window where caption j shows, k is present if either
+//     (i) its count is >= 50 px once j's steady pixels (inked on every frame of j's window, same side) are left out, or (ii) fewer
+//     than 50 of k's own steady pixels (from k's window, same side) are unlit (D131, D135). Not caught by either: a stale caption
+//     that is moved, re-wrapped or faded through the whole window, or one whose own steady pixels are under 50 px (rule (ii) is
+//     then off);
 //   - loudness (EX-P09, lane C ruling Q3): ffmpeg ebur128 on both files, integrated within ±0.5 LU of --ref, printed as numbers. Our
 //     true peak is reported, not gated: absolute peak and mix-relative loudness are the spec's, Xapp-relative loudness the runner's.
 //     A loudness failure with the in-repo mix row green is a fixture or mix finding.
@@ -239,11 +241,21 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
     }
   }
   const range = ([a, b]: [number, number]) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
-  // The caption boxes (D131). Caption j's own pixels on a side: those inked on every one of its displayed frames there. On a frame
-  // outside caption k's window, the own pixels of each caption displayed there are left out before k's count, so the caption that is
-  // displayed never counts as k; ink that is not on all of j's frames (a stale caption on some of them) still counts. On k's own
-  // frames nothing is left out: the box is captionInkBox's.
+  // The caption boxes (D131, D135). A caption's steady pixels on a side: those inked on every one of its displayed frames there. On a
+  // frame outside caption k's window where another caption j shows, k has a box if either rule finds it:
+  //   (i) the steady pixels of each caption shown there are left out before k's count, so the shown caption never counts as k, and
+  //       ink that is not on all of j's frames (k stale on part of j's window) still counts;
+  //  (ii) fewer than CAPTION_MIN_PIXELS of k's own steady pixels in its region are unlit (k stale through all of j's window, where (i)
+  //       takes k's ink as j's); the box is then that of k's steady pixels. It needs k's steady pixels to be a box themselves.
+  // On k's own frames and on frames where no other caption shows, nothing is left out: the box is captionInkBox's.
   const inWindow = (c: Ot6Layout['captions'][number], f: number) => f >= c.shown[0] && f <= c.shown[1];
+  const bandW = band.x1 - band.x0;
+  /** Pixels set in `m` inside `r` (band-sized maps), not counting those set in `minus`. */
+  const countIn = (m: Uint8Array, r: Region, minus?: Uint8Array) => {
+    let n = 0;
+    for (let y = r.y0; y < r.y1; y++) for (let x = r.x0; x < r.x1; x++) { const i = (y - band.y0) * bandW + x - band.x0; if (m[i] && !minus?.[i]) n++; }
+    return n;
+  };
   for (const side of ['ours', 'theirs'] as const) {
     const own = L.captions.map(c => {
       const frames = range(c.shown).filter(f => f < L.frames);
@@ -253,11 +265,14 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
       return m;
     });
     L.captions.forEach((c, k) => {
+      const mine = own[k], steadyBox = mine ? inkBox(mine, band, c.region) : null;
       for (let f = 0; f < L.frames; f++) {
-        const others = inWindow(c, f) ? [] : L.captions.flatMap((d, j) => j !== k && inWindow(d, f) && own[j] ? [own[j]!] : []);
+        const otherShown = !inWindow(c, f) && L.captions.some((d, j) => j !== k && inWindow(d, f));
+        const others = otherShown ? L.captions.flatMap((d, j) => j !== k && inWindow(d, f) && own[j] ? [own[j]!] : []) : [];
         let drop: Uint8Array | undefined;
         if (others.length) { drop = others[0].slice(); for (const m of others.slice(1)) for (let i = 0; i < drop.length; i++) drop[i] |= m[i]; }
-        caps[side][k][f] = inkBox(ink[side][f], band, c.region, drop);
+        caps[side][k][f] = inkBox(ink[side][f], band, c.region, drop)
+          ?? (otherShown && mine && steadyBox && countIn(mine, c.region, ink[side][f]) < CAPTION_MIN_PIXELS ? steadyBox : null);
       }
     });
   }
