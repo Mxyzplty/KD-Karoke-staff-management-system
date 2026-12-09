@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { projectStore } from '../store/database';
+import { ExportDialog } from './export-dialog';
 import type { Asset, ProjectRecord } from '../store/model';
 import type { AutosaveSession } from '../store/autosave';
 import { uploadToProject } from '../media/ingest';
@@ -113,7 +114,7 @@ function BackupToggle({ assets, navigate }: { assets: Asset[]; navigate: (path: 
 function TopBar({ session, record, assets, navigate, checkpoints }: { session: AutosaveSession; record: ProjectRecord; assets: Asset[]; navigate: (path: string) => void; checkpoints: Checkpoints }) {
   // The template binding this tab shows: the record as loaded, replaced by a bind this tab makes (D100).
   const [binding, setBinding] = useState<TabBinding>({ id: record.template_id, epoch: record.template_epoch ?? 0 });
-  const d = session.document;
+  const d = session.document, [exporting, setExporting] = useState(false);
   return <header className="editor-top">
     <div className="top-row">
       <button aria-label="Back to home" onClick={() => navigate('/')}>‹</button>
@@ -123,7 +124,8 @@ function TopBar({ session, record, assets, navigate, checkpoints }: { session: A
       <MenuButton label="Help" items={[...HELP_LINKS.map(link => ({ label: link.label, onSelect: () => openHelpLink(link, navigate) })), { label: 'Keyboard shortcuts', onSelect: () => setView({ shortcuts: true }) }]}>Help</MenuButton>
       <AgentBadge navigate={navigate} />
       <AgentStatusLine />
-      <button className="primary" onClick={() => dispatch({ type: 'feature', owner: 'T16', label: 'Export' })}>Export</button>
+      <button className="primary" onClick={() => setExporting(true)}>Export</button>
+      {exporting && <ExportDialog doc={d} title={record.title} close={() => setExporting(false)} />}
     </div>
     <div className="top-row second">
       <button aria-label="Undo" title={historyTitle('undo')} disabled={!history.canUndo()} onClick={() => dispatch({ type: 'undo' })}>↶</button>

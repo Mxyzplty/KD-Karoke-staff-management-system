@@ -120,9 +120,10 @@ test('B2 top row: Back, name, template chip → T22, local-only cloud popover, H
   await expect(agent).toContainText('No allowed folders on this device'); await expect(agent).not.toContainText('not yet implemented');
   await agent.getByRole('link', { name: 'Set up →' }).click(); await expect(page).toHaveURL(/\/settings#external-agent$/);
   await page.goBack(); await expect(page.getByRole('status')).toHaveText('Saved locally');
-  // Export → T16; Back → home.
-  await page.getByRole('button', { name: 'Export', exact: true }).click(); await expect(notices(page)).toContainText('Export is not yet implemented (T16).');
-  const log = await intents(page); expect(log.map(l => [l.outcome.code, l.outcome.owner])).toEqual([['NOT_IMPLEMENTED', 'T16']]); // T22 (C8 assertion-only edit): only Export is a stub here
+  // Export opens the T16 dialog (no intent, nothing stored); Back → home.
+  await page.getByRole('button', { name: 'Export', exact: true }).click(); await expect(page.getByRole('dialog', { name: 'Export Video' })).toBeVisible();
+  await page.getByRole('dialog', { name: 'Export Video' }).getByRole('button', { name: 'Cancel' }).click();
+  const log = await intents(page); expect(log).toEqual([]); // T22 (C8 assertion-only edit): no stub is left in this top row
   await expectUntouched(page, id, before);
   await page.getByRole('button', { name: 'Back to home' }).click(); await expect(page).toHaveURL(/\/$/); expect(leaks).toEqual([]);
 });
@@ -688,7 +689,7 @@ test('I1 no provider and no remote request: a full tour of the shell makes only 
   const rail = page.getByRole('navigation', { name: 'Tools' });
   for (const tool of ['Text', 'Motion graphics', 'Shapes', 'Layouts', 'Captions', 'Effects', 'Style presets', 'Voice-over']) await rail.getByRole('tab', { name: tool, exact: true }).click();
   await clip(page, 'clipA').click(); await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.getByRole('button', { name: 'Export', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible(); await expect(notices(page)).toContainText('Export is not yet implemented (T16).'); // T15 (was: notice "Playback is not yet implemented (T15).")
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible(); await expect(page.getByRole('dialog', { name: 'Export Video' })).toBeVisible(); // T16: Export opens its dialog. T15 (was: notice "Playback is not yet implemented (T15).")
   const log = await intents(page); expect(log.length).toBeGreaterThan(1); expect(log.filter(l => l.intent.type === 'togglePlayback').map(l => l.outcome)).toEqual([{ ok: true }]); // T15: Play is real
   for (const l of log.filter(l => l.intent.type !== 'togglePlayback')) { expect(l.outcome.ok).toBe(false); expect(l.outcome.code).toBe('NOT_IMPLEMENTED'); expect(l.outcome.owner).toMatch(/^T\d\d$/); }
   await expectUntouched(page, id, before); expect(await sessionState(page)).toBe('saved'); expect(leaks).toEqual([]);
