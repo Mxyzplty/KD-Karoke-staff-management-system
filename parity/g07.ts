@@ -5,8 +5,10 @@
 // effects block the result carries) and (2) every effects block of a stored read (a context / viewItemDetails result, or
 // `<id>.vid`) with Cutframe's block for the same item (results l.1350: agent id, effectType, name, enabled, order, and the
 // non-default parameters with keyframeCount / keyframeTimes). The inputs S3a / S3b / S3c are the fixture stills (fixture
-// manifest l.47). Not compared here: the preview frames frames/*.jpg (their naming and plan.json are not documented; T10
-// notes), the export (T16), listEffects (T10a's inventory tests check the registry) and the payload of getEffectDetails.
+// manifest l.47). With `export` (parity/golden-export.ts, T16 W13) the state at the exportProject step (or at the end of the
+// replay) is exported by Cutframe and compared with frames/export-cut/ and exports/G-07-effects-subset.ffprobe.json. Not compared
+// here: the preview frames frames/*.jpg (their naming and plan.json are not documented; T10 notes), listEffects (T10a's
+// inventory tests check the registry) and the payload of getEffectDetails.
 // getEffectDetails runs the served path (the helper's schema, then the T18 reads group's handler with no project open) and
 // compares the call envelope like any other step (success, error, code, details.errors); its data layout is not compared
 // until lane R's C4 (the several-name layout) is known. Each call meets the helper's schema check first (apps/helper/src/schemas.ts validate, as G-08): a
@@ -29,10 +31,11 @@ import { TOOLS } from '../apps/web/src/timeline/tools';
 import { TOOLS as HELPER_TOOLS, validate } from '../apps/helper/src/schemas';
 import { group as reads } from '../apps/web/src/agent/tools/reads';
 import type { Handler, ToolContext } from '../apps/web/src/agent/tools/types';
-import type { Asset, AssetLink, RecordData } from '../apps/web/src/store/model';
+import type { Asset, AssetLink, ProjectDocument, RecordData } from '../apps/web/src/store/model';
+import type { GoldenExport } from './golden-export';
 
 type Rec = { [key: string]: Json };
-export type G07Options = { calls: G01Step[][]; assets: Record<string, string>; toolField: string; inputField: string; blockBase?: 0 | 1; output?: string };
+export type G07Options = { calls: G01Step[][]; assets: Record<string, string>; toolField: string; inputField: string; blockBase?: 0 | 1; output?: string; export?: GoldenExport };
 type StepReport = { id: string; tool: string; status: 'passed' | 'failed' | 'deferred' | 'uncompared'; compared: string[]; diffs: Diff[]; deferredDiffs?: Diff[]; documentedDiffs?: Diff[]; note?: string };
 
 const same = (a: Json | undefined, b: Json | undefined): boolean => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) <= 1e-9
@@ -130,7 +133,7 @@ export async function runG07(referenceDir: string, o: G07Options) {
   await mkdir(out, { recursive: true });
   const { assets, links } = stillAssets(o.assets);
   const parts: { steps: StepReport[]; ids: Record<string, string> }[] = [];
-  let n = 0;
+  let n = 0, exported: { doc: ProjectDocument; at: string; report?: StepReport } | undefined;
   setIdSource(() => String(++n).padStart(6, '0'));
   try {
     for (const calls of o.calls) {
@@ -165,6 +168,7 @@ export async function runG07(referenceDir: string, o: G07Options) {
         const report: StepReport = { id, tool, status: 'passed', compared: [], diffs: [] }, documented: Diff[] = [];
         steps.push(report);
         const read = READS.has(tool);
+        if (tool === 'exportProject' && o.export && !exported) { exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)`, report }; report.status = 'uncompared'; report.note = 'the state here is exported by Cutframe and compared with the stored export (report.export)'; continue; }
         if (!read && !TOOLS[tool] && !SERVED[tool]) { report.status = 'uncompared'; report.note = `not replayed: '${tool}' is not a direct-call tool; ${OWNERS[tool] ?? 'its owning ticket compares it'}`; continue; }
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
@@ -203,15 +207,19 @@ export async function runG07(referenceDir: string, o: G07Options) {
         if (!report.compared.length) report.note ??= 'no stored result or effects block for this step';
       }
       parts.push({ steps, ids: Object.fromEntries(map.to) });
+      if (o.export && !exported && parts.length === o.calls.length) exported = { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)' };
     }
   } finally { setIdSource(null); }
+  const ex = o.export && exported ? { at: exported.at, ...await o.export(exported.doc, exported.at, out) } : undefined;
+  if (ex && exported?.report) { const s = exported.report; s.compared.push('export'); s.diffs.push(...ex.diffs); s.status = ex.diffs.length ? 'failed' : 'passed'; }
   const all = parts.flatMap(p => p.steps), count = (s: StepReport['status']) => all.filter(x => x.status === s).length;
   const passed = count('passed'), failed = count('failed'), deferred = count('deferred'), uncompared = count('uncompared'), documented = all.filter(x => x.documentedDiffs).length;
-  const status = failed ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
+  const status = failed || ex?.diffs.length ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
   const report = { version: 1, golden: 'G-07', status, blockBase: stored.blockBase, steps: all.length, passed, failed, deferred, uncompared, documented,
-    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (preview frames, T16 export, listEffects, or no stored result); ${documented} step(s) carry documented-improvement differences`,
-    notCompared: 'the preview frames frames/*.jpg (not built in T10: their naming and plan.json are not documented), frames/export-cut/ and exports/ (T16), the getEffectDetails data (lane R C4 pending), and everything in a stored read except its effects blocks',
-    parts };
+    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (preview frames, ${ex ? 'getExportStatus' : 'T16 export'}, listEffects, or no stored result); ${documented} step(s) carry documented-improvement differences`
+      + (ex ? `; export at ${ex.at}: ${ex.diffs.length ? `${ex.diffs.length} difference(s)` : 'passed'}` : ''),
+    notCompared: `the preview frames frames/*.jpg (not built in T10: their naming and plan.json are not documented), ${ex ? '' : 'frames/export-cut/ and exports/ (T16, --export), '}the getEffectDetails data (lane R C4 pending), and everything in a stored read except its effects blocks`,
+    ...(ex ? { export: { at: ex.at, status: ex.diffs.length ? 'failed' : 'passed', diffs: ex.diffs, ...(ex.summary as Rec) } } : {}), parts };
   await atomicJson(out, 'report.json', report);
   return report;
 }

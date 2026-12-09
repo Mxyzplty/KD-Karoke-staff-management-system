@@ -5,7 +5,8 @@
 // resolvedKeyframes, speedRange, warnings, ops, details.errors[].path / code) and (2) the item's `keyframes` object with
 // `<id>.vid` (sorted by time: times and values to 1e-9, stored easing names, handles, the timeRemap curve; then the
 // stored order). With `frames` (parity/g02-frames.ts, T15) each captureFrame step is compared with the stored preview frames
-// frames/F1-<t>.jpg / F2-<t>.jpg; the export frames and the export's ffprobe facts are T16's and not compared.
+// frames/F1-<t>.jpg / F2-<t>.jpg. With `export` (parity/golden-export.ts, T16 W13) the state at the exportProject step (or at
+// the end of the replay) is exported by Cutframe and compared with exports/frames/E-<t>.png and exports/ffprobe.json.
 // Run by Author on D2 only; implementers test it on synthetic folders (parity/g02-synthetic.ts). For writeKeyframes steps,
 // ops and resolvedKeyframes are compared at the top level and either one in `data` is a call diff (Xapp's result is flat,
 // lane R raw read, 26 Nov (D127)); every other call field is compared wherever each result carries it. Each call meets the
@@ -24,6 +25,7 @@ import { keyframesBlock, remapKeyframes } from '../apps/web/src/timeline/propert
 import { TOOLS } from '../apps/web/src/timeline/tools';
 import { TOOLS as HELPER_TOOLS, validate } from '../apps/helper/src/schemas';
 import type { ProjectDocument, RecordData } from '../apps/web/src/store/model';
+import type { GoldenExport } from './golden-export';
 
 type Rec = { [key: string]: Json };
 /** A stored captureFrame step: its input and the project at that point. F1: before any time remap (results §6 state P), F2:
@@ -33,7 +35,7 @@ export type G02Capture = { id: string; state: 'F1' | 'F2'; input: Json; doc: Pro
  *  and a summary for the report. */
 export type G02Frames = (captures: G02Capture[], out: string) => Promise<{ diffs: Record<string, Diff[]>; summary: Json }>;
 /** `item`: the Xapp id of S1's clip when the stored calls do not create it (the replay places S1 itself). */
-export type G02Options = { calls: G01Step[][]; assets: Record<string, string>; toolField: string; inputField: string; item?: string; blockBase?: 0 | 1; output?: string; frames?: G02Frames };
+export type G02Options = { calls: G01Step[][]; assets: Record<string, string>; toolField: string; inputField: string; item?: string; blockBase?: 0 | 1; output?: string; frames?: G02Frames; export?: GoldenExport };
 type StepReport = { id: string; tool: string; status: 'passed' | 'failed' | 'deferred' | 'uncompared'; compared: string[]; diffs: Diff[]; deferredDiffs?: Diff[]; note?: string };
 
 const same = (a: Json | undefined, b: Json | undefined): boolean => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) <= 1e-9
@@ -110,7 +112,7 @@ export async function runG02(referenceDir: string, o: G02Options) {
   const { assets, links } = fixtureAssets(o.assets), s1 = Object.keys(o.assets).find(k => o.assets[k] === 'S1');
   if (o.item !== undefined && !s1) throw Error('--item places S1: --assets must map one Xapp asset id to S1');
   const parts: { steps: StepReport[]; ids: Record<string, string> }[] = [], captures: (G02Capture & { report: StepReport })[] = [];
-  let n = 0;
+  let n = 0, exported: { doc: ProjectDocument; at: string; report?: StepReport } | undefined;
   setIdSource(() => String(++n).padStart(6, '0'));
   try {
     for (const calls of o.calls) {
@@ -139,6 +141,7 @@ export async function runG02(referenceDir: string, o: G02Options) {
         const read = READS.has(tool);
         // The project as it stands at this step; F2 once a clip carries a time remap.
         if (tool === 'captureFrame' && o.frames) { captures.push({ id, state: e.doc.items.some(i => remapKeyframes(i).length) ? 'F2' : 'F1', input: map.input(input), doc: structuredClone(e.doc), report }); continue; }
+        if (tool === 'exportProject' && o.export && !exported) { exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)`, report }; report.status = 'uncompared'; report.note = 'the state here is exported by Cutframe and compared with the stored export (report.export)'; continue; }
         if (!read && !TOOLS[tool]) { report.status = 'uncompared'; report.note = `not replayed: '${tool}' is not a direct-call tool (${OWNERS[tool] ?? 'its owning ticket'} compares it)`; continue; }
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
@@ -170,6 +173,7 @@ export async function runG02(referenceDir: string, o: G02Options) {
         if (!report.compared.length) report.note ??= 'no stored result or keyframes object for this step';
       }
       parts.push({ steps, ids: Object.fromEntries(map.to) });
+      if (o.export && !exported && parts.length === o.calls.length) exported = { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)' };
     }
   } finally { setIdSource(null); }
   let frames: Json | undefined;
@@ -178,13 +182,16 @@ export async function runG02(referenceDir: string, o: G02Options) {
     for (const c of captures) { const d = r.diffs[c.id] ?? []; c.report.compared.push('frames'); c.report.diffs.push(...d); c.report.status = d.length ? 'failed' : 'passed'; }
     frames = r.summary;
   }
+  const ex = o.export && exported ? { at: exported.at, ...await o.export(exported.doc, exported.at, out) } : undefined;
+  if (ex && exported?.report) { const s = exported.report; s.compared.push('export'); s.diffs.push(...ex.diffs); s.status = ex.diffs.length ? 'failed' : 'passed'; }
   const all = parts.flatMap(p => p.steps), count = (s: StepReport['status']) => all.filter(x => x.status === s).length;
   const passed = count('passed'), failed = count('failed'), deferred = count('deferred'), uncompared = count('uncompared');
-  const status = failed ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
+  const status = failed || ex?.diffs.length ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
   const report = { version: 1, golden: 'G-02', status, blockBase: stored.blockBase, steps: all.length, passed, failed, deferred, uncompared,
-    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (${frames === undefined ? 'T15 / T16 frames and export' : 'T16 export'}, or the tool's owning ticket)`,
-    notCompared: `${frames === undefined ? 'the preview frames frames/F1-<t>.jpg and frames/F2-<t>.jpg (T15, --frames), ' : ''}the export frames exports/frames/E-<t>.png and exports/ffprobe.json (T16), and everything in a stored read except its keyframes object (results §6)`,
-    ...(frames === undefined ? {} : { frames }), parts };
+    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (${[frames === undefined ? 'T15 frames' : '', ex ? '' : 'T16 export'].filter(Boolean).join(', ') || 'getExportStatus'}, or the tool's owning ticket)`
+      + (ex ? `; export at ${ex.at}: ${ex.diffs.length ? `${ex.diffs.length} difference(s)` : 'passed'}` : ''),
+    notCompared: `${frames === undefined ? 'the preview frames frames/F1-<t>.jpg and frames/F2-<t>.jpg (T15, --frames), ' : ''}${ex ? '' : 'the export frames exports/frames/E-<t>.png and exports/ffprobe.json (T16, --export), '}and everything in a stored read except its keyframes object (results §6)`,
+    ...(frames === undefined ? {} : { frames }), ...(ex ? { export: { at: ex.at, status: ex.diffs.length ? 'failed' : 'passed', diffs: ex.diffs, ...(ex.summary as Rec) } } : {}), parts };
   await atomicJson(out, 'report.json', report);
   return report;
 }

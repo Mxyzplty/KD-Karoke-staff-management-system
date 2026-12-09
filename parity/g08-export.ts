@@ -162,7 +162,7 @@ const PAGE_SETUP = `async ({ doc, title, media }) => {
   const id = (await projectStore.create(title, doc)).id, ids = {};
   for (const [key, name] of Object.entries(media)) {
     const blob = await (await fetch('/__g08/media/' + encodeURIComponent(key))).blob();
-    const asset = await projectStore.upload(new File([blob], name, { type: 'video/mp4' }));
+    const asset = await projectStore.upload(new File([blob], name, { type: blob.type || 'video/mp4' }));
     await projectStore.attach(id, asset.id); ids[key] = asset.id;
   }
   const { document } = await projectStore.read(id);
@@ -191,8 +191,9 @@ const PAGE_EXPORT = `async ({ id, range }) => {
 }`;
 export type RangeRun = { range: [number, number]; file?: string; frames?: number; size?: { width: number; height: number }; codec?: string; error?: Json };
 /** Exports frames a…b of `doc` for each range, in one browser session. `doc` names its media '@<key>' in metadata.assetId; `media`
- *  maps each key to a file. The files are written to <out>/export/frames-<a>-<b>.mp4. */
-export async function exportRanges(doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string, o: { port?: number; title?: string } = {}): Promise<RangeRun[]> {
+ *  maps each key to a file. The files are written to <out>/export/frames-<a>-<b>.mp4. With `full`, each range is a full export
+ *  (no range passed), written to <out>/export/full.mp4 (T16 W13's G-02 / G-07 runners pass [[0, count − 1]]). */
+export async function exportRanges(doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string, o: { port?: number; title?: string; full?: boolean } = {}): Promise<RangeRun[]> {
   const fps = fpsOf(doc), dir = path.join(out, 'export');
   await mkdir(dir, { recursive: true });
   const { createServer } = await import('vite'), { chromium } = await import('@playwright/test');
@@ -217,10 +218,10 @@ export async function exportRanges(doc: ProjectDocument, media: Record<string, s
     page.on('framenavigated', f => { if (f === page.mainFrame()) reloaded = true; });
     const runs: RangeRun[] = [];
     for (const r of ranges) {
-      const res = await page.evaluate(`(${PAGE_EXPORT})(${JSON.stringify({ id, range: rangeOf(r, fps, doc.duration) })})`) as { error?: Json; b64?: string; frames: number; size: { width: number; height: number }; codec: string };
+      const res = await page.evaluate(`(${PAGE_EXPORT})(${JSON.stringify({ id, range: o.full ? undefined : rangeOf(r, fps, doc.duration) })})`) as { error?: Json; b64?: string; frames: number; size: { width: number; height: number }; codec: string };
       if (reloaded) throw Error('The export page reloaded during the run (Vite re-optimised its dependencies); run again');
       if (res.error !== undefined) { runs.push({ range: r, error: res.error }); continue; }
-      const file = path.join(dir, `frames-${r[0]}-${r[1]}.mp4`);
+      const file = path.join(dir, o.full ? 'full.mp4' : `frames-${r[0]}-${r[1]}.mp4`);
       await writeFile(file, Buffer.from(res.b64!, 'base64'));
       runs.push({ range: r, file, frames: res.frames, size: res.size, codec: res.codec });
     }

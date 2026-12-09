@@ -52,6 +52,17 @@ async function main() {
     if (report.status !== 'passed') process.exitCode = 1;
     return;
   }
+  if (args.includes('--g06-export')) {
+    // Research-agent-run only (D2): the stored G-06 timeline scenario through Cutframe's real export (parity/g06-export.ts, T16 W13).
+    const usage = 'Use --g06-export --sequence <timeline scenario.json> --xapp-ref <ref-export dir> [--not-scored <times.json>] [--output <dir>]';
+    const sequence = option('--sequence'), ref = option('--xapp-ref');
+    if (!sequence || !ref) throw Error(usage);
+    if (args.includes('--golden') || args.includes('--adapter') || args.includes('--no-provider')) throw Error(`${usage} (it always replays on T08's MG adapter with no provider)`);
+    const report = await (await import('./g06-export')).runG06Export(sequence, ref, { notScoredFile: option('--not-scored'), output: option('--output') });
+    console.log(JSON.stringify({ ...report, rows: `${report.rows.length} rows (report.json, ssim.tsv)` }, null, 2));
+    if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
+    return;
+  }
   const golden = option('--golden');
   if (golden === 'G-09') {
     // Research-agent-run only (D2): replays the stored G-09 sequence and compares the parity-mode mix with Xapp's export audio (parity/g09.ts, T13).
@@ -116,7 +127,8 @@ async function main() {
   }
   if (golden !== undefined) {
     // Author-run only (D2): replays the stored G-01 / G-02 / G-04 / G-07 / G-08 sequence through the direct-call harness (parity/g01.ts, parity/g02.ts, parity/g04.ts, parity/g07.ts, parity/g08.ts).
-    const usage = 'Use --golden G-01 --xapp-ref <dir> --calls <calls.json> --assets <assets.json> --tool-field <name> --input-field <name> [--block-base 0|1] [--output <dir>], or --golden G-02 with the same options and [--item <xapp-item-id>] [--frames --frame-time-unit ms|s|frame], or --golden G-07 with the G-01 options (--assets maps Xapp asset ids to S3a, S3b or S3c), or --golden G-04 with the G-01 options but no --assets (T06: shapes only), or --golden G-08 with the G-01 options (--assets maps Xapp asset ids to S1 or S2c) and [--export --frame-name <regex> --frame-time-unit ms|s|frame --windows <spec> [--media S1=<file>] [--media S2c=<file>] [--export-ffprobe <file>]]';
+    // G-02 / G-07 --export (T16 W13, parity/golden-export.ts): the stored export's layout is research's fact (RC 5.3 part B, D57), so only the media are flags.
+    const usage = 'Use --golden G-01 --xapp-ref <dir> --calls <calls.json> --assets <assets.json> --tool-field <name> --input-field <name> [--block-base 0|1] [--output <dir>], or --golden G-02 with the same options and [--item <xapp-item-id>] [--frames --frame-time-unit ms|s|frame] [--export [--media S1=<file>]], or --golden G-07 with the G-01 options (--assets maps Xapp asset ids to S3a, S3b or S3c) and [--export [--media S3a=<file>] [--media S3b=<file>] [--media S3c=<file>]], or --golden G-04 with the G-01 options but no --assets (T06: shapes only), or --golden G-08 with the G-01 options (--assets maps Xapp asset ids to S1 or S2c) and [--export --frame-name <regex> --frame-time-unit ms|s|frame --windows <spec> [--media S1=<file>] [--media S2c=<file>] [--export-ffprobe <file>]]';
     const ref = option('--xapp-ref'), calls = option('--calls'), assets = option('--assets'), base = option('--block-base'), itemId = option('--item');
     const frames = args.includes('--frames'), unit = option('--frame-time-unit');
     if (!['G-01', 'G-02', 'G-04', 'G-07', 'G-08'].includes(golden) || !ref || !calls || (golden !== 'G-04' && !assets)) throw Error(usage);
@@ -124,8 +136,11 @@ async function main() {
     if (base !== undefined && base !== '0' && base !== '1') throw Error('--block-base must be 0 or 1');
     if (golden !== 'G-02' && itemId !== undefined) throw Error('--item is a G-02 option');
     // G-08 --export (T11 integration round, parity/g08-export.ts): the frame names, their time unit and _windows.json are not documented (T00 harness runbook l.50), so each is a flag.
-    const g08Export = args.includes('--export'), exportFlags = ['--frame-name', '--windows', '--media', '--export-ffprobe'].filter(f => args.includes(f));
-    if (golden !== 'G-08' && (g08Export || exportFlags.length)) throw Error('--export, --frame-name, --windows, --media and --export-ffprobe are G-08 options');
+    const doExport = args.includes('--export'), goldenExport = golden === 'G-02' || golden === 'G-07', g08Export = golden === 'G-08' && doExport;
+    const exportFlags = ['--frame-name', '--windows', '--media', '--export-ffprobe'].filter(f => args.includes(f)), g08Only = exportFlags.filter(f => f !== '--media');
+    if (goldenExport && g08Only.length) throw Error(`${g08Only.join(', ')}: G-08 options (G-02 and G-07 take --export [--media <fixture>=<file>])`);
+    if (goldenExport && !doExport && exportFlags.length) throw Error('--media is only used with --export');
+    if (golden !== 'G-08' && !goldenExport && (doExport || exportFlags.length)) throw Error('--export and --media are G-02, G-07 and G-08 options; --frame-name, --windows and --export-ffprobe are G-08 options');
     if (golden === 'G-08' && !g08Export && (exportFlags.length || unit !== undefined)) throw Error('--frame-name, --frame-time-unit, --windows, --media and --export-ffprobe are only used with --export');
     if (golden !== 'G-02' && (frames || unit !== undefined && golden !== 'G-08')) throw Error('--item, --frames and --frame-time-unit are G-02 options');
     // T00 harness runbook l.50: the unit of <t> in frames/F1-<t>.jpg is not documented, so it is never assumed.
@@ -146,21 +161,33 @@ async function main() {
       const ex = await import('./g08-export');
       exportCompare = ex.compareExport(ref, { frameName, frameUnit: unit as 'ms' | 's' | 'frame', windows: ex.parseWindowSpec(windows), media, exportProbe: option('--export-ffprobe') });
     }
+    let goldenCompare: import('./golden-export').GoldenExport | undefined;
+    if (goldenExport && doExport) {
+      const ge = await import('./golden-export'), spec = golden === 'G-02' ? ge.G02 : ge.G07, names = Object.keys(spec.store), media: Record<string, string> = {};
+      args.forEach((a, i) => {
+        if (a !== '--media') return;
+        const m = /^([^=]+)=(.+)$/.exec(args[i + 1] ?? '');
+        if (!m || !names.includes(m[1])) throw Error(`--media takes ${names.map(n => `${n}=<file>`).join(' or ')} for ${golden}`);
+        if (m[1] in media) throw Error(`--media ${m[1]} is given twice`);
+        media[m[1]] = m[2];
+      });
+      goldenCompare = ge.compareGoldenExport(spec, ref, { media });
+    }
     const { compareFrames, FRAME_TIME_UNITS } = frames || unit !== undefined ? await import('./g02-frames') : { compareFrames: undefined, FRAME_TIME_UNITS: [] };
     if (unit !== undefined && !(FRAME_TIME_UNITS as string[]).includes(unit)) throw Error('--frame-time-unit must be ms, s or frame');
     const common = { calls: JSON.parse(await readFile(calls, 'utf8')), assets: assets === undefined ? {} : JSON.parse(await readFile(assets, 'utf8')), toolField: option('--tool-field') ?? '', inputField: option('--input-field') ?? '',
       blockBase: base === undefined ? undefined : Number(base) as 0 | 1, output: option('--output') };
     const report = golden === 'G-01' ? await (await import('./g01')).runG01(ref, common)
       : golden === 'G-04' ? await (await import('./g04')).runG04(ref, common)
-      : golden === 'G-07' ? await (await import('./g07')).runG07(ref, common)
+      : golden === 'G-07' ? await (await import('./g07')).runG07(ref, { ...common, export: goldenCompare })
       : golden === 'G-08' ? await (await import('./g08')).runG08(ref, { ...common, export: exportCompare })
-      : await (await import('./g02')).runG02(ref, { ...common, item: itemId, frames: compareFrames && compareFrames(ref, unit as 'ms' | 's' | 'frame') });
+      : await (await import('./g02')).runG02(ref, { ...common, item: itemId, frames: compareFrames && compareFrames(ref, unit as 'ms' | 's' | 'frame'), export: goldenCompare });
     console.log(JSON.stringify(report, null, 2));
     if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
     return;
   }
   const sequence = option('--sequence');
-  if (!sequence) throw Error('Use --self-check, import-reference <capture-dir> <out-dir> …, --golden G-01|G-02|G-04|G-07|G-08|G-09|G-13|G-18 …, --ot6-fade <export file> [--output <dir>], or --sequence <scenario.json> [--adapter <module.ts>] [--no-provider] [--xapp-ref <explicit-directory>]');
+  if (!sequence) throw Error('Use --self-check, import-reference <capture-dir> <out-dir> …, --golden G-01|G-02|G-04|G-07|G-08|G-09|G-13|G-18 …, --ot6-fade <export file> [--output <dir>], --g06-export --sequence <scenario.json> --xapp-ref <dir> …, or --sequence <scenario.json> [--adapter <module.ts>] [--no-provider] [--xapp-ref <explicit-directory>]');
   const scenario = JSON.parse(await readFile(sequence, 'utf8')) as Scenario;
   const module = option('--adapter');
   const adapter: ParityAdapter = module ? (await import(pathToFileURL(path.resolve(module)).href)).createAdapter() : new EditorAdapter();
