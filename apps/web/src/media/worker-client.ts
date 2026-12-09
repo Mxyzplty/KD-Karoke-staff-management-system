@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Runs one media job in a fresh worker; aborting terminates the worker (the job stops at once).
-import { MediaError, mediaError } from './codes';
+import { MEDIA_CODES, MediaError, mediaError } from './codes';
 import type { MediaCode } from './codes';
 import { probeMedia } from './probe';
 import type { MediaInfo } from './probe';
@@ -21,7 +21,8 @@ export function runWorker<T>(request: WorkerRequest, signal?: AbortSignal): Prom
       signal?.removeEventListener('abort', stop); worker.terminate();
       const { ok, result, error } = event.data;
       if (ok) resolve(result as T);
-      else reject(error?.code ? new MediaError(error.code as MediaCode, error.message) : Object.assign(new Error(error?.message), { name: 'WorkerError' }));
+      // T42: only a media code makes a MediaError; any other code (a DOMException number, an errno name) is a WorkerError.
+      else reject(typeof error?.code === 'string' && Object.hasOwn(MEDIA_CODES, error.code) ? new MediaError(error.code as MediaCode, error.message) : Object.assign(new Error(error?.message), { name: 'WorkerError' }));
     };
     worker.onerror = event => { signal?.removeEventListener('abort', stop); worker.terminate(); reject(mediaError('EXTRACTION_FAILED', event.message || 'The media worker failed.')); };
     worker.postMessage({ ...request, forceWasm: request.forceWasm ?? forceWasm() });
