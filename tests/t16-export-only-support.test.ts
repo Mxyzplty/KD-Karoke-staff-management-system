@@ -20,14 +20,17 @@ import { ProjectStore } from '../apps/web/src/store/database';
 import type { MediaStore } from '../apps/web/src/store/media';
 import { mediaError } from '../apps/web/src/media/codes';
 import { heldLocks, lockNames, withLock } from '../apps/web/src/media/locks';
-import { probeMedia } from '../apps/web/src/media/probe';
+import { probeMedia, type MediaInfo } from '../apps/web/src/media/probe';
 import { hasStore, STORE } from './media-fixtures';
 import {
   checkAfterGate, checkBytes, checkFresh, checkGate, checkProbePersist, checkScoped, classify, entryState, ExportOnlyError, fixtureManifest,
   IMPORT_INVENTORY, INERT_PATH, probeAndPersist, readBack, scopedSnapshot, type GateObs, type Mods, type Upload,
 } from './ui/t16-export-only-support';
 
-vi.mock('@playwright/test', () => ({ expect: () => { throw new Error('t16-export-only-support.test: @playwright/test is not used here'); } }));
+vi.mock('@playwright/test', () => ({
+  expect: () => { throw new Error('t16-export-only-support.test: @playwright/test is not used here'); },
+  test: { info: () => { throw new Error('t16-export-only-support.test: @playwright/test is not used here'); } },
+}));
 
 const opened: ProjectStore[] = [];
 let tick = Date.parse('2026-11-24T00:00:00Z');
@@ -95,7 +98,7 @@ describe('probe failure', () => {
   });
 });
 
-describe.skipIf(!hasStore)('bytes, guarded probe persistence and scoped rows on the OT-6 corpus file tos-action-30s.mp4 (fixture store)', () => {
+describe.skipIf(!hasStore)('real probe on the OT-6 corpus file tos-action-30s.mp4 (fixture store)', () => {
   const file = path.join(STORE, 'corpus', 'tos-action-30s.mp4'), name = path.basename(file);
   async function uploaded() {
     const t = mk(), { id } = await t.store.create('T16 export-only'), bytes = readFileSync(file), assetId = await upload(t.store, id, bytes, name);
@@ -112,6 +115,31 @@ describe.skipIf(!hasStore)('bytes, guarded probe persistence and scoped rows on 
     expect(r.stored?.status).toBe('processing');
     const snap = await scopedSnapshot({ projectId: id, assetIds: [u.assetId] }, mods);
     expect(checkScoped(snap, { projectId: id, assets: [{ id: u.assetId, sha256: u.fileSha256, size: u.fileSize }] }, 'gate')).toEqual([]);
+  });
+  it('N5 with the real probe: when the sha256 guard trips, updateAsset returns the unchanged row and the setup fails on its fields', async () => {
+    const { store, mods, u } = await uploaded();
+    await store.updateAsset(u.assetId, a => ({ ...a, sha256: 'f'.repeat(64) }));
+    const r = await probeAndPersist({ assetId: u.assetId, sha256: u.fileSha256 }, mods);
+    expect(r.stored).toBeTruthy(); // truthy, yet not written: hence the field comparison
+    expect(() => checkProbePersist(r, u.fileSha256)).toThrow(/stored sha256 .*stored media is not the probe result/);
+  });
+});
+
+// Review fix 2: the N6 bytes and row cases need no corpus: small synthetic bytes with a synthetic manifest entry built from them.
+describe('bytes, guarded persistence and scoped rows on synthetic bytes (no fixture store needed)', () => {
+  const name = 't16-synthetic.mp4';
+  /** A fixed probe result, injected through Mods only for the synthetic N5 case (the real probe cannot read these bytes). */
+  const INFO: MediaInfo = { container: 'mp4', mimeType: 'video/mp4', durationMs: 1000, video: null, audio: null, image: null, capturedAt: null, latitude: null, longitude: null, decoder: null };
+  async function uploaded() {
+    const t = mk(), { id } = await t.store.create('T16 export-only synthetic');
+    const bytes = new TextEncoder().encode(`T16 export-only synthetic original ${crypto.randomUUID()}\n`.repeat(64)), assetId = await upload(t.store, id, bytes, name);
+    const u: Upload = { file: name, name, assetId, fileSize: bytes.length, fileSha256: sha(bytes), manifest: { size: bytes.length, sha256: sha(bytes) } };
+    return { ...t, id, bytes, u };
+  }
+  it('the synthetic bytes pass the bytes check (positive control)', async () => {
+    const { mods, u } = await uploaded();
+    expect(() => checkBytes(u, { assetId: u.assetId })).toThrow(); // a read-back with no hash is not a pass
+    checkBytes(u, await readBack({ assetId: u.assetId }, mods));
   });
   it('mutated bytes fail', async () => {
     const { files, mods, bytes, u } = await uploaded();
@@ -134,21 +162,20 @@ describe.skipIf(!hasStore)('bytes, guarded probe persistence and scoped rows on 
   it('N5: when the sha256 guard trips, updateAsset returns the unchanged row and the setup fails on its fields', async () => {
     const { store, mods, u } = await uploaded();
     await store.updateAsset(u.assetId, a => ({ ...a, sha256: 'f'.repeat(64) }));
-    const r = await probeAndPersist({ assetId: u.assetId, sha256: u.fileSha256 }, mods);
+    const r = await probeAndPersist({ assetId: u.assetId, sha256: u.fileSha256 }, { ...mods, probeMedia: async () => INFO });
     expect(r.stored).toBeTruthy(); // truthy, yet not written: hence the field comparison
     expect(() => checkProbePersist(r, u.fileSha256)).toThrow(/stored sha256 .*stored media is not the probe result/);
   });
   it('an unexplained preparation row fails the gate', async () => {
     const { store, mods, id, u } = await uploaded();
-    checkProbePersist(await probeAndPersist({ assetId: u.assetId, sha256: u.fileSha256 }, mods), u.fileSha256);
     await store.putRow('preparations', { id: u.assetId, attemptId: 'not-ours', phase: 'running', startedAt: 0, updatedAt: 0, sourceRevision: u.fileSha256, budgetMs: 300_000 });
+    // No probe here, so "no persisted probe media" is reported too: toContain, not exact equality.
     const scoped = checkScoped(await scopedSnapshot({ projectId: id, assetIds: [u.assetId] }, mods), { projectId: id, assets: [{ id: u.assetId, sha256: u.fileSha256, size: u.fileSize }] }, 'gate');
-    expect(scoped).toEqual([`gate: unexplained per-asset row preparations:${u.assetId}`]);
+    expect(scoped).toContain(`gate: unexplained per-asset row preparations:${u.assetId}`);
     expect(() => checkGate({ ...CLEAN, scoped })).toThrow(/unexplained per-asset row preparations:/);
   });
   it('N1: a tombstoned link is not a live link and fails the scoped check', async () => {
     const { store, mods, id, u } = await uploaded();
-    checkProbePersist(await probeAndPersist({ assetId: u.assetId, sha256: u.fileSha256 }, mods), u.fileSha256);
     await store.detach(id, u.assetId);
     expect(await store.projectAssets(id)).toEqual([]);
     const f = checkScoped(await scopedSnapshot({ projectId: id, assetIds: [u.assetId] }, mods), { projectId: id, assets: [{ id: u.assetId, sha256: u.fileSha256, size: u.fileSize }] }, 'gate');

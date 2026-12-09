@@ -30,6 +30,7 @@
 // absent and they import the real modules from the dev server; tests/t16-export-only-support.test.ts passes the real modules over
 // fake-indexeddb. The checkers (checkFresh, checkBytes, checkProbePersist, checkScoped, checkGate, checkAfterGate) are pure.
 // Written, not run (lane A lights gated).
+import { test } from '@playwright/test';
 import type { BrowserContext, CDPSession, Page, Request, TestInfo, WebSocket, Worker } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -274,7 +275,7 @@ export type ExportOnlyLedger = {
   gate?: GateObs; gateScoped?: Scoped; afterGate?: { requests: Req[]; workers: string[]; labels: { url: string; label: string }[]; scoped?: Scoped; failures: string[] };
   notVerified: string[];
 };
-type Monitor = { ledger: ExportOnlyLedger; stop: () => void; gate: (expected: Expected) => Promise<void>; afterGate: () => { requests: Req[]; workers: string[] } };
+type Monitor = { ledger: ExportOnlyLedger; attachCdp: () => Promise<void>; stop: () => void; gate: (expected: Expected) => Promise<void>; afterGate: () => { requests: Req[]; workers: string[] } };
 async function monitor(page: Page): Promise<Monitor> {
   const context: BrowserContext = page.context(), t0 = Date.now(), initialPages = new Set(context.pages());
   const ledger: ExportOnlyLedger = { method: EXPORT_ONLY_METHOD, startedAt: new Date(t0).toISOString(), uploads: [], readBacks: [], probes: [], notVerified: [
@@ -284,6 +285,8 @@ async function monitor(page: Page): Promise<Monitor> {
     'Vite 8.3.5 serving no /@vite/client to a route-fulfilled document and the pre-bundled deps file names (N4)',
     'any effect of the extra CDP session on timing before it is detached at the gate (N7)',
     'where Playwright shows attachments made in beforeAll',
+    'whether Vite\'s dev server injects /@vite/env or /@vite/client into module worker entries (vite.config.ts worker.format \'es\'): '
+      + 'if it injects /@vite/client and context request events include worker requests, finish() throws on every run (N4.3 instrument finding)',
   ] };
   let phase: 'setup' | 'after-gate' = 'setup';
   const requests = new Map<Request, Req>(), workers: { url: string; phase: string }[] = [], sockets: string[] = [];
@@ -295,13 +298,18 @@ async function monitor(page: Page): Promise<Monitor> {
   const onSocket = (w: WebSocket) => sockets.push(`${phase} ${w.url()}`);
   context.on('request', onRequest); context.on('response', onResponse); context.on('requestfinished', onFinished); context.on('requestfailed', onFailed);
   page.on('worker', onWorker); page.on('websocket', onSocket);
-  const cdpState: GateObs['cdp'] = { attached: [] };
+  const cdpState: GateObs['cdp'] = { attached: [], error: 'CDP auto-attach never sent' };
   let cdp: CDPSession | undefined;
-  try {
-    cdp = await context.newCDPSession(page);
-    cdp.on('Target.attachedToTarget', e => { if (phase === 'setup') cdpState.attached.push({ type: e.targetInfo.type, url: e.targetInfo.url }); });
-    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-  } catch (e) { cdpState.error = (e as Error).message; }
+  // Review fix 3: sent after the inert goto and before the first evaluate (no worker can exist before the first module import), so
+  // whether the setting survives the about:blank -> http navigation does not matter.
+  const attachCdp = async () => {
+    delete cdpState.error;
+    try {
+      cdp = await context.newCDPSession(page);
+      cdp.on('Target.attachedToTarget', e => { if (phase === 'setup') cdpState.attached.push({ type: e.targetInfo.type, url: e.targetInfo.url }); });
+      await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    } catch (e) { cdpState.error = (e as Error).message; }
+  };
   const stop = () => {
     context.off('request', onRequest); context.off('response', onResponse); context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
     page.off('worker', onWorker); page.off('websocket', onSocket);
@@ -324,7 +332,11 @@ async function monitor(page: Page): Promise<Monitor> {
     phase = 'after-gate';
   };
   const afterGate = () => ({ requests: [...requests.values()].filter(r => r.phase === 'after-gate'), workers: workers.filter(w => w.phase === 'after-gate').map(w => w.url) });
-  return { ledger, stop, gate, afterGate };
+  return { ledger, attachCdp, stop, gate, afterGate };
+}
+/** Review fix 1: a snapshot of the ledger as it stands, so a failure before finish() still leaves the evidence. */
+async function attachLedger(name: string, ledger: ExportOnlyLedger) {
+  await test.info().attach(name, { body: JSON.stringify(ledger, null, 2), contentType: 'application/json' });
 }
 
 export type ExportOnlySetup = { id: string; assets: Record<string, string>; ledger: ExportOnlyLedger; finish: (testInfo: TestInfo) => Promise<void> };
@@ -332,40 +344,52 @@ export type ExportOnlySetup = { id: string; assets: Record<string, string>; ledg
  *  upload + attach + link, byte verification, real probe with guarded persistence, quiescence gate. Returns { id, assets } as setup()
  *  does (t16a-support.ts:48-57), plus the ledger and `finish`, which the spec calls after its first full export to attach the ledger. */
 export async function exportOnlySetup(page: Page, doc: unknown, files: Record<string, string>, title: string): Promise<ExportOnlySetup> {
+  // Review fix 4: requests made before monitor() starts are never seen by the gate.
+  if (page.url() !== 'about:blank') throw new ExportOnlyError(`unsupported: page already navigated (${page.url()}), want about:blank at entry`);
   const m = await monitor(page), { ledger } = m;
-  // N2: exact same-origin path only (never a glob that could catch /src/**), so the font route (fonts.* hosts only) cannot overlap.
-  await page.route(u => u.pathname === INERT_PATH && ['127.0.0.1', 'localhost'].includes(u.hostname), r => r.fulfill({ status: 200, contentType: 'text/html', body: INERT_HTML }));
-  await page.goto(INERT_PATH);
-  ledger.entry = await page.evaluate(entryState, null);
-  checkFresh(ledger.entry);
-  const id = await page.evaluate(async ({ doc, title }) => { const s = '/src/store/database.ts'; const { projectStore } = await import(/* @vite-ignore */ s); return (await projectStore.create(title, doc)).id as string; }, { doc, title });
-  const manifest = fixtureManifest(), byFile = new Map<string, Upload>(), assets: Record<string, string> = {};
-  for (const [clipId, file] of Object.entries(files)) {
-    let u = byFile.get(file);
-    if (!u) {
-      const bytes = readFileSync(file), name = path.basename(file);
-      const assetId = await uploadAsset(page, id, bytes, name, mimeOf(file));
-      u = { file, name, assetId, fileSize: bytes.length, fileSha256: createHash('sha256').update(bytes).digest('hex'), manifest: manifest.get(name) };
-      byFile.set(file, u); ledger.uploads.push(u);
+  try {
+    // N2: exact same-origin path only (never a glob that could catch /src/**), so the font route (fonts.* hosts only) cannot overlap.
+    await page.route(u => u.pathname === INERT_PATH && ['127.0.0.1', 'localhost'].includes(u.hostname), r => r.fulfill({ status: 200, contentType: 'text/html', body: INERT_HTML }));
+    await page.goto(INERT_PATH);
+    await m.attachCdp();
+    ledger.entry = await page.evaluate(entryState, null);
+    checkFresh(ledger.entry);
+    const id = await page.evaluate(async ({ doc, title }) => { const s = '/src/store/database.ts'; const { projectStore } = await import(/* @vite-ignore */ s); return (await projectStore.create(title, doc)).id as string; }, { doc, title });
+    const manifest = fixtureManifest(), byFile = new Map<string, Upload>(), assets: Record<string, string> = {};
+    for (const [clipId, file] of Object.entries(files)) {
+      let u = byFile.get(file);
+      if (!u) {
+        const bytes = readFileSync(file), name = path.basename(file);
+        const assetId = await uploadAsset(page, id, bytes, name, mimeOf(file));
+        u = { file, name, assetId, fileSize: bytes.length, fileSha256: createHash('sha256').update(bytes).digest('hex'), manifest: manifest.get(name) };
+        byFile.set(file, u); ledger.uploads.push(u);
+      }
+      await linkClip(page, id, u.assetId, clipId); assets[clipId] = u.assetId;
     }
-    await linkClip(page, id, u.assetId, clipId); assets[clipId] = u.assetId;
+    for (const u of byFile.values()) { const r = await page.evaluate(readBack, { assetId: u.assetId }); ledger.readBacks.push(r); checkBytes(u, r); }
+    for (const u of byFile.values()) {
+      const r = await page.evaluate(probeAndPersist, { assetId: u.assetId, sha256: u.fileSha256 });
+      ledger.probes.push({ assetId: u.assetId, info: r.info, stored: r.stored });
+      checkProbePersist(r, u.fileSha256);
+    }
+    const expected: Expected = { projectId: id, assets: [...byFile.values()].map(u => ({ id: u.assetId, sha256: u.fileSha256, size: u.fileSize })) };
+    await m.gate(expected);
+    // Review fix 1: the gate-time ledger, so an export failure before finish() still leaves the gate evidence.
+    await attachLedger('export-only proof ledger (at the gate)', ledger);
+    const finish = async (testInfo: TestInfo) => {
+      const after = m.afterGate();
+      m.stop();
+      const scoped = await page.evaluate(scopedSnapshot, { projectId: id, assetIds: expected.assets.map(a => a.id) });
+      const { failures, labels } = checkAfterGate(after.requests, checkScoped(scoped, expected, 'after the full export'));
+      ledger.afterGate = { ...after, labels, scoped, failures }; ledger.finishedAt = new Date().toISOString();
+      await testInfo.attach('export-only proof ledger (after the gate)', { body: JSON.stringify(ledger, null, 2), contentType: 'application/json' });
+      fail(failures, 'after the gate');
+    };
+    return { id, assets, ledger, finish };
+  } catch (e) {
+    // Review fix 1: attach the ledger so far, then rethrow the original failure (an attach failure is appended, never swallowed).
+    try { await attachLedger('export-only proof ledger (setup failure)', ledger); }
+    catch (a) { if (e instanceof Error) e.message += ` [ledger attach also failed: ${(a as Error).message}]`; }
+    throw e;
   }
-  for (const u of byFile.values()) { const r = await page.evaluate(readBack, { assetId: u.assetId }); ledger.readBacks.push(r); checkBytes(u, r); }
-  for (const u of byFile.values()) {
-    const r = await page.evaluate(probeAndPersist, { assetId: u.assetId, sha256: u.fileSha256 });
-    ledger.probes.push({ assetId: u.assetId, info: r.info, stored: r.stored });
-    checkProbePersist(r, u.fileSha256);
-  }
-  const expected: Expected = { projectId: id, assets: [...byFile.values()].map(u => ({ id: u.assetId, sha256: u.fileSha256, size: u.fileSize })) };
-  await m.gate(expected);
-  const finish = async (testInfo: TestInfo) => {
-    const after = m.afterGate();
-    m.stop();
-    const scoped = await page.evaluate(scopedSnapshot, { projectId: id, assetIds: expected.assets.map(a => a.id) });
-    const { failures, labels } = checkAfterGate(after.requests, checkScoped(scoped, expected, 'after the full export'));
-    ledger.afterGate = { ...after, labels, scoped, failures }; ledger.finishedAt = new Date().toISOString();
-    await testInfo.attach('export-only proof ledger', { body: JSON.stringify(ledger, null, 2), contentType: 'application/json' });
-    fail(failures, 'after the gate');
-  };
-  return { id, assets, ledger, finish };
 }
