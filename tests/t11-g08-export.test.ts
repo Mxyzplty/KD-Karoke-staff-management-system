@@ -364,7 +364,7 @@ describe('(c) CLI refusals (the arguments are checked before any file is read; s
   const NEEDS = /--export needs --frame-name <regex> \(group 1 = the frame time\), --frame-time-unit ms\|s\|frame and --windows start=<field>,length=<field>,label=<field>,unit=ms\|s\|frame\[,list=<key>\]: .*\(T00 harness runbook l\.50\)/;
 
   it('--export on G-01: the export options are G-08 options', () => {
-    refused(['--export'], /--export, --frame-name, --windows, --media and --export-ffprobe are G-08 options/, ['--golden', 'G-01', ...g08.slice(2)]);
+    refused(['--export'], /--export and --media are G-02, G-07 and G-08 options; --frame-name, --windows and --export-ffprobe are G-08 options/, ['--golden', 'G-01', ...g08.slice(2)]);
   });
   it('--frame-name without --export on G-08: only used with --export', () => {
     refused(['--frame-name', '^E-(\\d+)\\.png$'], /--frame-name, --frame-time-unit, --windows, --media and --export-ffprobe are only used with --export/);
