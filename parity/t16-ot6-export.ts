@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// T16 W14 (plan rows A11 and A15 on OT-6): the whole OT-6 timeline exported by Cutframe, against a stored Xapp export of it.
+// Lane R runs it (D2: the stored file is private); in the repo only the synthetic self-check tests/t16-parity-export.test.ts runs.
+//   npx tsx parity/t16-ot6-export.ts --ref <Xapp OT-6 export .mp4> --out <dir> [--boxes <file>] [--store <dir>] [--port <n>]
+// The document is our own rebuild, fixtures/OT-6 export timeline 13.92s (C).json (ot6Document): the three corpus clips on V1 (the
+// speech vignette, the 1 s Fade on the first cut, the music clip's linear volume keyframes 1.0 @ 90 ms → 0.0 @ 3590 ms), the
+// "Heading" text on O1 and the two default captions on C1. It is exported once in full (parity/g08-export.ts exportRanges, a
+// persistent context as golden-export.ts). Then, ours against --ref:
+//   - stream facts (golden-export.ts streamFacts / storedDiffs) and the A/V rule on ours (compareFacts: 0 <= audio − video < 21.4 ms
+//     for AAC, start within 1 frame);
+//   - every frame: SSIM >= 0.98 (A15; transition-metrics.ts) and PSNR >= 30 dB over RGB (EX-P11, F3 l.259);
+//   - text boxes by the method of Xapp reference compares and facts (C).md 5.2, the same on both sides: each item's fixture box
+//     grown 24 px; captions = the bounding rectangle of pixels with any channel >= 128 (< 50 px: no box); "Heading" = a time mask of
+//     pixels near-white (all channels >= 200) on >= 98 % of its frames 0–149, present on a frame when >= 99 % of the mask is near-white.
+//     Offset per item and frame = the largest of the four edge differences; gate ±4 px (EX-P11). Each caption's box must be on
+//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on our side (RC 5.2: the same holds on the stored file);
+//   - loudness (EX-P09, lane C ruling Q3): ffmpeg ebur128 on both files, integrated within ±0.5 LU of --ref, printed as numbers; our
+//     true peak <= −1.0 dBFS + 0.1 dB (AAC). A loudness failure with the in-repo mix row green is a fixture or mix finding.
+// --boxes <file>: lane R's per-frame boxes of the stored export ({ heading: {<frame>: [l, t, r, b, …]}, caption: {<frame>: …} }, the
+// first four numbers read as left, top, right, bottom in px, inclusive). Given, they are Xapp's boxes and the boxes measured from --ref
+// are compared with them as a method check. Privacy (RC 5.2): no Xapp box value is written or printed, only offsets and pass / fail.
+// Own provisional choices, not Xapp parity: caption 2's box (the fixture has no width) is the canvas width at x 0, so the line is
+// centred at 540 and unbroken, where a measured box would put it too; the captions' Open Sans Regular comes from fonts.googleapis.com
+// (the app's font path; Open Sans is not bundled), so the run needs network: a FONT_* export error says it had none.
+// Exit: 0 passed, 1 failed, 2 usage error or nothing compared (the export failed).
+import { spawnSync } from 'node:child_process';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Json } from './normalise';
+import { atomicJson, inside, resolvedDestination } from './runner';
+import { compareFacts, probeFile, storedDiffs, streamFacts } from './golden-export';
+import { decodeFrames, exportRanges, MIN_SSIM, ssim, storeFile } from './g08-export';
+import { OT6_FIXTURE } from './ot6-fade';
+import type { ProjectDocument } from '../apps/web/src/store/model';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const MIN_PSNR_DB = 30, BOX_TOLERANCE_PX = 4, LOUDNESS_TOLERANCE_LU = 0.5, MAX_TRUE_PEAK_DBFS = -1.0 + 0.1;
+/** RC 5.2 method constants. */
+export const BOX_GROW_PX = 24, CAPTION_LEVEL = 128, CAPTION_MIN_PIXELS = 50, HEADING_LEVEL = 200, HEADING_MASK_SHARE = 0.98, HEADING_PRESENT_SHARE = 0.99;
+/** Frames decoded per ffmpeg call: 24 × 1080 × 1920 × 4 ≈ 200 MB per side. */
+export const CHUNK_FRAMES = 24;
+
+// ---- Arguments ----------------------------------------------------------------------------------------------------------------
+export class UsageError extends Error { readonly exitCode = 2; }
+export const USAGE = 'Use npx tsx parity/t16-ot6-export.ts --ref <Xapp OT-6 export .mp4> --out <dir> [--boxes <file>] [--store <dir>] [--port <n>]';
+export type Ot6Args = { ref: string; out: string; boxes?: string; store?: string; port?: number };
+const FLAGS = ['--ref', '--out', '--boxes', '--store', '--port'] as const;
+/** Every flag takes one value; an unknown flag, a repeated flag, a missing value or a missing --ref / --out is a usage error. */
+export function parseArgs(argv: string[]): Ot6Args {
+  const got: Partial<Record<(typeof FLAGS)[number], string>> = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    const flag = argv[i] as (typeof FLAGS)[number], v = argv[i + 1];
+    if (!FLAGS.includes(flag)) throw new UsageError(`Unknown argument ${argv[i]}. ${USAGE}`);
+    if (got[flag] !== undefined) throw new UsageError(`${flag} is given twice. ${USAGE}`);
+    if (v === undefined || v.startsWith('--')) throw new UsageError(`${flag} needs a value. ${USAGE}`);
+    got[flag] = v;
+  }
+  if (!got['--ref'] || !got['--out']) throw new UsageError(`--ref and --out are required. ${USAGE}`);
+  const port = got['--port'] === undefined ? undefined : Number(got['--port']);
+  if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536)) throw new UsageError(`--port ${got['--port']} is not a port number. ${USAGE}`);
+  return { ref: got['--ref'], out: got['--out'], ...(got['--boxes'] ? { boxes: got['--boxes'] } : {}), ...(got['--store'] ? { store: got['--store'] } : {}), ...(port ? { port } : {}) };
+}
+/** The real --ref file and the resolved --out directory; --out may not hold, be or sit inside --ref (or --boxes): the run never writes
+ *  over its inputs (g06-export.ts's rule). */
+export async function checkPaths(a: Ot6Args): Promise<{ ref: string; out: string; boxes?: string }> {
+  const real = (f: string, flag: string) => realpath(path.resolve(f)).catch(() => { throw new UsageError(`${flag} ${f} does not exist. ${USAGE}`); });
+  const ref = await real(a.ref, '--ref'), boxes = a.boxes === undefined ? undefined : await real(a.boxes, '--boxes'), out = await resolvedDestination(path.resolve(a.out));
+  for (const [flag, f] of [['--ref', ref], ['--boxes', boxes]] as const) if (f && (inside(out, f) || inside(f, out))) throw new UsageError(`--out and ${flag} overlap: the run would write next to or over its input. ${USAGE}`);
+  return { ref, out, ...(boxes ? { boxes } : {}) };
+}
+
+// ---- The OT-6 document (pure) ---------------------------------------------------------------------------------------------------
+type Fx = { project: { canvas: { width: number; height: number }; fps: number; background: string; durationMs: number; expectedExportVideoFrames: number };
+  items: any[]; captionStyles: Record<string, any>; transitions: any[] };
+export type SourceMs = { speech: number; action: number; music: number };
+const value = (v: unknown) => ({ defaultValue: v, keyframes: [] });
+const track = (id: string, kind: string) => ({ id, name: id, kind, muted: false, solo: false, locked: false, hidden: false, volume: 1 });
+const MEDIA: Record<string, keyof SourceMs> = { 'v1-speech': 'speech', 'v1-action': 'action', 'v1-music': 'music' };
+/** The caption box each caption item gets: the fixture's, or for a caption without a width (caption 2) the canvas width at x 0. */
+export const captionBox = (fx: Fx, c: any) => c.box.width === null ? { x: 0, y: c.box.y, width: fx.project.canvas.width, height: c.box.height } : { ...c.box };
+/** OT-6 as a schema-4 document: clips name their media '@speech' / '@action' / '@music' (exportRanges uploads and swaps them). */
+export function ot6Document(fx: Fx, sourceMs: SourceMs): ProjectDocument {
+  const byId = (id: string) => { const i = fx.items.find(x => x.id === id); if (!i) throw Error(`${OT6_FIXTURE} has no item ${id}`); return i; };
+  const clip = (id: string) => {
+    const s = byId(id), p = s.properties, key = MEDIA[id];
+    const volume = Array.isArray(s.volumeKeyframes) && s.volumeKeyframes.length
+      ? { volume: { defaultValue: s.volumeKeyframes[0].value, keyframes: s.volumeKeyframes.map((k: { atItemMs: number; value: number }, n: number) => ({ id: `${id}-volume-${n}`, time: s.trimMs.from + k.atItemMs, value: k.value, easing: 'linear' })) } }
+      : p.volume === undefined ? {} : { volume: value(p.volume) };
+    return { id, type: 'video', trackId: 'V1', display: { ...s.displayMs }, trim: { ...s.trimMs }, playbackRate: s.speed, sourceDuration: sourceMs[key], details: { name: s.source }, metadata: { assetId: `@${key}` },
+      properties: { positionX: value(p.x), positionY: value(p.y), width: value(p.width), height: value(p.height), scale: value(p.scale), opacity: value(p.opacity), ...volume },
+      ...(s.effects.length ? { effects: s.effects.map((e: { kind: string; params: Record<string, number> }, order: number) => ({ id: `${id}-${e.kind}`, effectId: e.kind, enabled: true, order,
+        parameters: Object.fromEntries(Object.entries(e.params).map(([k, v]) => [k, value(v)])) })) } : {}) };
+  };
+  const t = byId('o1-text'), tp = t.properties;
+  const text = { id: t.id, type: 'text', trackId: 'O1', display: { ...t.displayMs }, trim: { from: 0, to: t.displayMs.to - t.displayMs.from }, playbackRate: 1, masks: [], effects: [],
+    details: { text: t.text, fontFamily: 'Roboto-Bold', fontFamilyDisplay: tp.fontFamily },
+    properties: { opacity: value(1), scale: value(1), rotation: value(0), fontSize: value(tp.fontSize), fontWeight: value(tp.fontWeight), fontStyle: value(tp.fontStyle), color: value(tp.color),
+      backgroundColor: value('transparent'), textAlign: value(tp.textAlign), wordWrap: value('break-word'), borderWidth: value(tp.strokeWidth), borderColor: value('#000000'),
+      positionX: value(tp.x), positionY: value(tp.y), width: value(tp.width), height: value(tp.height) } };
+  const caption = (id: string) => {
+    const c = byId(id), st = fx.captionStyles[c.style], box = captionBox(fx, c), from = c.displayMs.from, src = byId(c.generatedFrom), srcAt = (ms: number) => ms - src.displayMs.from + src.trimMs.from;
+    const words = c.words.map((w: { text: string; fromMs: number; toMs: number }) => ({ text: w.text, startMs: w.fromMs - from, endMs: w.toMs - from, sourceStartMs: srcAt(w.fromMs), sourceEndMs: srcAt(w.toMs) }));
+    return { id, type: 'caption', trackId: 'C1', display: { ...c.displayMs }, trim: { from: 0, to: c.displayMs.to - from }, playbackRate: 1, masks: [], effects: [], metadata: { captionMode: 'detached' },
+      details: { text: c.text, words, fontFamily: 'OpenSans-Regular', fontFamilyDisplay: st.fontFamily, renderMode: st.renderMode, renderConfig: {} },
+      properties: { fontSize: value(st.fontSize), fontWeight: value(String(st.fontWeight)), fontStyle: value(st.fontStyle), color: value(st.color), backgroundColor: value(st.background),
+        borderWidth: value(st.strokeWidth), borderColor: value(st.strokeColor), textAlign: value(st.textAlign), textTransform: value(st.textTransform), letterSpacing: value(st.letterSpacing),
+        opacity: value(1), scale: value(1), rotation: value(0), positionX: value(box.x), positionY: value(box.y), width: value(box.width), height: value(box.height) } };
+  };
+  const tr = fx.transitions.find(x => x.id === 't1');
+  if (!tr) throw Error(`${OT6_FIXTURE} has no transition t1`);
+  const tracks = [track('V1', 'video'), track('O1', 'overlay'), track('C1', 'caption')]; // bottom first (render/model.ts §53.5): V1, O1, C1
+  return { schemaVersion: 4, rev: 0, groups: {}, duration: fx.project.durationMs, fps: fx.project.fps, size: { ...fx.project.canvas }, background: { type: 'color', value: fx.project.background },
+    markers: [], tracks, layerOrder: tracks.map(x => ({ type: 'track', id: x.id })),
+    items: [clip('v1-speech'), clip('v1-action'), clip('v1-music'), text, caption('c1-caption-1'), caption('c1-caption-2')],
+    transitions: [{ id: tr.id, trackId: 'V1', fromId: tr.fromItem, toId: tr.toItem, kind: tr.kind, durationMs: tr.durationMs, alignment: tr.alignment }] } as unknown as ProjectDocument;
+}
+
+// ---- Measurements (pure) ------------------------------------------------------------------------------------------------------
+export type Region = { x0: number; y0: number; x1: number; y1: number };              // [x0, x1) × [y0, y1)
+export type Box = { left: number; top: number; right: number; bottom: number };        // inclusive px
+/** A layout box grown by `grow` px each side, clipped to the frame. */
+export const grown = (b: { x: number; y: number; width: number; height: number }, W: number, H: number, grow = BOX_GROW_PX): Region =>
+  ({ x0: Math.max(0, Math.floor(b.x - grow)), y0: Math.max(0, Math.floor(b.y - grow)), x1: Math.min(W, Math.ceil(b.x + b.width + grow)), y1: Math.min(H, Math.ceil(b.y + b.height + grow)) });
+/** PSNR over the RGB channels (alpha ignored), in dB; identical frames → Infinity. */
+export function psnr(a: Uint8Array, b: Uint8Array): number {
+  let se = 0, n = 0;
+  for (let i = 0; i < a.length; i += 4) for (let k = 0; k < 3; k++) { const d = a[i + k] - b[i + k]; se += d * d; n++; }
+  return se === 0 ? Infinity : 10 * Math.log10(255 * 255 / (se / n));
+}
+/** RC 5.2 step 3: the smallest rectangle holding every pixel of `region` with any channel >= CAPTION_LEVEL; null under CAPTION_MIN_PIXELS. */
+export function captionInkBox(frame: Uint8Array, W: number, r: Region): Box | null {
+  let n = 0, left = Infinity, top = Infinity, right = -1, bottom = -1;
+  for (let y = r.y0; y < r.y1; y++) for (let x = r.x0; x < r.x1; x++) {
+    const i = (y * W + x) * 4;
+    if (frame[i] >= CAPTION_LEVEL || frame[i + 1] >= CAPTION_LEVEL || frame[i + 2] >= CAPTION_LEVEL) { n++; left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); }
+  }
+  return n < CAPTION_MIN_PIXELS ? null : { left, top, right, bottom };
+}
+/** RC 5.2 step 4, per frame: which pixels of `region` are near-white (all channels >= HEADING_LEVEL), row-major in the region. */
+export function nearWhite(frame: Uint8Array, W: number, r: Region): Uint8Array {
+  const w = r.x1 - r.x0, out = new Uint8Array(w * (r.y1 - r.y0));
+  for (let y = r.y0; y < r.y1; y++) for (let x = r.x0; x < r.x1; x++) { const i = (y * W + x) * 4; out[(y - r.y0) * w + x - r.x0] = frame[i] >= HEADING_LEVEL && frame[i + 1] >= HEADING_LEVEL && frame[i + 2] >= HEADING_LEVEL ? 1 : 0; }
+  return out;
+}
+/** RC 5.2 step 4: the time mask over the item's displayed frames (near-white on >= HEADING_MASK_SHARE of them), its box in frame
+ *  px (null for an empty mask), and per frame of `all` whether >= HEADING_PRESENT_SHARE of the mask is near-white there. */
+export function headingMask(all: Uint8Array[], shown: number[], r: Region): { box: Box | null; present: boolean[]; pixels: number } {
+  const w = r.x1 - r.x0, size = w * (r.y1 - r.y0), counts = new Uint16Array(size);
+  for (const f of shown) { const m = all[f]; for (let i = 0; i < size; i++) counts[i] += m[i]; }
+  const mask: number[] = [];
+  for (let i = 0; i < size; i++) if (shown.length && counts[i] >= HEADING_MASK_SHARE * shown.length) mask.push(i);
+  if (!mask.length) return { box: null, present: all.map(() => false), pixels: 0 };
+  const xs = mask.map(i => i % w), ys = mask.map(i => Math.floor(i / w));
+  const box = { left: r.x0 + Math.min(...xs), top: r.y0 + Math.min(...ys), right: r.x0 + Math.max(...xs), bottom: r.y0 + Math.max(...ys) };
+  return { box, present: all.map(m => { let on = 0; for (const i of mask) on += m[i]; return on >= HEADING_PRESENT_SHARE * mask.length; }), pixels: mask.length };
+}
+/** RC 5.2 step 5: the largest of the four edge differences. */
+export const boxOffset = (a: Box, b: Box) => Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.right - b.right), Math.abs(a.bottom - b.bottom));
+/** [ceil(fps × from), ceil(fps × to) − 1]: the frames that show an item displayed over [from, to) ms (RC 5.2). */
+export const shownFrames = (d: { from: number; to: number }, fps: number): [number, number] => [Math.ceil(fps * d.from / 1000), Math.ceil(fps * d.to / 1000) - 1];
+
+/** Lane R's boxes file: per item key, per frame, [left, top, right, bottom, …]. Malformed entries are refused by name. */
+export type GivenBoxes = { heading: Map<number, Box>; caption: Map<number, Box> };
+export function givenBoxes(json: unknown, label: string): GivenBoxes {
+  const read = (key: 'heading' | 'caption') => {
+    const o = (json as Record<string, unknown> | null)?.[key];
+    if (!o || typeof o !== 'object' || Array.isArray(o)) throw Error(`${label} has no '${key}' object of frame → box`);
+    return new Map(Object.entries(o as Record<string, unknown>).map(([k, v]) => {
+      if (!/^\d+$/.test(k) || !Array.isArray(v) || v.length < 4 || !v.slice(0, 4).every(Number.isFinite)) throw Error(`${label}: ${key} entry '${k}' is not <frame>: [left, top, right, bottom, …]`);
+      return [Number(k), { left: v[0], top: v[1], right: v[2], bottom: v[3] }];
+    }));
+  };
+  return { heading: read('heading'), caption: read('caption') };
+}
+
+// ---- The frame comparison (pure but for the frame sources) -----------------------------------------------------------------------
+/** Where the text items are and when they show, in frames. */
+export type Ot6Layout = { width: number; height: number; frames: number; heading: { region: Region; shown: [number, number] }; captions: { id: string; region: Region; shown: [number, number] }[] };
+export function ot6Layout(fx: Fx): Ot6Layout {
+  const { width: W, height: H } = fx.project.canvas, fps = fx.project.fps, t = fx.items.find(x => x.id === 'o1-text');
+  return { width: W, height: H, frames: fx.project.expectedExportVideoFrames,
+    heading: { region: grown(t.properties, W, H), shown: shownFrames(t.displayMs, fps) },
+    captions: fx.items.filter(x => x.type === 'caption').map(c => ({ id: c.id, region: grown(captionBox(fx, c), W, H), shown: shownFrames(c.displayMs, fps) })) };
+}
+/** Decodes the given frame numbers (0-based) of one side as RGBA at the layout size. */
+export type FrameSource = (frames: number[]) => Map<number, Uint8Array>;
+export const fileFrames = (file: string, W: number, H: number): FrameSource => frames => decodeFrames(file, frames, W, H);
+type Failure = { check: string; frame?: number; item?: string; expected: Json; actual: Json };
+/** Every frame: SSIM and PSNR; the caption ink boxes and the heading near-white maps of both sides; then the box offsets. */
+export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSource, given?: GivenBoxes, chunk = CHUNK_FRAMES) {
+  const rows: { frame: number; ssim: number; psnrDb: number | null }[] = [], failures: Failure[] = [];
+  const caps = { ours: L.captions.map(() => [] as (Box | null)[]), theirs: L.captions.map(() => [] as (Box | null)[]) }, white = { ours: [] as Uint8Array[], theirs: [] as Uint8Array[] };
+  for (let a = 0; a < L.frames; a += chunk) {
+    const list = Array.from({ length: Math.min(chunk, L.frames - a) }, (_, k) => a + k), mine = ours(list), given_ = theirs(list);
+    for (const f of list) {
+      const o = mine.get(f), t = given_.get(f);
+      if (!o || !t) throw Error(`Frame ${f} did not decode on ${o ? 'the --ref side' : 'our side'}`);
+      const s = ssim(o, t, L.width, L.height), p = psnr(o, t);
+      rows.push({ frame: f, ssim: s, psnrDb: Number.isFinite(p) ? p : null });
+      if (s < MIN_SSIM) failures.push({ check: 'ssim', frame: f, expected: `>= ${MIN_SSIM}`, actual: s });
+      if (p < MIN_PSNR_DB) failures.push({ check: 'psnr', frame: f, expected: `>= ${MIN_PSNR_DB} dB`, actual: p });
+      L.captions.forEach((c, k) => { caps.ours[k][f] = captionInkBox(o, L.width, c.region); caps.theirs[k][f] = captionInkBox(t, L.width, c.region); });
+      white.ours[f] = nearWhite(o, L.width, L.heading.region); white.theirs[f] = nearWhite(t, L.width, L.heading.region);
+    }
+  }
+  const range = ([a, b]: [number, number]) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
+  const items: Record<string, Json> = {};
+  // Captions: on our side a box on exactly the displayed frames; on the shown frames the offset to Xapp's box (given, else measured).
+  L.captions.forEach((c, k) => {
+    const shown = new Set(range(c.shown)), offsets: number[] = [], method: number[] = [];
+    for (let f = 0; f < L.frames; f++) {
+      const mine = caps.ours[k][f], measured = caps.theirs[k][f], xapp = given ? given.caption.get(f) ?? null : measured;
+      if (!!mine !== shown.has(f)) failures.push({ check: 'caption-frames', item: c.id, frame: f, expected: shown.has(f) ? 'a box (displayed frame)' : 'no box', actual: mine ? 'a box' : 'no box' });
+      if (!shown.has(f)) continue;
+      if (given && xapp && measured) method.push(boxOffset(xapp, measured));
+      if (!mine || !xapp) { if (mine) failures.push({ check: 'caption-box', item: c.id, frame: f, expected: 'a box on the --ref side', actual: 'none' }); continue; }
+      const d = boxOffset(mine, xapp); offsets.push(d);
+      if (d > BOX_TOLERANCE_PX) failures.push({ check: 'caption-box', item: c.id, frame: f, expected: `offset <= ${BOX_TOLERANCE_PX} px`, actual: d });
+    }
+    items[c.id] = { shownFrames: c.shown, oursBox: caps.ours[k][c.shown[0]] as unknown as Json, scoredFrames: offsets.length, maxOffsetPx: offsets.length ? Math.max(...offsets) : null,
+      ...(given ? { methodCheckMaxOffsetPx: method.length ? Math.max(...method) : null } : {}) };
+  });
+  // Heading: one time-mask box per side; presence per frame on our side equals the displayed frames.
+  const shownH = range(L.heading.shown), mineH = headingMask(white.ours, shownH, L.heading.region), theirsH = headingMask(white.theirs, shownH, L.heading.region);
+  const setH = new Set(shownH);
+  for (let f = 0; f < L.frames; f++) if (mineH.present[f] !== setH.has(f)) failures.push({ check: 'heading-frames', item: 'o1-text', frame: f, expected: setH.has(f) ? 'present' : 'absent', actual: mineH.present[f] ? 'present' : 'absent' });
+  const offsetsH: number[] = [], methodH: number[] = [];
+  for (const f of shownH) {
+    const xapp = given ? given.heading.get(f) ?? null : theirsH.present[f] ? theirsH.box : null;
+    if (given && xapp && theirsH.box) methodH.push(boxOffset(xapp, theirsH.box));
+    if (!mineH.box || !xapp) { failures.push({ check: 'heading-box', item: 'o1-text', frame: f, expected: 'a box on both sides', actual: `${mineH.box ? '' : 'none on ours'}${!mineH.box && !xapp ? ', ' : ''}${xapp ? '' : 'none on --ref'}` }); continue; }
+    const d = boxOffset(mineH.box, xapp); offsetsH.push(d);
+    if (d > BOX_TOLERANCE_PX) failures.push({ check: 'heading-box', item: 'o1-text', frame: f, expected: `offset <= ${BOX_TOLERANCE_PX} px`, actual: d });
+  }
+  items['o1-text'] = { shownFrames: L.heading.shown, oursBox: mineH.box as unknown as Json, maskPixels: { ours: mineH.pixels, ref: theirsH.pixels }, scoredFrames: offsetsH.length,
+    maxOffsetPx: offsetsH.length ? Math.max(...offsetsH) : null, ...(given ? { methodCheckMaxOffsetPx: methodH.length ? Math.max(...methodH) : null, givenFramesOutsideShown: [...given.heading.keys()].filter(f => !setH.has(f)).length } : {}) };
+  const ssims = rows.map(r => r.ssim), psnrs = rows.map(r => r.psnrDb ?? Infinity);
+  return { rows, failures, items, lowestSsim: Math.min(...ssims), lowestPsnrDb: Number.isFinite(Math.min(...psnrs)) ? Math.min(...psnrs) : null };
+}
+
+// ---- Loudness -----------------------------------------------------------------------------------------------------------------
+/** The integrated loudness (LUFS) and true peak (dBFS) of ffmpeg ebur128's summary (the last "I:" and "Peak:" lines). */
+export function parseEbur128(stderr: string): { integratedLufs: number; truePeakDbfs: number } {
+  const summary = stderr.slice(stderr.lastIndexOf('Summary:'));
+  const i = /\bI:\s*(-?[\d.]+|-inf)\s*LUFS/.exec(summary), pk = /\bPeak:\s*(-?[\d.]+|-inf)\s*dBFS/.exec(summary);
+  if (!stderr.includes('Summary:') || !i || !pk) throw Error('ffmpeg ebur128 printed no summary with "I: … LUFS" and "Peak: … dBFS"');
+  const num = (s: string) => s === '-inf' ? -Infinity : Number(s);
+  return { integratedLufs: num(i[1]), truePeakDbfs: num(pk[1]) };
+}
+export function loudness(file: string) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw Error(`ffmpeg ebur128 ${file}: ${String(r.stderr ?? r.error).slice(-400)}`);
+  return parseEbur128(r.stderr);
+}
+
+// ---- The run ------------------------------------------------------------------------------------------------------------------
+const sourceMsOf = (file: string) => {
+  const r = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]);
+  if (r.status !== 0) throw Error(`ffprobe ${file}: ${String(r.stderr)}`);
+  return Math.round(Number(String(r.stdout).trim()) * 1000);
+};
+export async function runOt6Export(a: Ot6Args) {
+  const p = await checkPaths(a), fx = JSON.parse(await readFile(path.join(REPO, OT6_FIXTURE), 'utf8')) as Fx, L = ot6Layout(fx);
+  const store = a.store ?? process.env.CUTFRAME_FIXTURES;
+  const files = { speech: await storeFile('corpus/tos-speech-45s.mp4', store), action: await storeFile('corpus/tos-action-30s.mp4', store), music: await storeFile('corpus/tos-credits-music-40s.mp4', store) };
+  const doc = ot6Document(fx, { speech: sourceMsOf(files.speech.file), action: sourceMsOf(files.action.file), music: sourceMsOf(files.music.file) });
+  const given = p.boxes ? givenBoxes(JSON.parse(await readFile(p.boxes, 'utf8')), '--boxes') : undefined;
+  const theirs = streamFacts(probeFile(p.ref), '--ref');
+  const base = { version: 1, check: 'OT-6 full export against the stored Xapp export (A11, A15 on OT-6; EX-P01, P04, P05, P09, P11)', ref: p.ref, boxes: p.boxes ? 'given (--boxes)' : 'measured from --ref',
+    media: Object.entries(files).map(([name, f]) => ({ name, ...f })) as unknown as Json, gates: { minSsim: MIN_SSIM, minPsnrDb: MIN_PSNR_DB, boxTolerancePx: BOX_TOLERANCE_PX, loudnessToleranceLu: LOUDNESS_TOLERANCE_LU, maxTruePeakDbfs: MAX_TRUE_PEAK_DBFS },
+    choices: { caption2Box: captionBox(fx, fx.items.find(x => x.id === 'c1-caption-2')), captionFont: 'OpenSans-Regular from fonts.googleapis.com (not bundled)' } as unknown as Json };
+  if (theirs.video.width !== L.width || theirs.video.height !== L.height) throw new UsageError(`--ref is ${theirs.video.width} x ${theirs.video.height}, not the OT-6 canvas ${L.width} x ${L.height}`);
+  const [run] = await exportRanges(doc, { speech: files.speech.file, action: files.action.file, music: files.music.file }, [[0, L.frames - 1]], p.out, { port: a.port, title: 'OT-6 export', full: true, persistent: true });
+  if (!run.file) {
+    const report = { ...base, status: 'uncompared', export: { error: run.error ?? null }, failures: [] };
+    await atomicJson(p.out, 'report.json', report);
+    return report;
+  }
+  const ours = streamFacts(probeFile(run.file), 'our export'), factDiffs = storedDiffs(theirs, ours), avFails = compareFacts(theirs, ours).slice(factDiffs.length);
+  const failures: Json[] = [...factDiffs, ...avFails].map(d => ({ check: 'stream', ...d }) as unknown as Json);
+  if (ours.video.frames !== L.frames) failures.push({ check: 'frames', expected: L.frames, actual: ours.video.frames });
+  const n = Math.min(L.frames, ours.video.frames, theirs.video.frames);
+  const frames = compareFrames({ ...L, frames: n }, fileFrames(run.file, L.width, L.height), fileFrames(p.ref, L.width, L.height), given);
+  failures.push(...frames.failures as unknown as Json[]);
+  const loud = { ours: loudness(run.file), ref: loudness(p.ref) }, dI = loud.ours.integratedLufs - loud.ref.integratedLufs;
+  if (!(Math.abs(dI) <= LOUDNESS_TOLERANCE_LU)) failures.push({ check: 'loudness', expected: `|ours − ref| <= ${LOUDNESS_TOLERANCE_LU} LU`, actual: dI, note: 'a fixture or mix finding if the in-repo mix row is green (lane C ruling Q3)' });
+  if (!(loud.ours.truePeakDbfs <= MAX_TRUE_PEAK_DBFS)) failures.push({ check: 'true-peak', expected: `<= ${MAX_TRUE_PEAK_DBFS} dBFS`, actual: loud.ours.truePeakDbfs });
+  const report = { ...base, status: failures.length ? 'failed' : 'passed', ours: { file: run.file, codec: run.codec ?? null }, framesCompared: n,
+    facts: { ref: theirs as unknown as Json, ours: ours as unknown as Json, differ: factDiffs.length, avRuleFailures: avFails.length },
+    loudness: { ...loud, integratedDifferenceLu: dI } as unknown as Json, lowestSsim: frames.lowestSsim, lowestPsnrDb: frames.lowestPsnrDb, items: frames.items, failures, rows: frames.rows as unknown as Json };
+  await atomicJson(p.out, 'report.json', report);
+  return report;
+}
+
+async function main() {
+  const report = await runOt6Export(parseArgs(process.argv.slice(2)));
+  const r = report as Record<string, any>;
+  console.log(`OT-6 export: ${r.status}`);
+  if (r.status !== 'uncompared') {
+    console.log(`frames ${r.framesCompared}; lowest SSIM ${r.lowestSsim.toFixed(4)} (gate ${MIN_SSIM}); lowest PSNR ${r.lowestPsnrDb === null ? 'identical' : `${r.lowestPsnrDb.toFixed(2)} dB`} (gate ${MIN_PSNR_DB})`);
+    for (const [id, it] of Object.entries(r.items as Record<string, any>)) console.log(`${id}: max box offset ${it.maxOffsetPx ?? 'none'} px over ${it.scoredFrames} frames (gate ${BOX_TOLERANCE_PX})${it.methodCheckMaxOffsetPx !== undefined ? `; --boxes vs measured ${it.methodCheckMaxOffsetPx ?? 'none'} px` : ''}`);
+    console.log(`loudness: ours ${r.loudness.ours.integratedLufs} LUFS, ref ${r.loudness.ref.integratedLufs} LUFS, difference ${r.loudness.integratedDifferenceLu.toFixed(2)} LU (gate ±${LOUDNESS_TOLERANCE_LU}); our true peak ${r.loudness.ours.truePeakDbfs} dBFS`);
+    console.log(`stream facts differing: ${r.facts.differ}; A/V rule failures: ${r.facts.avRuleFailures}; failures in all: ${r.failures.length}`);
+  } else console.log(`the export failed: ${JSON.stringify(r.export.error)}`);
+  console.log(`report: ${path.join(path.resolve(parseArgs(process.argv.slice(2)).out), 'report.json')}`);
+  process.exitCode = r.status === 'passed' ? 0 : r.status === 'uncompared' ? 2 : 1;
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(e => { console.error(e instanceof Error ? e.message : e); process.exitCode = e instanceof UsageError ? 2 : 1; });
