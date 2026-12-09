@@ -17,7 +17,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -193,17 +193,19 @@ export type RangeRun = { range: [number, number]; file?: string; frames?: number
 /** Exports frames a…b of `doc` for each range, in one browser session. `doc` names its media '@<key>' in metadata.assetId; `media`
  *  maps each key to a file. The files are written to <out>/export/frames-<a>-<b>.mp4. With `full`, each range is a full export
  *  (no range passed), written to <out>/export/full.mp4 (T16 W13's G-02 / G-07 runners pass [[0, count − 1]]). `span` turns a
- *  range into seconds; it defaults to rangeOf (G-06 passes its own, g06-export.ts frameSpan). */
-export async function exportRanges(doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string, o: { port?: number; title?: string; full?: boolean; span?: typeof rangeOf } = {}): Promise<RangeRun[]> {
+ *  range into seconds; it defaults to rangeOf (G-06 passes its own, g06-export.ts frameSpan). `persistent` opens a persistent context on a
+ *  fresh temp folder: launch()'s in-memory OPFS lost the full export in the G-07 diagnostic (lane A 19 Nov 03:26; golden-export.ts only). */
+export async function exportRanges(doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string, o: { port?: number; title?: string; full?: boolean; persistent?: boolean; span?: typeof rangeOf } = {}): Promise<RangeRun[]> {
   const fps = fpsOf(doc), dir = path.join(out, 'export');
   await mkdir(dir, { recursive: true });
   const { createServer } = await import('vite'), { chromium } = await import('@playwright/test');
   const server = await createServer({ configFile: path.join(REPO, 'vite.config.ts'), root: path.join(REPO, 'apps/web'), cacheDir: path.join(os.tmpdir(), 'cutframe-vite-g08-export-' + createHash('sha256').update(realpathSync(REPO)).digest('hex').slice(0, 12)),
     server: { host: '127.0.0.1', port: o.port ?? 0, strictPort: true }, logLevel: 'error' });
   await server.listen();
-  const browser = await chromium.launch();
+  const profile = o.persistent ? await mkdtemp(path.join(os.tmpdir(), 'cutframe-golden-export-')) : undefined;
+  const context = profile ? await chromium.launchPersistentContext(profile) : undefined, browser = context ? undefined : await chromium.launch();
   try {
-    const base = server.resolvedUrls!.local[0], page = await browser.newPage();
+    const base = server.resolvedUrls!.local[0], page = context ? context.pages()[0] ?? await context.newPage() : await browser!.newPage();
     await page.route(`${base}__g08/**`, route => {
       const name = decodeURIComponent(new URL(route.request().url()).pathname.slice('/__g08/'.length)), file = name.startsWith('media/') ? media[name.slice(6)] : undefined;
       return name === 'page' ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>G-08 export</title>' }) : file ? route.fulfill({ path: file }) : route.fulfill({ status: 404 });
@@ -227,7 +229,10 @@ export async function exportRanges(doc: ProjectDocument, media: Record<string, s
       runs.push({ range: r, file, frames: res.frames, size: res.size, codec: res.codec });
     }
     return runs;
-  } finally { await browser.close(); await server.close(); }
+  } finally {
+    await (context ?? browser!).close(); await server.close();
+    if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 5 }).catch(() => {}); // a leftover temp folder never fails a finished run
+  }
 }
 
 // ---- Media: the replay's asset ids g08-S1-<n> / g08-S2c-<n> (parity/g08.ts transitionAssets) become '@S1' / '@S2c'.

@@ -205,7 +205,7 @@ export async function mediaFiles(spec: GoldenSpec, used: string[], given: Record
 /** Exports `doc` in full and returns the file, or the export's error. `media` maps each '@<key>' to a file. */
 export type Exporter = (doc: ProjectDocument, media: Record<string, string>, out: string) => Promise<{ file: string } | { error: Json }>;
 const browserExport = (title: string, port?: number): Exporter => async (doc, media, out) => {
-  const [run] = await exportRanges(doc, media, [[0, exportPlan(doc).count - 1]], out, { port, title, full: true });
+  const [run] = await exportRanges(doc, media, [[0, exportPlan(doc).count - 1]], out, { port, title, full: true, persistent: true });
   return run.file ? { file: run.file } : { error: run.error ?? null };
 };
 export type GoldenExportOptions = { media?: Record<string, string>; store?: string; port?: number; exporter?: Exporter };
