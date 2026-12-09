@@ -7,6 +7,7 @@ import { countExport } from '../settings/meter';
 import { StoreError } from '../store/model';
 import { classifyExportError, ExportError } from './errors';
 import type { ExportFailure } from './errors';
+import { verifyOutput } from './integrity';
 import { runExport } from './pipeline';
 import type { ExportOptions, ExportResult, Progress } from './pipeline';
 
@@ -31,6 +32,11 @@ export function startExport(options: ExportOptions & { format?: ExportFormat; pr
   else options.signal?.addEventListener('abort', () => controller.abort(options.signal!.reason), { once: true });
   const state: ExportStatus = { status: 'rendering', progress: null };
   const done = runExport({ ...options, signal: controller.signal, onProgress: p => { state.progress = p; options.onProgress?.(p); } }).then(
+    // G-03: the finished file is read back before the job reports success; a damaged file fails the job (integrity.ts) as
+    // ENCODE_ERROR (no spec names a code for it; G-03's damage is an encoder fault). Only jobs started here are checked:
+    // a caller of runExport directly gets an unchecked result.
+    async result => { await verifyOutput(result.blob, { frames: result.frames, fps: result.fps }); return result; },
+  ).then(
     result => { state.status = 'completed'; state.result = result; state.downloadUrl = URL.createObjectURL(result.blob); countExport(); return state; },
     // An aborted job fails as its abort reason (USER_CANCELLED, SUPERSEDED), also when a hung decode then times out.
     e => { state.status = 'failed'; state.error = classifyExportError(controller.signal.aborted ? controller.signal.reason : e); return state; },
