@@ -13,7 +13,10 @@
 //     grown 24 px; captions = the bounding rectangle of pixels with any channel >= 128 (< 50 px: no box); "Heading" = a time mask of
 //     pixels near-white (all channels >= 200) on >= 98 % of its frames 0–149, present on a frame when >= 99 % of the mask is near-white.
 //     Offset per item and frame = the largest of the four edge differences; gate ±4 px (EX-P11). Each caption's box must be on
-//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on both sides (RC l.1351: so it is on the stored file);
+//     exactly its displayed frames [ceil(30 × from), ceil(30 × to) − 1] on both sides (RC l.1351: so it is on the stored file); the two
+//     captions' grown regions overlap, so outside a caption's window the pixels the displayed caption inks on all of its own frames
+//     (same side) are left out of that caption's count (D131, option (a)). Not caught: a stale caption k shown on ALL of caption j's
+//     frames (caption-box on j only partly covers it);
 //   - loudness (EX-P09, lane C ruling Q3): ffmpeg ebur128 on both files, integrated within ±0.5 LU of --ref, printed as numbers. Our
 //     true peak is reported, not gated: absolute peak and mix-relative loudness are the spec's, Xapp-relative loudness the runner's.
 //     A loudness failure with the in-repo mix row green is a fixture or mix finding.
@@ -138,15 +141,25 @@ export function psnr(a: Uint8Array, b: Uint8Array): number {
   for (let i = 0; i < a.length; i += 4) for (let k = 0; k < 3; k++) { const d = a[i + k] - b[i + k]; se += d * d; n++; }
   return se === 0 ? Infinity : 10 * Math.log10(255 * 255 / (se / n));
 }
-/** RC 5.2 step 3: the smallest rectangle holding every pixel of `region` with any channel >= CAPTION_LEVEL; null under CAPTION_MIN_PIXELS. */
-export function captionInkBox(frame: Uint8Array, W: number, r: Region): Box | null {
+/** RC 5.2 step 3, per frame: which pixels of `region` have any channel >= CAPTION_LEVEL, row-major in the region. */
+export function captionInk(frame: Uint8Array, W: number, r: Region): Uint8Array {
+  const w = r.x1 - r.x0, out = new Uint8Array(w * (r.y1 - r.y0));
+  for (let y = r.y0; y < r.y1; y++) for (let x = r.x0; x < r.x1; x++) { const i = (y * W + x) * 4; out[(y - r.y0) * w + x - r.x0] = frame[i] >= CAPTION_LEVEL || frame[i + 1] >= CAPTION_LEVEL || frame[i + 2] >= CAPTION_LEVEL ? 1 : 0; }
+  return out;
+}
+/** The smallest rectangle (frame px) holding every inked pixel of `r` in the captionInk map `ink` of `band` (r inside band), leaving out
+ *  the pixels set in `drop` (a band-sized map); null under CAPTION_MIN_PIXELS. */
+export function inkBox(ink: Uint8Array, band: Region, r: Region, drop?: Uint8Array): Box | null {
+  const w = band.x1 - band.x0;
   let n = 0, left = Infinity, top = Infinity, right = -1, bottom = -1;
   for (let y = r.y0; y < r.y1; y++) for (let x = r.x0; x < r.x1; x++) {
-    const i = (y * W + x) * 4;
-    if (frame[i] >= CAPTION_LEVEL || frame[i + 1] >= CAPTION_LEVEL || frame[i + 2] >= CAPTION_LEVEL) { n++; left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); }
+    const i = (y - band.y0) * w + x - band.x0;
+    if (ink[i] && !drop?.[i]) { n++; left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); }
   }
   return n < CAPTION_MIN_PIXELS ? null : { left, top, right, bottom };
 }
+/** RC 5.2 step 3: the smallest rectangle holding every pixel of `region` with any channel >= CAPTION_LEVEL; null under CAPTION_MIN_PIXELS. */
+export const captionInkBox = (frame: Uint8Array, W: number, r: Region): Box | null => inkBox(captionInk(frame, W, r), r, r);
 /** RC 5.2 step 4, per frame: which pixels of `region` are near-white (all channels >= HEADING_LEVEL), row-major in the region. */
 export function nearWhite(frame: Uint8Array, W: number, r: Region): Uint8Array {
   const w = r.x1 - r.x0, out = new Uint8Array(w * (r.y1 - r.y0));
@@ -208,6 +221,10 @@ type Failure = { check: string; frame?: number; item?: string; expected: Json; a
 export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSource, given?: GivenBoxes, chunk = CHUNK_FRAMES) {
   const rows: { frame: number; ssim: number; psnrDb: number | null }[] = [], failures: Failure[] = [];
   const caps = { ours: L.captions.map(() => [] as (Box | null)[]), theirs: L.captions.map(() => [] as (Box | null)[]) }, white = { ours: [] as Uint8Array[], theirs: [] as Uint8Array[] };
+  // One ink map per frame and side over the band that holds every caption region (the regions overlap: caption 2's is full width).
+  const band: Region = L.captions.length ? { x0: Math.min(...L.captions.map(c => c.region.x0)), y0: Math.min(...L.captions.map(c => c.region.y0)), x1: Math.max(...L.captions.map(c => c.region.x1)), y1: Math.max(...L.captions.map(c => c.region.y1)) }
+    : { x0: 0, y0: 0, x1: 0, y1: 0 };
+  const ink = { ours: [] as Uint8Array[], theirs: [] as Uint8Array[] };
   for (let a = 0; a < L.frames; a += chunk) {
     const list = Array.from({ length: Math.min(chunk, L.frames - a) }, (_, k) => a + k), mine = ours(list), given_ = theirs(list);
     for (const f of list) {
@@ -217,11 +234,33 @@ export function compareFrames(L: Ot6Layout, ours: FrameSource, theirs: FrameSour
       rows.push({ frame: f, ssim: s, psnrDb: Number.isFinite(p) ? p : null });
       if (s < MIN_SSIM) failures.push({ check: 'ssim', frame: f, expected: `>= ${MIN_SSIM}`, actual: s });
       if (p < MIN_PSNR_DB) failures.push({ check: 'psnr', frame: f, expected: `>= ${MIN_PSNR_DB} dB`, actual: p });
-      L.captions.forEach((c, k) => { caps.ours[k][f] = captionInkBox(o, L.width, c.region); caps.theirs[k][f] = captionInkBox(t, L.width, c.region); });
+      ink.ours[f] = captionInk(o, L.width, band); ink.theirs[f] = captionInk(t, L.width, band);
       white.ours[f] = nearWhite(o, L.width, L.heading.region); white.theirs[f] = nearWhite(t, L.width, L.heading.region);
     }
   }
   const range = ([a, b]: [number, number]) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
+  // The caption boxes (D131). Caption j's own pixels on a side: those inked on every one of its displayed frames there. On a frame
+  // outside caption k's window, the own pixels of each caption displayed there are left out before k's count, so the caption that is
+  // displayed never counts as k; ink that is not on all of j's frames (a stale caption on some of them) still counts. On k's own
+  // frames nothing is left out: the box is captionInkBox's.
+  const inWindow = (c: Ot6Layout['captions'][number], f: number) => f >= c.shown[0] && f <= c.shown[1];
+  for (const side of ['ours', 'theirs'] as const) {
+    const own = L.captions.map(c => {
+      const frames = range(c.shown).filter(f => f < L.frames);
+      if (!frames.length) return null;
+      const m = ink[side][frames[0]].slice();
+      for (const f of frames.slice(1)) { const a = ink[side][f]; for (let i = 0; i < m.length; i++) m[i] &= a[i]; }
+      return m;
+    });
+    L.captions.forEach((c, k) => {
+      for (let f = 0; f < L.frames; f++) {
+        const others = inWindow(c, f) ? [] : L.captions.flatMap((d, j) => j !== k && inWindow(d, f) && own[j] ? [own[j]!] : []);
+        let drop: Uint8Array | undefined;
+        if (others.length) { drop = others[0].slice(); for (const m of others.slice(1)) for (let i = 0; i < drop.length; i++) drop[i] |= m[i]; }
+        caps[side][k][f] = inkBox(ink[side][f], band, c.region, drop);
+      }
+    });
+  }
   const items: Record<string, Json> = {};
   // Captions: on each side a box on exactly the displayed frames; on the shown frames the offset to Xapp's box (given, else measured).
   L.captions.forEach((c, k) => {

@@ -8,7 +8,8 @@
 //   (3) compareFrames end to end with in-memory frame sources: identical sides pass, a caption moved 6 px fails caption-box, a caption
 //       on a frame outside its window fails caption-frames, --boxes caption values (right / bottom exclusive) are used in place of
 //       the measured ones and its heading entries are not, a --ref heading outside its window fails heading-frames-ref, a --ref
-//       caption outside its window fails caption-frames-ref; --boxes must cover exactly the caption frames;
+//       caption outside its window fails caption-frames-ref; --boxes must cover exactly the caption frames; with two captions whose
+//       regions overlap, the displayed caption's ink is not counted as the other caption (D131) and a stale caption still fails;
 //   (4) parseEbur128 on a summary in ffmpeg's printed shape; the loudness gate (true peak reported, never a runner failure);
 //   (5) ot6Document and ot6Layout from the in-repo OT-6 fixture with made-up source lengths.
 // Synthetic only: no browser, no fixture store, no stored Xapp export, no derived folder. This proves the runner is self-consistent,
@@ -230,6 +231,32 @@ describe('compareFrames with in-memory sides', () => {
   it('a side that does not decode a frame is an error, not a pass', () => {
     const short: FrameSource = list => new Map(list.filter(f => f !== 7).map(f => [f, frame(f)]));
     expect(() => compareFrames(L, source(), short, undefined, 5)).toThrow(/Frame 7 did not decode on the --ref side/);
+  });
+});
+
+// ---- (3b) two captions whose regions overlap (D131) -----------------------------------------------------------------------------
+describe('compareFrames with two captions whose regions overlap (D131)', () => {
+  // As OT-6: caption B's box is the full width, so its region holds caption A's. A shows on 6–7 at [20, 44) × [30, 36); B on 9–10 as
+  // two blocks [6, 18) and [46, 58) on the same rows, 72 of its pixels inside A's region, and a gap where A's ink sits.
+  const L2: Ot6Layout = { width: W, height: H, frames: 12, heading: { region: grown({ x: 4, y: 4, width: 20, height: 8 }, W, H, 8), shown: [0, 5] },
+    captions: [{ id: 'capA', region: grown({ x: 20, y: 30, width: 24, height: 6 }, W, H, 8), shown: [6, 7] }, { id: 'capB', region: grown({ x: 0, y: 30, width: W, height: 6 }, W, H, 8), shown: [9, 10] }] };
+  const frame2 = (f: number, staleA: number[] = []) => {
+    const img = blank(10), GREY: [number, number, number] = [200, 200, 200];
+    if (f <= 5) paint(img, 4, 4, 24, 12, WHITE);
+    if ((f >= 6 && f <= 7) || staleA.includes(f)) paint(img, 20, 30, 44, 36, GREY);
+    if (f >= 9 && f <= 10) { paint(img, 6, 30, 18, 36, GREY); paint(img, 46, 30, 58, 36, GREY); }
+    return img;
+  };
+  const source2 = (staleA: number[] = []): FrameSource => list => new Map(list.map(f => [f, frame2(f, staleA)]));
+  it("the displayed caption's ink inside the other caption's region does not count as the other caption; the boxes are unchanged", () => {
+    const r = compareFrames(L2, source2(), source2(), undefined, 5);
+    expect(r.failures).toEqual([]);
+    expect(r.items.capA).toMatchObject({ shownFrames: [6, 7], scoredFrames: 2, maxOffsetPx: 0, oursBox: { left: 20, top: 30, right: 43, bottom: 35 } });
+    expect(r.items.capB).toMatchObject({ shownFrames: [9, 10], scoredFrames: 2, maxOffsetPx: 0, oursBox: { left: 6, top: 30, right: 57, bottom: 35 } });
+  });
+  it("a stale caption A on one of B's frames still fails caption-frames there, with B's ink kept", () => {
+    const r = compareFrames(L2, source2([9]), source2(), undefined, 5);
+    expect(r.failures).toContainEqual({ check: 'caption-frames', item: 'capA', frame: 9, expected: 'no box', actual: 'a box' });
   });
 });
 
