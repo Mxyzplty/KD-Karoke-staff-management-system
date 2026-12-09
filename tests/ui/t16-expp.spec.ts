@@ -133,7 +133,7 @@ test.describe('OT-6 EX-P rows', () => {
   test.skip(FONTS.missing.length > 0, `Open Sans is served from the fixture store, never the network, and is missing: ${FONTS.missing.join(', ')}`);
   test.setTimeout(1_800_000);
 
-  let page: Page, id: string, aac: boolean, full: Run, again: Run;
+  let page: Page, id: string, aac: boolean, full: Run;
   const served = { '400': 0, '700': 0 };
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(1_800_000);
@@ -146,8 +146,6 @@ test.describe('OT-6 EX-P rows', () => {
     aac = await aacSupported(page);
     full = await runExport(page, id); completed(full);
     await encoderNote(page, 'full export 1');
-    again = await runExport(page, id); completed(again);
-    await encoderNote(page, 'full export 2');
   });
   test.afterAll(async () => { await page?.close(); });
 
@@ -238,14 +236,17 @@ test.describe('OT-6 EX-P rows', () => {
     for (let i = 0; i < n; i++) { raw[2 * i] = mix[0][i]; raw[2 * i + 1] = mix[1][i]; }
     const rawFile = tmp('f32'), wav = tmp('wav');
     writeFileSync(rawFile, Buffer.from(raw.buffer));
-    ff('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', rawFile, wav]);
+    ff('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', rawFile, '-c:a', 'pcm_f32le', wav]);
     const ours = loudness(full.file!), ref = loudness(wav), cap = -1.0 + (aac ? 0.1 : 0);
     note('EX-P09', `ours ${ours.integratedLufs} LUFS, true peak ${ours.truePeakDbfs} dBFS; mix ${ref.integratedLufs} LUFS, true peak ${ref.truePeakDbfs} dBFS; Xapp (F3 l.250) −18.7 LUFS, −1.0 dBFS`);
     expect.soft(ours.truePeakDbfs, `true peak <= ${cap} dBFS`).toBeLessThanOrEqual(cap);
     expect.soft(Math.abs(ours.integratedLufs - ref.integratedLufs), `|integrated ours − mix| <= ${LOUDNESS_TOLERANCE_LU} LU`).toBeLessThanOrEqual(LOUDNESS_TOLERANCE_LU);
   });
 
-  test('EX-P10 two full OT-6 exports with the same settings: equal decoded frames (framemd5) and decoded PCM, and equal packet data_hash lists (ffmpeg / ffprobe ground truth; F3 l.259, lane C ruling Q6)', () => {
+  test('EX-P10 two full OT-6 exports with the same settings: equal decoded frames (framemd5) and decoded PCM, and equal packet data_hash lists (ffmpeg / ffprobe ground truth; F3 l.259, lane C ruling Q6)', async () => {
+    // The second export runs here, not in beforeAll: if it fails, only this row fails.
+    const again = await runExport(page, id); completed(again);
+    await encoderNote(page, 'full export 2');
     const fa = frameMd5(full.file!), fb = frameMd5(again.file!);
     const framesDiffer = fa.length !== fb.length ? -1 : fa.filter((h, k) => h !== fb[k]).length;
     const pa = decodePcm(full.file!), pb = decodePcm(again.file!);
