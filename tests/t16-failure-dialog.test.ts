@@ -10,7 +10,8 @@
 //   "D26"    = lane C rulings (15 Nov): the title "Export failed" and "Close" are own words; USER_CANCELLED and SUPERSEDED open no
 //              dialog.
 //   "lane A" = lane A (07:58, from Xapp's client): no "Try again" and no code shown; UNKNOWN shows the original error text; an agent
-//              failure opens the same dialog (no notice). An agent export has no retry, so no "Save to a file" (D26 W10).
+//              failure opens the same dialog (no notice). An agent export has its retry too (W16: executor.ts track(title, retry)), so
+//              its write failures offer "Save to a file" like a UI export's (lane C, agent retry parity).
 //              More rows: tests/t16-failure-dialog-xapp.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';

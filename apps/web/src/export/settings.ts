@@ -73,11 +73,15 @@ export const outputDimensions = (doc: Pick<ProjectDocument, 'size'>, resolution:
 const seconds = (s: ExportSettings) => Math.max(0, s.end - s.start);
 /** Mbps × s ÷ 8, rounded to whole MB. */
 export const estimateMB = (s: ExportSettings) => Math.round(s.bitrate * seconds(s) / 8);
-/** Footer text: "~N MB", or "~N.N GB" from 1000 MB. */
+/** Footer text (lane R s4, Xapp's dialog): the unrounded MB decides, "~N.N GB" from 1000 MB, otherwise "~N MB" with no minimum; with no
+ *  duration (a range of 0, which only a timeline of 0 has) the bitrate, "N Mbps". estimateMB's rounding is not used here. */
 export function estimateLabel(s: ExportSettings): string {
-  const mb = estimateMB(s);
-  return mb >= 1000 ? `~${(mb / 1000).toFixed(1)} GB` : `~${mb} MB`;
+  const sec = seconds(s), mb = s.bitrate * sec / 8;
+  if (!(sec > 0)) return `${s.bitrate} Mbps`;
+  return mb >= 1000 ? `~${(mb / 1000).toFixed(1)} GB` : `~${Math.round(mb)} MB`;
 }
+/** The dialog footer (lane R s4): the format uppercased, " · ", then the estimate or the bitrate. */
+export const estimateFooter = (format: string, s: ExportSettings) => `${format.toUpperCase()} · ${estimateLabel(s)}`;
 
 /** Slider moves keep the 100 ms grid, stay inside 0…duration and leave at least one step between the thumbs. */
 export const setStart = (s: ExportSettings, t: number): ExportSettings =>

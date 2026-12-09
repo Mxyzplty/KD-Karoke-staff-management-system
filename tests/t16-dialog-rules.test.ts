@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 import {
-  PRESETS, RESOLUTIONS, defaultSettings, applyPreset, setResolution, setBitrate, outputDimensions, estimateMB, estimateLabel,
+  PRESETS, RESOLUTIONS, defaultSettings, applyPreset, setResolution, setBitrate, outputDimensions, estimateMB, estimateLabel, estimateFooter,
   setStart, setEnd, rangeKeyDelta, isWholeRange, rangeFrames, defaultFilename,
 } from '../apps/web/src/export/settings';
 import type { ExportSettings, PresetId, Resolution } from '../apps/web/src/export/settings';
@@ -136,6 +136,28 @@ describe('T16 A8 size estimate (formula oracle: Mbps × seconds ÷ 8, whole MB; 
     expect(estimateLabel(span(5, 0, 1598.4))).toBe('~999 MB');
     expect(estimateLabel(span(20, 0, 400))).toBe('~1.0 GB');
     expect(estimateLabel(span(40, 0, 300))).toBe('~1.5 GB');
+  });
+});
+
+describe('T16 W10 s4 the footer as Xapp builds it (lane R s4, RC Part 13.2 at d8ee148: C l.11467 LWe @32411, @39576)', () => {
+  const span = (bitrate: number, start: number, end: number): ExportSettings => ({ ...at('original', bitrate), start, end });
+  it('the unrounded MB decides: 999.6 MB is "~1000 MB", not "~1.0 GB"', () => {
+    expect(estimateLabel(span(8, 0, 999.6))).toBe('~1000 MB'); // 8 Mbps × 999.6 s ÷ 8 = 999.6 MB
+  });
+  it('the GB decimal comes from the unrounded MB: 1249.6 MB is "~1.2 GB"', () => {
+    expect(estimateLabel(span(8, 0, 1249.6))).toBe('~1.2 GB');
+  });
+  it('no minimum: 5 Mbps × 0.1 s is "~0 MB"', () => {
+    expect(estimateLabel(span(5, 0, 0.1))).toBe('~0 MB');
+  });
+  it('no duration (a timeline of 0): the bitrate, "<bitrate> Mbps", in place of the estimate', () => {
+    expect(estimateLabel(defaultSettings(0))).toBe('20 Mbps');
+    expect(estimateLabel(span(35, 0, 0))).toBe('35 Mbps');
+  });
+  it('the footer: the format uppercased, " · ", then the estimate or the bitrate', () => {
+    expect(estimateFooter('WebM', span(20, 0, 30))).toBe('WEBM · ~75 MB');
+    expect(estimateFooter('MP4', span(20, 0, 30))).toBe('MP4 · ~75 MB');
+    expect(estimateFooter('MP4', defaultSettings(0))).toBe('MP4 · 20 Mbps');
   });
 });
 

@@ -113,6 +113,18 @@ describe('the body text (lane A, 07:58)', () => {
     user('u-2'); await end('u-2', failure('UNKNOWN', ''));
     expect(text(dialog())).toContain('Export failed. Please try again.');
   });
+  // Review r3 R3-4 (lane C): a non-Error throwable showed String(error), e.g. "[object Object]".
+  it.each([
+    ['a thrown non-empty string shows the string', 'the muxer gave up', 'the muxer gave up'],
+    ['a thrown object gets the fallback, not "[object Object]"', { reason: 'x' }, 'Export failed. Please try again.'],
+    ['a thrown number gets the fallback', 42, 'Export failed. Please try again.'],
+    ['a thrown empty string gets the fallback', '', 'Export failed. Please try again.'],
+    ['a thrown null gets the fallback', null, 'Export failed. Please try again.'],
+  ])('UNKNOWN: %s (review r3 R3-4)', async (_, thrown, shown) => {
+    user('u-4'); await end('u-4', { status: 'failed', error: classifyExportError(thrown) });
+    const p = /<p data-testid="export-error"[^>]*>([^<]*)<\/p>/.exec(dialog())?.[1];
+    expect(p).toBe(shown);
+  });
   it('a known code keeps its §12 text, not the original text', async () => {
     user('u-3'); await end('u-3', failure('ENCODE_ERROR', 'raw encoder text'));
     const t = text(dialog());

@@ -10,7 +10,7 @@ import { rememberExport } from '../export/last-used';
 import { estimateBytes } from '../export/sinks';
 import { launchExport } from './export-job';
 import {
-  MIN_BITRATE, PRESETS, RESOLUTIONS, RANGE_STEP, applyPreset, bitrateCap, defaultFilename, defaultSettings, estimateLabel, isWholeRange,
+  MIN_BITRATE, PRESETS, RESOLUTIONS, RANGE_STEP, applyPreset, bitrateCap, defaultFilename, defaultSettings, estimateFooter, isWholeRange,
   outputDimensions, rangeKeyDelta, setBitrate, setEnd, setResolution, setStart,
 } from '../export/settings';
 import type { ExportFormat, ExportSettings, PresetId, Resolution } from '../export/settings';
@@ -120,7 +120,7 @@ export function ExportDialog({ doc, title, close }: { doc: ProjectDocument; titl
       </fieldset>
     </div>
     <div className="dialog-actions export-footer">
-      <span data-testid="export-estimate">{format.name} · {estimateLabel(s)}</span>
+      <span data-testid="export-estimate">{estimateFooter(format.name, s)}</span>
       <button onClick={close}>Cancel</button><button className="primary" onClick={() => void run()}>Export</button>
     </div>
   </Dialog>;

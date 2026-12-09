@@ -76,8 +76,7 @@ export function trackExport(title: string, retry?: Retry, { modal = true, estima
 export async function launchExport(options: ExportOptions & { title: string }, out: { estimate: number; suggestedName: string; force?: boolean }): Promise<boolean> {
   const choice = await chooseOutput({ estimate: out.estimate, suggestedName: out.suggestedName, force: out.force });
   if (choice.abandoned) return false;
-  const durationMs = options.range ? (options.range.endS - options.range.startS) * 1000 : options.doc.duration;
-  const job = trackExport(options.title, () => { set({ failed: null }); void launchExport(options, { ...out, force: true }); }, { estimate: storageEstimate(options.bitrate, durationMs) });
+  const job = trackExport(options.title, () => { set({ failed: null }); void launchExport(options, { ...out, force: true }); }, { estimate: storageEstimate(options.bitrate, options.doc.duration) });
   job.start(startExport({ ...options, handle: choice.handle, onProgress: job.progress }));
   return true;
 }
@@ -191,14 +190,17 @@ function RelinkDialog() {
 }
 
 /** The export's size for the storage advice (lane A 08:3x, from Xapp's client): round((bitrate / 8) × (durationMs / 1000)) bytes; null
- *  without a positive, finite bitrate and duration. */
+ *  without a positive, finite bitrate and duration. durationMs is always the whole timeline (doc.duration, before the leading-gap shift),
+ *  a range export too; bitrate is the settings value in bps, with no default (lane R s2). The agent path passes it too (lane R s3). */
 export function storageEstimate(bitrate: number | undefined, durationMs: number | undefined): number | null {
   if (!bitrate || !durationMs || !Number.isFinite(bitrate) || !Number.isFinite(durationMs) || bitrate < 0 || durationMs < 0) return null;
   return Math.round((bitrate / 8) * (durationMs / 1000));
 }
-/** GB to 1 decimal at 1 GB and up, otherwise rounded MB with 1 MB at least (lane A 08:3x); 10^6 and 10^9 bytes (D26 W10). */
-export const sizeText = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
-/** The storage failures (STORAGE_QUOTA, OUTPUT_STREAM_FAILED) add the estimate and twice it, or generic advice (lane A 08:3x; own words). */
+/** Binary units labelled GB and MB (lane R s1): GB to 1 decimal when bytes / 1024^3 ≥ 1 (unrounded), otherwise rounded MB with 1 MB at
+ *  least, so 1023.6 MiB is "1024 MB". */
+export const sizeText = (bytes: number) => bytes / 1024 ** 3 >= 1 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+/** The storage failures (STORAGE_QUOTA, OUTPUT_STREAM_FAILED) add the estimate and twice it, each formatted from its own bytes, or generic
+ *  advice (lane A 08:3x; own words). */
 const STORAGE_CODES = ['STORAGE_QUOTA', 'OUTPUT_STREAM_FAILED'];
 export const storageAdvice = (estimate: number | null) => estimate === null ? 'Free some disk space, then export again.'
   : `This video needs about ${sizeText(estimate)}. Free at least ${sizeText(2 * estimate)} of disk space, then export again.`;
