@@ -36,8 +36,8 @@ import { primedEncoder } from './prime';
 import type { Range, Resolution } from './prep';
 import { AUDIO, audioSupported, DEFAULT_BITRATE } from './probe';
 import { remuxCandidate, remuxTracks } from './remux';
-import { estimateBytes, openSink } from './sinks';
-import type { Sink, SinkKind, SinkOptions, WritableHandle } from './sinks';
+import { estimateBytes, openSink, removeExportFile } from './sinks';
+import type { Sink, SinkKind, SinkOptions, SinkResult, WritableHandle } from './sinks';
 import { negotiateContainerAudio, negotiateOutput, outputFormat, typedBlob } from './webm';
 import type { Container } from './webm';
 
@@ -70,9 +70,10 @@ export type ExportResult = {
 };
 
 /** The download name: the given name or the project title (findings §7), never empty, with the container's extension
- *  (.mp4, or .webm for WebM); a typed name's own copy of that extension is not doubled. */
+ *  (.mp4, or .webm for WebM); a trailing .mp4 or .webm on the typed name is dropped first, so the name carries only the container
+ *  actually written (review r1 F8, D26 default). */
 export function exportFilename(name: string | undefined, title: string | undefined, container: Container = 'mp4') {
-  const base = (name?.trim() || title || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().replace(new RegExp(`\\.${container}$`, 'i'), '') || 'Untitled';
+  const base = (name?.trim() || title || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim().replace(/\.(?:mp4|webm)$/i, '') || 'Untitled';
   return `${base}.${container}`;
 }
 const waitFor = (target: EventTarget, type: string, ms: number) => new Promise<void>(r => {
@@ -270,7 +271,9 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     }
 
     stats.mgCachePeakBytes = await graphicCacheCounter.peak();
-    // ---- Finish: flush the encoder, close the sources, write the index, close the file.
+    // ---- Finish: flush the encoder, close the sources, write the index, close the file. Review r1 F2: the abort is checked once
+    // more after the last frame and after the file is closed, so a cancel or a supersede during the finish still ends the job.
+    signal?.throwIfAborted();
     progress(o, 'finalize', plan.count, plan.count, t0);
     try { await encoder.flush(); } catch (e) { throw encodeError ?? encoderError(e as Error, ' during flush'); }
     await mux;
@@ -281,6 +284,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     videoSource.close(); audioSource?.close();
     await output.finalize();
     const file = await sink.finish();
+    await abortedAfterFinish(file, signal);
     stats.renderMs = performance.now() - t0;
     const h = heap(); if (h !== null) stats.heapPeakBytes = Math.max(stats.heapPeakBytes ?? 0, h);
     return {
@@ -296,6 +300,13 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     decoders.closeAll();
     mix.close?.();
   }
+}
+/** Review r1 F2: a cancel or a supersede that landed while the file was finished still ends the job, and the finished OPFS file
+ *  goes with it (a picked file is the user's; memory holds nothing). */
+async function abortedAfterFinish(file: SinkResult, signal?: AbortSignal) {
+  if (!signal?.aborted) return;
+  if (file.kind === 'opfs' && file.name) await removeExportFile(file.name).catch(() => undefined);
+  signal.throwIfAborted();
 }
 /** Test hook exportFaults.failSetup: a failure after the sink and the output are set up, before the output starts. */
 function setupFault() { if (exportFaults.failSetup) throw new ExportError('CLIENT_BUG', 'Test fault: export setup failed (exportFaults.failSetup).'); }
@@ -373,7 +384,9 @@ type RemuxInput = {
   blob: Blob; tracks: NonNullable<Awaited<ReturnType<typeof remuxTracks>>>; size: Size; fps: number; filename: string; messages: string[]; repaired: string[];
   stats: ExportStats; t0: number; frames: number; bitrate: number; durationS: number; asset: Asset;
 };
-async function remux(o: ExportOptions, r: RemuxInput): Promise<ExportResult> {
+/** The remux run. Exported for the tests: it reports and the integrity check expects the video packets it copied, not plan.count,
+ *  which counts audio that runs past the last frame (T16 W10b, review r1 F1). */
+export async function remux(o: ExportOptions, r: RemuxInput): Promise<ExportResult> {
   r.stats.path = 'remux';
   let sink: Sink | null = null, output: Output | null = null;
   try {
@@ -384,13 +397,15 @@ async function remux(o: ExportOptions, r: RemuxInput): Promise<ExportResult> {
     output.addAudioTrack(r.tracks.audio);
     setupFault();
     await output.start();
-    await r.tracks.copy(n => { if (n % PROGRESS_EVERY === 0) progress(o, 'remux', Math.min(n, r.frames), r.frames, r.t0); }, o.signal);
+    const copied = await r.tracks.copy(n => { if (n % PROGRESS_EVERY === 0) progress(o, 'remux', Math.min(n, r.frames), r.frames, r.t0); }, o.signal);
+    o.signal?.throwIfAborted();
     progress(o, 'finalize', r.frames, r.frames, r.t0);
     await output.finalize();
     const file = await sink.finish();
+    await abortedAfterFinish(file, o.signal);
     r.stats.renderMs = performance.now() - r.t0;
     return {
-      blob: file.blob, filename: r.filename, sink: file.kind, sinkName: file.name, frames: r.frames, size: r.size, fps: r.fps,
+      blob: file.blob, filename: r.filename, sink: file.kind, sinkName: file.name, frames: copied, size: r.size, fps: r.fps,
       codec: r.asset.media?.video?.codecString ?? 'avc', profile: 'source', audioCodec: 'aac', messages: r.messages, repaired: r.repaired, notRendered: [], stats: r.stats,
     };
   } catch (e) {

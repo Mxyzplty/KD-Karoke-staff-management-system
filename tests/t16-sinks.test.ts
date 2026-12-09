@@ -4,6 +4,7 @@
 //   "written-spec oracle" = D30 Q-G (`Cutframe decisions for Author (C).md` l.374): the sweep skips export files whose download link is
 //                           still live; other export-*.mp4 files older than 2 min are still deleted (findings §7 step 2 (ii)).
 //   "provisional"         = the link is live from completion until releaseExport (T16 W4 choice); a 'memory' result registers nothing.
+//   "D26 (W10b)"          = releaseExport runs when a newer export of the same project completes (review r1 F9; tests/t16-release.test.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EncodedPacket, EncodedVideoPacketSource, Mp4OutputFormat, Output } from 'mediabunny';
 
@@ -15,7 +16,7 @@ vi.mock('../apps/web/src/export/job', () => ({ exportRecord: () => ({}), recordE
 
 import { cleanStaleExports, keepExportFile, openSink, releaseExportFile } from '../apps/web/src/export/sinks';
 import { RETRY_TO_FILE_CODES } from '../apps/web/src/export/output';
-import { awaitExport, releaseExport, startExport } from '../apps/web/src/export/index';
+import { awaitExport, getExportStatus, releaseExport, startExport } from '../apps/web/src/export/index';
 
 const NOW = 10_000_000, OLD = NOW - 3 * 60_000, RECENT = NOW - 30_000;
 let files: Map<string, number>; // name -> lastModified
@@ -84,15 +85,29 @@ describe('R40 export/index.ts keeps the OPFS file while its download link lives 
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:w4'); vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
   });
 
-  it("an 'opfs' result is kept from completion: the sweep skips it; after releaseExport it is removed", async () => {
-    run.mockResolvedValue(resultOf('opfs', 'export-1.mp4'));
+  it("an 'opfs' result is kept from completion: the sweep skips it; once a newer export of the same project completes it is released and removed (review r1 F9, D26)", async () => {
+    run.mockResolvedValueOnce(resultOf('opfs', 'export-1.mp4')).mockResolvedValueOnce(resultOf('opfs', 'export-1b.mp4'));
     files.set('export-1.mp4', OLD);
     const id = startExport({ store: {}, doc, projectKey: 'k-opfs' } as never);
     expect((await awaitExport(id)).status).toBe('completed');
     expect(await cleanStaleExports(NOW)).toEqual([]);
     expect(files.has('export-1.mp4')).toBe(true);
-    releaseExport(id);
+    // The release point is the product's: the next completed export of 'k-opfs' (no releaseExport call here).
+    files.set('export-1b.mp4', OLD);
+    const newer = startExport({ store: {}, doc, projectKey: 'k-opfs' } as never);
+    expect((await awaitExport(newer)).status).toBe('completed');
     expect(await cleanStaleExports(NOW)).toEqual(['export-1.mp4']);
+    expect([...files.keys()]).toEqual(['export-1b.mp4']);
+    expect(getExportStatus(id).status).toBe('completed'); expect(getExportStatus(id).downloadUrl).toBeUndefined();
+    releaseExport(newer); // tidy: the last one is still live until something releases it
+  });
+  it('releaseExport keeps the job known: status "completed", no downloadUrl (review r1 F9)', async () => {
+    run.mockResolvedValue(resultOf('opfs', 'export-k.mp4'));
+    const id = startExport({ store: {}, doc, projectKey: 'k-keep' } as never);
+    expect((await awaitExport(id)).status).toBe('completed'); expect(getExportStatus(id).downloadUrl).toBe('blob:w4');
+    releaseExport(id);
+    expect(getExportStatus(id).status).toBe('completed'); expect(getExportStatus(id).downloadUrl).toBeUndefined();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:w4');
   });
   it("a 'memory' result registers nothing: an old export file with the same name is swept", async () => {
     run.mockResolvedValue(resultOf('memory', 'export-2.mp4'));

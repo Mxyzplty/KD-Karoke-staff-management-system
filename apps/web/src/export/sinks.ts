@@ -28,6 +28,15 @@ const liveFiles = new Set<string>();
 export const keepExportFile = (name: string) => { liveFiles.add(name); };
 export const releaseExportFile = (name: string) => { liveFiles.delete(name); };
 
+/** Exports the open success modal shows (editor/export-job.tsx; review r1 F9 × F12, D26 lane C): a release asked for while one is
+ *  held waits until the modal lets go of it. Kept here, not in export/index.ts, so the editor's tests that mock that module still hold. */
+const shown = new Map<string, (() => void) | null>();
+export const holdExport = (id: string) => { if (!shown.has(id)) shown.set(id, null); };
+/** Ends the hold; a release deferred meanwhile runs now. */
+export const unholdExport = (id: string) => { const release = shown.get(id); shown.delete(id); release?.(); };
+/** True when `id` is held: `release` then runs once the hold ends. */
+export const deferRelease = (id: string, release: () => void) => { if (!shown.has(id)) return false; shown.set(id, release); return true; };
+
 async function exportsDir() {
   const root = await navigator.storage.getDirectory(), app = await root.getDirectoryHandle('cutframe', { create: true });
   return app.getDirectoryHandle('exports', { create: true });
@@ -75,6 +84,9 @@ const streamSink = (kind: SinkKind, inner: WritableStream<StreamTargetChunk>, me
     finish: async () => { await g.commit(); return done(); }, abort: async r => { await g.abort(); if (r && remove) await remove().catch(() => undefined); },
   };
 };
+/** Deletes a finished OPFS export file: a job cancelled or superseded after its file was closed leaves none behind (review r1 F2).
+ *  A file cut off by a failure stays for the stale sweep, as before. */
+export async function removeExportFile(name: string) { releaseExportFile(name); await (await exportsDir()).removeEntry(name); }
 
 /** The fixed starts of the destination line each sink adds to the export's messages, defined once: the lines below are built from
  *  them and isSinkMessage matches only them (never the file name or the MiB figures), so the success modal can leave the line out

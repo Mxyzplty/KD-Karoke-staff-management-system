@@ -45,6 +45,32 @@ test('L5 remux: one unedited H.264 / AAC clip is copied, packet for packet (ffpr
   expect(Number(formatOf(run.file!).duration)).toBeCloseTo(Number(formatOf(src).duration), 1);
 });
 
+// T16 W10b, review r1 F1: the item is built from the ingested asset by the timeline's own mediaItem (items.ts), so its length is the
+// probed asset duration (the largest end over all tracks), not a hand-set sourceDuration. The AAC runs 20 ms past the 60th frame,
+// within the 1-frame slack, so the remux still applies; plan.count is 61 and the remux copies 60. The export must complete with 60.
+test('L5 remux, AAC ending after the last frame, item length from the probed duration: the clip is copied and the check expects the 60 packets copied (review r1 F1; ffprobe ground truth)', async ({ page }) => {
+  const src = genMedia('t16a-aac-tail.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2.02', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
+  const { id } = await setup(page, oneClip(), { vid: src });
+  const hook = `
+    const items = '/src/timeline/items.ts', { mediaItem } = await import(items);
+    const old = ctx.doc.items[0], asset = (await ctx.store.library()).assets.find(a => a.id === old.metadata.assetId);
+    const item = { ...mediaItem(ctx.doc, { assetId: asset.id, asset }, old.trackId, 0, 5000), id: old.id };
+    window.__f1 = { durationMs: asset.durationMs, length: item.display.to - item.display.from, sourceDuration: item.sourceDuration };
+    return { doc: { ...ctx.doc, duration: item.display.to, items: [item] } };`;
+  const run = await runExport(page, id, {}, hook);
+  const f1 = await page.evaluate(() => (window as unknown as { __f1: { durationMs: number; length: number; sourceDuration: number } }).__f1);
+  // The premise: the probe's duration counts the audio tail, and the item takes it whole (T14's model, unchanged).
+  expect(f1.durationMs, JSON.stringify(f1)).toBeGreaterThan(2000 + 1);
+  expect(f1.length).toBe(f1.durationMs); expect(f1.sourceDuration).toBe(f1.durationMs);
+  expect(Math.ceil(f1.durationMs / 1000 * 30 - 1e-9), 'plan.count from the probed duration').toBe(61);
+  const r = completed(run);
+  expect(r.stats.path, `remuxSkipped: ${r.stats.remuxSkipped}`).toBe('remux');
+  const [sv, ov] = [packets(src, 'v:0'), packets(run.file!, 'v:0')];
+  expect(sv.length).toBe(60); expect(r.frames).toBe(60); expect(ov.length).toBe(60);
+  expect(ov.map(p => p.data_hash)).toEqual(sv.map(p => p.data_hash));
+  expect(packets(run.file!, 'a:0').length).toBe(packets(src, 'a:0').length);
+});
+
 // One condition broken per case. `reason` is the text stats.remuxSkipped must carry.
 const NEGATIVES: { name: string; reason: RegExp; doc?: () => ReturnType<typeof oneClip>; opts?: Record<string, unknown>; file?: () => string; files?: () => Record<string, string>; frames: number }[] = [
   { name: 'a frame range is set', reason: /frame range is set/, opts: { range: { startS: 0, endS: 1 } }, frames: 30 },

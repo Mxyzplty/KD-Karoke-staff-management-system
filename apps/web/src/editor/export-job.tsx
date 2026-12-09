@@ -9,17 +9,23 @@ import type { ExportFailure } from '../export/errors';
 import type { ExportOptions, ExportResult, Progress } from '../export';
 import { STEP_LABELS, durationLabel, etaLabel, exportSteps, sizeLabel, stepStates, topBarLabel, userMessages } from '../export/job';
 import { canRetryToFile, chooseOutput } from '../export/output';
+import { holdExport, unholdExport } from '../export/sinks';
 import { Dialog, notify } from '../ui';
 
 type Job = { id: string; title: string; progress: Progress | null };
-type Finished = { title: string; result: ExportResult; downloadUrl: string };
+type Finished = { id: string; title: string; result: ExportResult; downloadUrl: string };
 /** retry() or retry(true) runs the export again with the save picker forced ("Save to a file"), retry(false) as it was ("Try again"). */
 type Retry = (toFile?: boolean) => void;
 type Failed = { title: string; error: ExportFailure; retry: Retry };
 let current: { running: Job | null; finished: Finished | null; failed: Failed | null; confirming: boolean } = { running: null, finished: null, failed: null, confirming: false };
 const listeners = new Set<() => void>();
 function set(next: Partial<typeof current>) {
+  const shown = current.finished;
   current = { ...current, ...next };
+  // Review r1 F9 × F12 (D26, lane C): the export the success modal shows is not released (its Download Video link stays valid)
+  // until the modal closes or shows another export; a release asked for meanwhile runs then.
+  if (current.finished && current.finished.id !== shown?.id) holdExport(current.finished.id);
+  if (shown && shown.id !== current.finished?.id) unholdExport(shown.id);
   for (const l of listeners) l();
 }
 
@@ -37,12 +43,13 @@ export function trackExport(title: string, retry?: Retry, { modal = true }: { mo
     progress(p: Progress) { const job = current.running; if (!id) early = p; else if (job?.id === id) set({ running: { ...job, progress: p } }); },
     start(renderId: string) {
       id = renderId;
-      set({ running: { id, title, progress: early }, finished: null, failed: null, confirming: false });
+      // Review r1 F12: an agent export (modal false) leaves the user's open success or failure dialog alone, at its start and its end.
+      set({ running: { id, title, progress: early }, ...(modal ? { finished: null, failed: null } : {}), confirming: false });
       addEventListener('beforeunload', warnOnLeave);
       void awaitExport(renderId).then(st => {
         if (current.running?.id !== renderId) return;
         removeEventListener('beforeunload', warnOnLeave);
-        if (st.status === 'completed' && st.result && st.downloadUrl) set({ running: null, confirming: false, finished: modal ? { title, result: st.result, downloadUrl: st.downloadUrl } : null });
+        if (st.status === 'completed' && st.result && st.downloadUrl) set({ running: null, confirming: false, ...(modal ? { finished: { id: renderId, title, result: st.result, downloadUrl: st.downloadUrl } } : {}) });
         else {
           set({ running: null, confirming: false });
           // A cancel needs no notice. An agent export (no retry) keeps the notice; a UI export opens the failure dialog.
@@ -87,9 +94,12 @@ export function confirmCancel() {
   set({ running: null, confirming: false });
   cancelExport(job.id);
 }
-/** A plain left click on the overlay (the dialog element itself, outside the card) keeps exporting; right- and ctrl-click are ignored. */
-export function onOverlayClick(e: Pick<MouseEvent, 'target' | 'currentTarget' | 'button' | 'ctrlKey'>) {
-  if (e.target === e.currentTarget && e.button === 0 && !e.ctrlKey) keepExporting();
+/** A plain left click on the overlay keeps exporting; right- and ctrl-click are ignored. The <dialog> element is the card too, so a
+ *  click on its own padding also has it as target: only a point outside its box is the overlay (review r1 F11). */
+export function onOverlayClick(e: Pick<MouseEvent<Element>, 'target' | 'currentTarget' | 'button' | 'ctrlKey' | 'clientX' | 'clientY'>) {
+  if (e.target !== e.currentTarget || e.button !== 0 || e.ctrlKey) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) keepExporting();
 }
 
 /** The confirm: a modal card over a dimmed, blurred overlay, no close X; focus opens on "Keep exporting". */
@@ -112,7 +122,7 @@ export function ExportJobStatus() {
   if (!job) return null;
   const steps = exportSteps(false), states = stepStates(steps, job.progress, false), eta = etaLabel(job.progress);
   return <>
-    <div className="export-job" role="status" aria-label="Export progress">
+    <div className="export-job" role="status" aria-label="Export progress" data-render-id={job.id}>
       <strong data-testid="export-progress">{topBarLabel(job.progress)}</strong>
       <button onClick={askCancel}>Cancel</button>
       {eta && <small data-testid="export-eta">{eta}</small>}
@@ -151,11 +161,14 @@ export function ExportFailed() {
   </Dialog>;
 }
 
-/** "Rendering Success!" (part 3 §44.8). The record is already in Library → Exports; closing keeps its download link for this tab. */
+/** The success modal's Close: the modal lets go of its export (a release deferred while it was shown runs now). */
+export function closeSuccess() { set({ finished: null }); }
+/** "Rendering Success!" (part 3 §44.8). The record is already in Library → Exports; closing keeps its download link for this tab,
+ *  unless a newer export of the project completed while the modal was open (review r1 F9 × F12). */
 export function ExportSuccess() {
   const { finished: done } = useExportJob();
   if (!done) return null;
-  const close = () => set({ finished: null }), r = done.result, notes = userMessages(r.messages);
+  const close = closeSuccess, r = done.result, notes = userMessages(r.messages);
   return <Dialog title="Rendering Success!" close={close}>
     <div className="export-success">
       <p data-testid="export-filename">{r.filename}</p>

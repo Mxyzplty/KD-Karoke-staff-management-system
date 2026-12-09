@@ -39,7 +39,15 @@ async function overlayPoint(page: Page) {
 /** The export is still going: the bar is there, the guard is armed and the percent moves past where it was. */
 async function stillExporting(page: Page) {
   await expect(barOf(page)).toBeVisible(); expect(await leaveGuarded(page)).toBe(true);
-  const before = await percentOf(page); await expect.poll(() => percentOf(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(before);
+  const before = await percentOf(page); await expect.poll(() => percentOf(page), { timeout: 30_000 }).toBeGreaterThan(before);
+}
+/** A point on the card's own top padding (base dialog padding 1.5rem, style.css l.14): centred, 8 px below the border, so the target
+ *  is the <dialog> itself, as for an overlay click, but the point is inside its box (review r1 F11). */
+async function paddingPoint(page: Page) {
+  const box = (await confirmOf(page).boundingBox())!;
+  const p = { x: box.x + box.width / 2, y: box.y + 8 };
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.matches('dialog.export-cancel-confirm') ?? false, p)).toBe(true);
+  return p;
 }
 
 test('Cancel confirm (a): the top bar Cancel opens the confirm and the export keeps running; focus is on "Keep exporting" (lane A ruling 14 Nov)', async ({ page }) => {
@@ -64,8 +72,11 @@ test('Cancel confirm (c): Escape closes it and the export goes on', async ({ pag
   await barCancel(page).click(); await confirmCancel(page); await expect(barOf(page)).toHaveCount(0);
 });
 
-test('Cancel confirm (d): a left click on the overlay keeps exporting; a right-click and a ctrl-click on it are ignored', async ({ page }) => {
+test('Cancel confirm (d): a left click on the card\'s own padding is not an overlay click; a left click on the overlay keeps exporting; a right-click and a ctrl-click on it are ignored (review r1 F11)', async ({ page }) => {
   await openConfirm(page);
+  const pad = await paddingPoint(page);
+  await page.mouse.click(pad.x, pad.y); await expect(confirmOf(page)).toBeVisible();
+  await page.waitForTimeout(300); await expect(confirmOf(page)).toBeVisible(); // nothing closes it a moment later either
   const { x, y } = await overlayPoint(page);
   await page.mouse.click(x, y, { button: 'right' }); await expect(confirmOf(page)).toBeVisible();
   await page.keyboard.down('Control'); await page.mouse.click(x, y); await page.keyboard.up('Control'); await expect(confirmOf(page)).toBeVisible();

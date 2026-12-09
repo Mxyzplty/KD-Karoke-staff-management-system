@@ -27,7 +27,12 @@ let settle: (s: ExportStatus) => void;
 const flush = () => new Promise(r => setTimeout(r, 0));
 const finish = async (st: Partial<ExportStatus>) => { settle(st as ExportStatus); await flush(); };
 const cancelled = { status: 'failed', error: { code: 'USER_CANCELLED', message: 'Export cancelled' } } as never;
-const click = (over: Partial<{ target: unknown; currentTarget: unknown; button: number; ctrlKey: boolean }> = {}) => { const el = {}; onOverlayClick({ target: el, currentTarget: el, button: 0, ctrlKey: false, ...over } as never); };
+/** The card's box in the viewport (a 360 x 200 card at (100, 100)); a click defaults to (5, 5), on the overlay outside it. */
+const CARD = { left: 100, top: 100, right: 460, bottom: 300, width: 360, height: 200, x: 100, y: 100 };
+const click = (over: Partial<{ target: unknown; currentTarget: unknown; button: number; ctrlKey: boolean; clientX: number; clientY: number }> = {}) => {
+  const el = { getBoundingClientRect: () => CARD };
+  onOverlayClick({ target: el, currentTarget: el, button: 0, ctrlKey: false, clientX: 5, clientY: 5, ...over } as never);
+};
 const CONFIRM = 'aria-label="Cancel the export?"';
 
 beforeEach(() => {
@@ -88,6 +93,21 @@ describe('Cancel confirm (lane A ruling 14 Nov / RC 5.7 §3)', () => {
     click({ ctrlKey: true }); expect(status()).toContain(CONFIRM);
     click({ target: {} }); expect(status()).toContain(CONFIRM);
     expect(exportApi.cancelExport).not.toHaveBeenCalled();
+    await finish(cancelled);
+  });
+
+  // Review r1 F11: the <dialog> is the card, so a click on its own padding has the dialog as its target, as an overlay click does.
+  it.each([
+    ['the top padding, above the heading', 280, 108], ['the gap left of the buttons', 110, 290], ['the top-left corner of the box', 100, 100], ['the bottom-right corner of the box', 460, 300],
+  ])('a left click on the card itself (target === currentTarget) at %s (%i, %i) is not an overlay click: the dialog stays', async (_where, clientX, clientY) => {
+    trackExport('T').start(`r-pad-${clientX}-${clientY}`); askCancel();
+    click({ clientX, clientY }); expect(status()).toContain(CONFIRM); expect(useExportJob().confirming).toBe(true);
+    expect(exportApi.cancelExport).not.toHaveBeenCalled();
+    await finish(cancelled);
+  });
+  it.each([['left of the card', 99, 200], ['right of the card', 461, 200], ['above the card', 280, 99], ['below the card', 280, 301]])('a left click just %s (%i, %i) is an overlay click: keeps exporting', async (_where, clientX, clientY) => {
+    trackExport('T').start(`r-out-${clientX}-${clientY}`); askCancel();
+    click({ clientX, clientY }); expect(status()).not.toContain(CONFIRM); expect(exportApi.cancelExport).not.toHaveBeenCalled();
     await finish(cancelled);
   });
 

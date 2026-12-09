@@ -58,14 +58,66 @@ test('B6 the editor stays usable during the export: an edit made mid-job is appl
   await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page); await expect(barOf(page)).toHaveCount(0);
 });
 
+/** The job's own end, read from export/index.ts (the top bar has already dropped the job after a confirmed cancel, so the UI can't show it). */
+const jobEnd = (page: Page, renderId: string) => page.evaluate(async id => {
+  const e = '/src/export/index.ts', ex = await import(e), st = await ex.awaitExport(id);
+  return { status: st.status as string, code: (st.error?.code ?? null) as string | null, downloadUrl: (st.downloadUrl ?? null) as string | null };
+}, renderId);
+/** The agent's getExportStatus row for a job (agent/export.ts exportStatus) and the Library → Exports records. */
+const agentRow = (page: Page, renderId: string) => page.evaluate(async id => { const a = '/src/agent/export.ts'; return (await import(a)).exportStatus({ renderId: id }); }, renderId);
+const libraryCount = (page: Page) => page.evaluate(async () => { const s = '/src/store/database.ts', j = '/src/export/job.ts'; const { projectStore } = await import(s), { listExports } = await import(j); return (await listExports(projectStore)).length as number; });
+const renderIdOf = async (page: Page) => { const id = await barOf(page).getAttribute('data-render-id'); expect(id).toBeTruthy(); return id!; };
+
 test('B6 Cancel ends the job with no success modal, no leave-page warning and no Library record (written-spec oracle: part 3 §45.6 l.322)', async ({ page }) => {
   await openEditor(page, textDoc(120_000), TITLE); await startFromDialog(page); await running(page);
+  const renderId = await renderIdOf(page);
   await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page);
   await expect(barOf(page)).toHaveCount(0); await expect(successOf(page)).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0); expect(await leaveGuarded(page)).toBe(false);
-  await page.waitForTimeout(1000); await expect(successOf(page)).toHaveCount(0); // a late completion would open the modal
+  // Review r1 F2: wait for the job's real end, not a fixed time (the UI already dropped it, so a late completion would not show).
+  expect(await jobEnd(page, renderId)).toEqual({ status: 'failed', code: 'USER_CANCELLED', downloadUrl: null });
+  await expect(successOf(page)).toHaveCount(0); expect(await libraryCount(page)).toBe(0);
   await page.getByRole('button', { name: 'Back to home' }).click(); await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Library' }).click();
   await page.getByRole('tab', { name: 'Exports', exact: true }).click(); await expect(page.getByRole('heading', { name: 'No exports yet' })).toBeVisible();
+});
+
+// Review r1 F2: a cancel confirmed while the file is finished. The OPFS export file's writable holds its close() until the test lets it
+// go, so the job sits in its finish step ("Exporting 100 %") while Cancel → "Cancel export" is pressed; then the close goes through.
+// No picker (showSaveFilePicker removed), so the file goes to OPFS whatever the free space.
+test('B6 a cancel confirmed during finalize ends the job: USER_CANCELLED, no Library record, the agent row "Export cancelled", no OPFS file left (review r1 F2; lane A ruling 14 Nov / RC 5.7 §3)', async ({ page }) => {
+  await page.addInitScript(() => {
+    delete (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    const w = window as unknown as { __closing: boolean; __releaseClose: () => void };
+    w.__closing = false;
+    const released = new Promise<void>(r => { w.__releaseClose = r; });
+    const orig = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = async function (this: FileSystemFileHandle, x?: FileSystemCreateWritableOptions) {
+      const real = await orig.call(this, x);
+      if (!this.name.startsWith('export-')) return real;
+      return new WritableStream({
+        write: c => real.write(c as never),
+        close: async () => { w.__closing = true; await released; await real.close(); },
+        abort: r => real.abort(r),
+      }) as unknown as FileSystemWritableFileStream;
+    };
+  });
+  await openEditor(page, textDoc(2000), TITLE); await startFromDialog(page);
+  await expect(barOf(page)).toBeVisible(); const renderId = await renderIdOf(page);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __closing: boolean }).__closing), { timeout: 90_000 }).toBe(true);
+  await expect(barOf(page)).toBeVisible(); // the job is in its finish step, still running
+  await barOf(page).getByRole('button', { name: 'Cancel', exact: true }).click(); await confirmCancel(page);
+  await expect(barOf(page)).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __releaseClose: () => void }).__releaseClose());
+  expect(await jobEnd(page, renderId)).toEqual({ status: 'failed', code: 'USER_CANCELLED', downloadUrl: null });
+  expect(await agentRow(page, renderId)).toMatchObject({ success: true, status: 'failed', downloadUrl: null, error: 'Export cancelled' });
+  expect(await libraryCount(page)).toBe(0);
+  await expect(successOf(page)).toHaveCount(0); await expect(page.getByRole('dialog', { name: 'Export failed' })).toHaveCount(0);
+  const left = await page.evaluate(async () => {
+    const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('cutframe', { create: true })).getDirectoryHandle('exports', { create: true });
+    const n: string[] = []; for await (const [name] of (dir as unknown as { entries(): AsyncIterable<[string, unknown]> }).entries()) n.push(name);
+    return n.filter(x => /^export-.*\.mp4$/.test(x));
+  });
+  expect(left).toEqual([]);
 });
 
 test('B8 the steps run in Xapp\'s order with no "Upload to cloud", and the percent only goes up (written-spec oracle: findings §7 l.120; ticket l.184)', async ({ page }) => {
