@@ -20,10 +20,19 @@ export function mediaKind(name: string, mimeType = ''): Asset['type'] | null {
 }
 export const isAllowedUpload = (name: string) => [...VIDEO, ...IMAGE, ...AUDIO].includes(extension(name));
 export const acceptAttribute = [...VIDEO, ...IMAGE, ...AUDIO].join(',');
+// Xapp's fallback map, its 18 entries exactly (T33; reference compares §12.3). It is narrower than the upload lists above.
 const MIME: Record<string, string> = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.tiff': 'image/tiff',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.weba': 'audio/webm', '.ac3': 'audio/ac3', '.eac3': 'audio/eac3' };
-export const mimeFor = (name: string, given = '') => given || MIME[extension(name)] || 'application/octet-stream';
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
+/** The allowed-folder kinds by extension (reference compares §10.3): the 18 extensions of the map. */
+export const FOLDER_EXT = Object.fromEntries(Object.entries(MIME).map(([ext, type]) => [ext, type.split('/')[0]])) as Record<string, Asset['type']>;
+// Ours, for typing content we decode or mount (the probe, a motion graphic's asset URL): the map plus the other accepted extensions.
+const CONTENT: Record<string, string> = { ...MIME, '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.tiff': 'image/tiff',
+  '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.weba': 'audio/webm', '.ac3': 'audio/ac3', '.eac3': 'audio/eac3' };
+/** The stored MIME type: a blank or application/octet-stream type is filled from Xapp's map; any other given type is kept. */
+export const mimeFor = (name: string, given = '') => (given && given !== 'application/octet-stream' ? given : MIME[extension(name)]) || 'application/octet-stream';
+/** The same rule over our full table. Never the stored type. */
+export const contentType = (name: string, given = '') => (given && given !== 'application/octet-stream' ? given : CONTENT[extension(name)]) || 'application/octet-stream';
 /** Refusals raised before any bytes are stored. The 1-byte read proves the picked file is still readable (§13). */
 export async function checkUploadable(file: File): Promise<Asset['type']> {
   if (RAW.includes(extension(file.name))) throw mediaError('UNSUPPORTED_RAW');

@@ -148,7 +148,7 @@ export class ProjectStore {
   async upload(file: File, folderId: string | null = null, options: UploadOptions = {}): Promise<Asset> {
     const type = mediaKind(file.name, file.type);
     if (!type) throw new StoreError('UNSUPPORTED_INPUT', 'Choose a video, image or audio file.');
-    const asset: Asset = { id: crypto.randomUUID(), name: options.name ?? file.name, type, sizeBytes: file.size, mimeType: mimeFor(file.name, file.type), folderId, created_at: this.stamp(), recorded_at: null, location: null, durationMs: null,
+    const asset: Asset = { id: crypto.randomUUID(), name: options.name ?? file.name, type, sizeBytes: file.size, mimeType: mimeFor(file.name, file.type === 'audio/x-m4a' ? 'audio/mp4' : file.type), folderId, created_at: this.stamp(), recorded_at: null, location: null, durationMs: null,
       originalName: file.name, processing_status: 'uploading', processing_steps: { upload: 'processing' }, last_error_code: null, last_error_message: null, sha256: null, source: options.source ?? { kind: 'upload' } };
     return withLock(uploadLock(asset.id), async () => {
       await this.transaction(['assets', 'folders'], 'readwrite', async tx => {

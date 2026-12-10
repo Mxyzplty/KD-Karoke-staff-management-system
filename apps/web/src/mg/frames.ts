@@ -9,6 +9,7 @@ import type { Draw } from '../render/model';
 import type { ProjectStore } from '../store/database';
 import type { Asset } from '../store/model';
 import { create } from 'zustand';
+import { contentType } from '../media/files';
 import { assetIds } from './agent-checks';
 import { renderWithRetry } from './errors';
 
@@ -25,8 +26,9 @@ async function attachedUrl(store: ProjectStore, agentId: string): Promise<string
   if (!link) return undefined;
   let url = urls.get(link.id);
   // OPFS keeps no MIME type (every read's type is ''), so the URL takes the asset row's, as render/sources.ts does; a row
-  // without one keeps the blob's own.
-  if (!url) { url = Promise.all([store.media.read(link.id), store.row<Asset>('assets', link.id)]).then(([blob, asset]) => URL.createObjectURL(new Blob([blob], { type: asset?.mimeType || blob.type }))); urls.set(link.id, url); url.catch(() => urls.delete(link.id)); }
+  // without one keeps the blob's own. A stored application/octet-stream is filled from the name by our content table
+  // (T33): an SVG uploaded without a type still gets image/svg+xml.
+  if (!url) { url = Promise.all([store.media.read(link.id), store.row<Asset>('assets', link.id)]).then(([blob, asset]) => URL.createObjectURL(new Blob([blob], { type: asset ? contentType(asset.originalName ?? asset.name, asset.mimeType || blob.type) : blob.type }))); urls.set(link.id, url); url.catch(() => urls.delete(link.id)); }
   return url;
 }
 /** Only the ids the code names as literals: the sandbox embeds every map entry for every frame. An id the code reaches

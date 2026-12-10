@@ -4,7 +4,7 @@
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from 'mediabunny';
 import { bigTiffToClassic } from './bigtiff';
 import { mediaError } from './codes';
-import { mimeFor } from './files';
+import { contentType } from './files';
 import { isHeif, parseHeif } from './heif';
 import type { Asset } from '../store/model';
 
@@ -128,7 +128,7 @@ export async function quickTimeCreation(blob: Blob): Promise<string | null> {
  */
 async function probeImage(blob: Blob, name: string): Promise<MediaInfo> {
   const head = new Uint8Array(await blob.slice(0, 256 << 10).arrayBuffer());
-  const mimeType = mimeFor(name, blob.type);
+  const mimeType = contentType(name, blob.type);
   let size: { width: number; height: number } | null = null, decoder: MediaInfo['decoder'] = 'native-image', container = mimeType.split('/')[1] ?? 'image', orientation: number | null = null;
   let oriented = false;
   if (isHeif(head)) {

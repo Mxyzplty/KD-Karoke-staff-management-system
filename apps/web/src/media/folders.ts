@@ -3,7 +3,7 @@
 // handles in IndexedDB; one-level listings (500 entries by default, `truncated`); `<folder-name>/<sub/path>` paths.
 // These are the library functions T18's agent tools will call; the lower-snake values are error codes §11's.
 import type { ProjectStore } from '../store/database';
-import { mediaKind, parseAllowedPath } from './files';
+import { extension, FOLDER_EXT, mimeFor, parseAllowedPath } from './files';
 import { uploadToProject } from './ingest';
 import type { IngestOptions } from './ingest';
 
@@ -28,10 +28,11 @@ export const removeFolder = (store: ProjectStore, name: string) => store.deleteR
 export const folderPermission = async (h: FileSystemDirectoryHandle): Promise<PermissionState> => { const p = h as unknown as ReadPermission; return p.queryPermission ? p.queryPermission({ mode: 'read' }) : 'granted'; };
 export const reconnectFolder = async (h: FileSystemDirectoryHandle) => { await (h as unknown as ReadPermission).requestPermission?.({ mode: 'read' }); };
 const granted = async (h: FileSystemDirectoryHandle) => await folderPermission(h) === 'granted';
-const kindOf = (name: string, type = ''): Kind => mediaKind(name, type) ?? 'other';
 // RC 10.3 B1/B2: an agent-tool file's kind is its MIME type prefix, else one of Xapp's extensions, else other.
 const EXT: Record<string, Kind> = Object.fromEntries([['video', 'mp4 mov avi webm mkv m4v'], ['image', 'png jpg jpeg gif webp heic'], ['audio', 'mp3 wav aac m4a ogg flac']].flatMap(([k, list]) => list.split(' ').map(e => [e, k as Kind])));
 export const fileKind = (file: { name: string; type: string }): Kind => { const t = file.type.split('/')[0]; return t === 'video' || t === 'image' || t === 'audio' ? t : EXT[file.name.split('.').pop()!.toLowerCase()] ?? 'other'; };
+/** Xapp's classing (T33; reference compares §10.3, §12.3): the MIME type prefix, else the extension against its 18. */
+const folderKind = (name: string, type: string): Kind => { const prefix = type.split('/')[0]; return prefix === 'video' || prefix === 'image' || prefix === 'audio' ? prefix : FOLDER_EXT[extension(name)] ?? 'other'; };
 async function resolveDir(store: ProjectStore, path: string, forImport: boolean): Promise<{ dir: FileSystemDirectoryHandle; segments: string[]; folder: string } | DirError> {
   const parsed = parseAllowedPath(path);
   if ('error' in parsed) return parsed;
@@ -71,10 +72,11 @@ export async function listAllowedDir(store: ProjectStore, path = '', filter: Kin
   let truncated = false;
   try {
     for await (const [name, handle] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
-      const entry: Entry = handle.kind === 'directory' ? { name, path: `${base}/${name}`, kind: 'directory' } : { name, path: `${base}/${name}`, kind: 'file', type: kindOf(name) };
+      // The kind needs the file's own MIME type, not normalised, so every file is read once, before the filter.
+      const file = handle.kind === 'directory' ? null : await (handle as FileSystemFileHandle).getFile();
+      const entry: Entry = file ? { name, path: `${base}/${name}`, kind: 'file', type: folderKind(name, file.type), sizeBytes: file.size } : { name, path: `${base}/${name}`, kind: 'directory' };
       if (entry.kind === 'file' && !filter.includes(entry.type!)) continue;
       if (entries.length >= limit) { truncated = true; break; }
-      if (entry.kind === 'file') entry.sizeBytes = (await (handle as FileSystemFileHandle).getFile()).size;
       entries.push(entry);
     }
   } catch (e) { return { success: false, error: 'allowed_dir_unavailable', message: `Could not read "${resolved.folder}": ${(e as Error).message}` }; }
@@ -105,8 +107,9 @@ export async function importFromAllowedDir(store: ProjectStore, projectId: strin
         if ((e as DOMException).name === 'TypeMismatchError') throw Object.assign(new Error('dir'), { code: 'path_not_a_file' });
         throw e;
       });
-      const file = await handle.getFile();
-      if (fileKind(file) === 'other') { failed.push({ path, error: 'unsupported_type', message: `Cutframe only imports video, image, and audio files (got ${file.type || 'unknown type'}).` }); continue; }
+      // Import normalises the MIME type first (no audio/x-m4a alias here), then classes; the message shows the normalised type.
+      const file = await handle.getFile(), type = mimeFor(file.name, file.type);
+      if (folderKind(file.name, type) === 'other') { failed.push({ path, error: 'unsupported_type', message: `Cutframe only imports video, image, and audio files (got ${type}).` }); continue; }
       files.push({ path, file });
     } catch (e) {
       const err = e as DOMException & { code?: string };
