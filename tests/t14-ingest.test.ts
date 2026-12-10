@@ -280,6 +280,15 @@ describe('T14 interrupted uploads, preparation records and §13 codes', () => {
     }
     expect(proxies.size).toBe(2);
   });
+  it('T14 audit F-01: a failed waveform decode leaves the asset ready with the waveform step "failed", and the proxy step still runs', async () => {
+    const { store } = setup(); const a = (await uploadToLibrary(store, [file('a.mp4')], async () => 'rename', { prepare: false })).assets[0];
+    // A playable video whose audio track no decoder reads (DTS, TrueHD): the waveform step rejects as decode.ts does.
+    const info = { ...await fake().probe!(new Blob(), {} as Asset), video: { codec: 'avc' } as never, audio: { codec: 'dts' } as never };
+    const proxy = vi.fn(async () => ({ blob: new Blob(['proxy']), codec: 'avc', container: 'mp4', width: 32, height: 18 }));
+    await prepareAsset(store, a.id, { steps: { probe: async () => info, waveform: () => Promise.reject(mediaError('DECODE_ERROR')), proxy } });
+    expect(await asset(store, a.id)).toMatchObject({ processing_status: 'ready', processing_steps: { waveform: 'failed', proxy: 'complete' } });
+    expect(proxy).toHaveBeenCalledTimes(1); expect(await store.row('waveforms', a.id)).toBeUndefined();
+  });
   it('a cancel during thumbnails still aborts → CLIENT_PREPARATION_CANCELLED (the thumbnails catch does not take it)', async () => {
     const { store } = setup(); const a = (await uploadToLibrary(store, [file('a.mp4')], async () => 'rename', { prepare: false })).assets[0];
     const controller = new AbortController(), analysis = vi.fn(async () => {});

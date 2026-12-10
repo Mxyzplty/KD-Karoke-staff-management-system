@@ -162,3 +162,28 @@ test('F13 derived media match the source: waveform buckets vs ffmpeg PCM; poster
     expect(p.psnr, `${name} poster PSNR`).toBeGreaterThanOrEqual(25); expect(q.psnr, `${name} proxy PSNR`).toBeGreaterThanOrEqual(25);
   }
 });
+/** T14 audit media, made here: not in MEDIA, whose every entry t14-probe also checks against ffprobe. */
+const made = (name: string, args: string[]) => {
+  const out = path.join(scratch, name), r = spawnSync('ffmpeg', ['-y', '-v', 'error', ...args, out], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(r.stderr); return out;
+};
+test('T14 audit F-02 an audio-only .webm (video extension, no video track) works as audio: no error code, waveform complete with its row', async ({ page }) => {
+  // A browser voice recording: Opus in WebM, no video stream.
+  const name = 'audio-only.webm', file = made(name, ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1', '-vn', '-c:a', 'libopus', '-b:a', '64k']);
+  await upload(page, [file]); await settled(page, 1);
+  const a = (await assets(page))[name];
+  expect.soft(a.code, `${name} last_error_code`).toBeNull(); expect.soft(a.steps?.waveform, `${name} waveform step`).toBe('complete');
+  // The waveform row can land after the status badge settles under load (as in F13): poll a fresh read.
+  await expect.poll(async () => (await assets(page))[name].peaks, { timeout: 60_000 }).not.toBeNull();
+});
+test('T14 audit F-03 a ProRes 4444 poster matches ffmpeg: 12-bit planes are not scaled as 10-bit', async ({ page }) => {
+  // FFmpeg's ProRes decoder returns 12-bit planes for profile 4 (the audit's inference). BT.709 tags, as h264-aac.mp4, so
+  // ffmpeg's RGB oracle uses the matrix Cutframe uses.
+  const name = 'prores4444.mov', file = made(name, ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=1', '-c:v', 'prores_ks', '-profile:v', '4', '-pix_fmt', 'yuv444p10le',
+    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']);
+  await upload(page, [file]); await settled(page, 1);
+  const a = (await assets(page))[name]; expect(a.poster, `${name} poster`).toBeTruthy();
+  const k = 15; // poster time = min(1 s, duration / 2) = 0.5 s → frame 15 at 30 fps (as F13)
+  const p = compare(rgbOf(save(`${name}.poster.jpg`, a.poster)), { width: 320, height: 180, rgb: frameRgb(file, k) });
+  console.log(`${name}: poster ΔE ${p.worstDeltaE.toFixed(2)} PSNR ${p.psnr.toFixed(1)} dB`); expect(p.worstDeltaE, `${name} poster`).toBeLessThanOrEqual(3);
+});

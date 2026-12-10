@@ -59,14 +59,18 @@ describe('T33 allowed-folder classing (gap 2)', () => {
     // One path per call, so each file's result is the whole outer result.
     for (const name of ['blank.tiff', 'octet.tiff', 'typed.tiff', 'blank.opus', 'blank.heic', 'octet.heic']) {
       const r = got[name] = await importFromAllowedDir(store, p.id, [`Clips/${name}`], { prepare: false });
-      if (r.success && r.imported.length) { const a = await store.row<Asset>('assets', r.imported[0]); stored[name] = [a?.type, a?.mimeType]; }
+      if (r.success && r.imported.length) {
+        const asset = (await store.rows<Asset>('assets')).find(a => a.name === name);
+        stored[name] = [asset?.type, asset?.mimeType];
+      }
     }
     const refused = (name: string, message: unknown) => ({ success: true, imported: [], failed: [{ path: `Clips/${name}`, error: 'unsupported_type', message }] });
-    const imported = { success: true, imported: [expect.any(String)], failed: [] }, text = 'Cutframe only imports video, image, and audio files (got application/octet-stream).';
+    const imported = (name: string) => ({ success: true, imported: [{ path: `Clips/${name}`, status: 'queued' }], failed: [] });
+    const text = 'Cutframe only imports video, image, and audio files (got application/octet-stream).';
     // One assertion, so a red run shows every result and both stored .heic types at once.
     expect({ got, heic: { 'blank.heic': stored['blank.heic'], 'octet.heic': stored['octet.heic'] } }).toEqual({
-      got: { 'blank.tiff': refused('blank.tiff', text), 'octet.tiff': refused('octet.tiff', text), 'typed.tiff': imported,
-        'blank.opus': refused('blank.opus', expect.any(String)), 'blank.heic': imported, 'octet.heic': imported },
+      got: { 'blank.tiff': refused('blank.tiff', text), 'octet.tiff': refused('octet.tiff', text), 'typed.tiff': imported('typed.tiff'),
+        'blank.opus': refused('blank.opus', expect.any(String)), 'blank.heic': imported('blank.heic'), 'octet.heic': imported('octet.heic') },
       heic: { 'blank.heic': ['image', 'image/heic'], 'octet.heic': ['image', 'image/heic'] } });
   });
 });
