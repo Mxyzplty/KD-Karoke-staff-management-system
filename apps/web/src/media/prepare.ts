@@ -158,9 +158,16 @@ async function run(store: ProjectStore, asset: Asset, record: PreparationRecord,
     const args: StepArgs = { blob, asset: { ...asset, media: info }, info, signal: controller.signal };
     if (steps.thumbnails && asset.type !== 'audio') {
       await setStep('thumbnails', 'processing');
-      const thumbs = await raceAbort(steps.thumbnails(args));
-      await owned({ puts: [{ store: 'thumbnails', value: { id: asset.id, ...thumbs } }], asset: a => ({ ...a, processing_steps: { ...a.processing_steps, thumbnails: 'complete' } }) }, true);
-      stepState.thumbnails = 'complete';
+      // T33: a thumbnails failure is caught, as in Xapp: no row, no code, the step "skipped", and the later steps run.
+      try {
+        const thumbs = await raceAbort(steps.thumbnails(args));
+        await owned({ puts: [{ store: 'thumbnails', value: { id: asset.id, ...thumbs } }], asset: a => ({ ...a, processing_steps: { ...a.processing_steps, thumbnails: 'complete' } }) }, true);
+        stepState.thumbnails = 'complete';
+      } catch (e) {
+        const code = classifyPreparation(e);
+        if (ABORT_CODES.includes(code) || code.startsWith('LOCAL_PREPARATION_')) throw e;
+        await setStep('thumbnails', 'skipped');
+      }
     }
     if (steps.waveform && info.audio) {
       await setStep('waveform', 'processing');
