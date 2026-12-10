@@ -77,7 +77,9 @@ export async function makeThumbnails(blob: Blob, info: MediaInfo, options: Decod
     const poster = await canvas.convertToBlob({ type: 'image/jpeg', quality: POSTER_QUALITY });
     return { ...size, poster, frames: [{ t: 0, blob: poster }] };
   }
-  const v = info.video!, size = fitBox(v.displayWidth, v.displayHeight, THUMB_MAX, THUMB_MAX), duration = (info.durationMs ?? 0) / 1000;
+  // T14 audit F-02: an audio-only file with a video extension has no frame to draw (prepare.ts records the step skipped).
+  if (!info.video) throw mediaError('DECODE_ERROR', 'This file has no video track.');
+  const v = info.video, size = fitBox(v.displayWidth, v.displayHeight, THUMB_MAX, THUMB_MAX), duration = (info.durationMs ?? 0) / 1000;
   const posterT = Math.min(1, duration / 2), times = [posterT, ...Array.from({ length: SOURCE_PREVIEW_FRAMES }, (_, i) => (i + 0.5) / SOURCE_PREVIEW_FRAMES * duration)];
   const shots = new Map<number, Blob>();
   for await (const { t, canvas } of displayFrames(blob, info, times, size, options)) if (!shots.has(t)) shots.set(t, await canvas.convertToBlob({ type: 'image/jpeg', quality: POSTER_QUALITY }));
@@ -147,7 +149,8 @@ export async function analysisFrames(blob: Blob, info: MediaInfo, times: number[
     const canvas = new OffscreenCanvas(size.width, size.height); canvas.getContext('2d')!.drawImage(source, 0, 0, size.width, size.height); if (source instanceof ImageBitmap) source.close();
     return [{ timestamp: 0, ...size, data: rgba(canvas) }];
   }
-  const v = info.video!, size = fitBox(v.displayWidth, v.displayHeight, box, box), frames: { timestamp: number; width: number; height: number; data: Uint8ClampedArray }[] = [];
+  if (!info.video) throw mediaError('DECODE_ERROR', 'This file has no video track.');
+  const v = info.video, size = fitBox(v.displayWidth, v.displayHeight, box, box), frames: { timestamp: number; width: number; height: number; data: Uint8ClampedArray }[] = [];
   for await (const { t, canvas } of displayFrames(blob, info, times, size, options)) if (!frames.some(f => f.timestamp === t)) frames.push({ timestamp: t, ...size, data: rgba(canvas) });
   if (!frames.length) throw mediaError('DECODE_ERROR', 'No frame could be decoded for analysis.');
   return frames;
@@ -168,9 +171,11 @@ export async function cutRange(blob: Blob, start: number, end: number): Promise<
   }
   throw mediaError('ENCODE_FAILED', 'This browser cannot cut a clip from this file.');
 }
-/** Browser-generated proxy: display orientation, square pixels, ≤ 1280 × 720, H.264/AAC in MP4, else VP9 or VP8/Opus in WebM. */
-export async function makeProxy(blob: Blob, info: MediaInfo, options: DecodeOptions & { signal?: AbortSignal } = {}): Promise<ProxyResult> {
-  const v = info.video!, size = fitBox(v.displayWidth, v.displayHeight, PROXY_BOX.long, PROXY_BOX.short);
+/** Browser-generated proxy: display orientation, square pixels, ≤ 1280 × 720, H.264/AAC in MP4, else VP9 or VP8/Opus in WebM.
+ *  null (step "unavailable", no code) for an audio-only file with a video extension (T14 audit F-02): no picture to encode, and the original serves. */
+export async function makeProxy(blob: Blob, info: MediaInfo, options: DecodeOptions & { signal?: AbortSignal } = {}): Promise<ProxyResult | null> {
+  if (!info.video) return null;
+  const v = info.video, size = fitBox(v.displayWidth, v.displayHeight, PROXY_BOX.long, PROXY_BOX.short);
   let videoCodec: VideoCodec | undefined;
   for (const codec of ['avc', 'vp9', 'vp8'] as VideoCodec[]) if (await canEncodeVideo(codec, { ...size, bitrate: PROXY_BITRATE })) { videoCodec = codec; break; }
   if (!videoCodec) throw mediaError('ENCODE_FAILED', 'This browser cannot encode a proxy video.');
