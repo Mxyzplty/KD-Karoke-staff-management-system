@@ -171,9 +171,17 @@ async function run(store: ProjectStore, asset: Asset, record: PreparationRecord,
     }
     if (steps.waveform && info.audio) {
       await setStep('waveform', 'processing');
-      const wave = await raceAbort(steps.waveform(args));
-      await owned({ puts: wave ? [{ store: 'waveforms', value: { id: asset.id, ...wave } }] : [], asset: a => ({ ...a, processing_steps: { ...a.processing_steps, waveform: wave ? 'complete' : 'unavailable' } }) }, true);
-      stepState.waveform = wave ? 'complete' : 'unavailable';
+      // T14 audit F-01: a waveform failure is caught. Xapp caches waveforms outside the upload pipeline (findings §2), so it
+      // records no code: no row, the step "failed", the asset ready, and the later steps run.
+      try {
+        const wave = await raceAbort(steps.waveform(args));
+        await owned({ puts: wave ? [{ store: 'waveforms', value: { id: asset.id, ...wave } }] : [], asset: a => ({ ...a, processing_steps: { ...a.processing_steps, waveform: wave ? 'complete' : 'unavailable' } }) }, true);
+        stepState.waveform = wave ? 'complete' : 'unavailable';
+      } catch (e) {
+        const code = classifyPreparation(e);
+        if (ABORT_CODES.includes(code) || code.startsWith('LOCAL_PREPARATION_')) throw e;
+        await setStep('waveform', 'failed');
+      }
     }
     let proxyFailure: MediaCode | undefined;
     if (steps.proxy && asset.type === 'video') {
