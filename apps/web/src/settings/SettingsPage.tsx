@@ -23,9 +23,12 @@ import { Services } from './Services';
 function Profile({ navigate }: { navigate: (path: string) => void }) {
   const [name, setName] = useState<string>(), [parity, setParity] = useState<boolean>();
   // Both controls open once their stored value is read: a read that lands late would wipe the change.
+  // StrictMode runs this twice in development: the first run's answers can land after the change, so a stale run's are dropped.
   useEffect(() => {
-    void readProfile(projectStore).then(p => setName(p.name)).catch(reportError);
-    void readParity(projectStore).then(setParity).catch(reportError);
+    let live = true;
+    void readProfile(projectStore).then(p => { if (live) setName(p.name); }).catch(reportError);
+    void readParity(projectStore).then(p => { if (live) setParity(p); }).catch(reportError);
+    return () => { live = false; };
   }, []);
   const initial = name?.trim().charAt(0).toUpperCase() || '?';
   const changeParity = (enabled: boolean) => { setParity(enabled); void saveParity(projectStore, enabled).catch(reportError); };
