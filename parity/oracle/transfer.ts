@@ -20,7 +20,7 @@ export function transferImage(image: Image, direction: 'input' | 'output'): Imag
 export const videoInput = (image: Image): Image => image.transfer === 'iec61966-2-1' || image.transfer === 'linear' ? image : transferImage(image, 'input');
 /** Output-only expectations for shape/text/image preview captures, or decoded export RGB back to the blend domain. */
 export function transferBytes(rgba: Uint8Array, direction: 'input' | 'output'): Uint8Array {
-  const out = rgba.slice(), table = direction === 'input' ? inputTable : outputTable;
+  const out = new Uint8Array(rgba), table = direction === 'input' ? inputTable : outputTable;
   for (let i = 0; i < out.length; i += 4) for (let k = 0; k < 3; k++) out[i + k] = table[out[i + k]];
   return out;
 }
