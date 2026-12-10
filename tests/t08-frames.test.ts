@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderAgain, STATIC_RENDER_CODES } from '../apps/web/src/mg/errors';
 import { clearGraphics, graphicAssets, graphicFields, graphicPicture, useGraphicErrors } from '../apps/web/src/mg/frames';
 import { MotionGraphicError } from '../apps/web/src/mg/errors';
+import { mimeFor } from '../apps/web/src/media/files';
 import { itemDraw } from '../apps/web/src/render/model';
 import type { Draw } from '../apps/web/src/render/model';
 
@@ -237,6 +238,13 @@ describe('graphicPicture: the MIME type of an attached asset\'s URL (Author\'s r
     await graphicPicture(attached(new Blob(['v'], { type: 'video/webm' }), {}), drawAt(500, { code: VIDEO('clip') }));
     await graphicPicture(attached(new Blob(['v'], { type: 'video/webm' }), undefined), drawAt(500, { code: VIDEO('other') }));
     expect(made.map(b => b.type)).toEqual(['video/webm', 'video/webm']);
+  });
+  it('a blank-MIME .svg asset\'s URL is typed image/svg+xml, whatever type the upload stored for it (T33: Xapp\'s map has no .svg)', async () => {
+    graphicAssets([{ agentId: 'logo', id: 'a5' }]);
+    // The row an upload of logo.svg with a blank type stores: its mimeType is mimeFor's answer.
+    const s = attached(new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], { type: '' }), { name: 'logo.svg', originalName: 'logo.svg', mimeType: mimeFor('logo.svg', '') });
+    await graphicPicture(s, drawAt(500, { code: `export const G = () => <Img src={getAssetUrl('logo')} />;` }));
+    expect(made).toHaveLength(1); expect(made[0].type).toBe('image/svg+xml');
   });
   it('the URL of an asset is made once, whatever the number of frames', async () => {
     graphicAssets([{ agentId: 'clip', id: 'a4' }]);

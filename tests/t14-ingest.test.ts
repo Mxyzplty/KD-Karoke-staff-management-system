@@ -10,7 +10,7 @@ import { queryAssets } from '../apps/web/src/store/model';
 import type { Asset, ProjectRecord } from '../apps/web/src/store/model';
 import type { MediaStore } from '../apps/web/src/store/media';
 import { classifyPreparation, MEDIA_CODES, mediaError } from '../apps/web/src/media/codes';
-import { checkUploadable, parseAllowedPath, renamedName } from '../apps/web/src/media/files';
+import { checkUploadable, contentType, mimeFor, parseAllowedPath, renamedName } from '../apps/web/src/media/files';
 import { createProjectWithFootage, findDuplicates, relinkOriginal, scanMissing, uploadToLibrary, uploadToProject } from '../apps/web/src/media/ingest';
 import { prepareAsset, preparationBudgetMs, prepareLock, resumePreparations, RETRY_BUDGET, scanInterrupted } from '../apps/web/src/media/prepare';
 import type { PreparationRecord, Steps } from '../apps/web/src/media/prepare';
@@ -38,6 +38,11 @@ const file = (name: string, content = 'synthetic bytes', type = '') => new File(
 /** Fast steps: a fixed probe result, no decode (decoding is covered in Chromium). */
 const fake = (extra: Partial<Steps> = {}): Partial<Steps> => ({ probe: async () => ({ container: 'mp4', mimeType: 'video/mp4', durationMs: 3000, video: null, audio: null, image: null, capturedAt: null, latitude: null, longitude: null, decoder: null }), ...extra });
 const asset = (store: ProjectStore, id: string) => store.row<Asset>('assets', id);
+// T33 gap 1: Xapp's 18-entry MIME fallback map (lane R, RC 12.3), and the 8 more extensions our own content typing keeps.
+const XAPP_MIME: Record<string, string> = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.m4v': 'video/mp4',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.aac': 'audio/aac', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
+const EXTRA_MIME: Record<string, string> = { '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.tiff': 'image/tiff', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.weba': 'audio/webm', '.ac3': 'audio/ac3', '.eac3': 'audio/eac3' };
 /** Hand-driven timers (fake-indexeddb itself relies on real timers, so vi fake timers would stall storage). */
 function manualTimers() {
   const timeouts = new Map<number, { at: number; run: () => void }>(), intervals = new Map<number, () => void>(); let id = 0, now = 0;
@@ -89,6 +94,41 @@ describe('T14 upload rules (part 2 §25, §26)', () => {
     const gone = file('gone.mov', 'bytes'); vi.spyOn(gone, 'slice').mockReturnValue({ arrayBuffer: () => Promise.reject(new DOMException('moved', 'NotReadableError')) } as never);
     await expect(checkUploadable(gone)).rejects.toMatchObject({ code: 'SOURCE_FILE_UNREADABLE', message: 'A file could no longer be read. Pick it again.' });
     for (const name of ['a.mkv', 'a.m4v', 'a.heic', 'a.tiff', 'a.mp3', 'a.flac']) await expect(checkUploadable(file(name))).resolves.toBeTruthy();
+  });
+  it("mimeFor uses Xapp's 18-entry map for a blank or application/octet-stream type", () => {
+    const xapp = Object.keys(XAPP_MIME), extras = Object.keys(EXTRA_MIME);
+    expect(xapp).toHaveLength(18); expect(extras).toHaveLength(8);
+    const table = (exts: string[], given: string) => Object.fromEntries(exts.map(ext => [ext, mimeFor(`a${ext}`, given)]));
+    // One comparison, so a failure shows every wrong value.
+    expect({ blank: table(xapp, ''), generic: table(xapp, 'application/octet-stream'), extras: table(extras, ''), upper: mimeFor('A.HEIC', ''), given: mimeFor('a.tiff', 'image/tiff') }).toEqual({
+      blank: XAPP_MIME, generic: XAPP_MIME, extras: Object.fromEntries(extras.map(ext => [ext, 'application/octet-stream'])), upper: 'image/heic', given: 'image/tiff' });
+    expect(mimeFor('a.bmp', '')).toBe('application/octet-stream');
+  });
+  it('store.upload: a .tiff with a blank type stores application/octet-stream and stays an image', async () => {
+    const { store } = setup();
+    expect(await store.upload(file('a.tiff'))).toMatchObject({ mimeType: 'application/octet-stream', type: 'image' });
+  });
+  it('store.upload: a .heic with application/octet-stream stores image/heic', async () => {
+    const { store } = setup();
+    expect(await store.upload(file('a.heic', 'synthetic bytes', 'application/octet-stream'))).toMatchObject({ mimeType: 'image/heic', type: 'image' });
+  });
+  it('store.upload: an .m4a with audio/x-m4a stores audio/mp4 (the general uploader\'s alias)', async () => {
+    const { store } = setup();
+    expect(await store.upload(file('a.m4a', 'synthetic bytes', 'audio/x-m4a'))).toMatchObject({ mimeType: 'audio/mp4', type: 'audio' });
+  });
+  it('contentType keeps the content type of all 26 extensions (Xapp\'s 18 and our 8 more)', () => {
+    const all = { ...XAPP_MIME, ...EXTRA_MIME };
+    expect(Object.keys(all)).toHaveLength(26);
+    expect(Object.fromEntries(Object.keys(all).map(ext => [ext, contentType(`a${ext}`)]))).toEqual(all);
+  });
+  it('the probe of a blank-MIME .svg, .bmp and .tiff keeps its container: svg+xml, bmp, tiff', async () => {
+    // Synthetic 4×2 headers: BMP width/height at 18/22; a little-endian TIFF with ImageWidth (256) and ImageLength (257) in IFD0.
+    const bmp = new Uint8Array(30), b = new DataView(bmp.buffer); bmp.set([0x42, 0x4d]); b.setInt32(18, 4, true); b.setInt32(22, 2, true);
+    const tiff = new Uint8Array(38), t = new DataView(tiff.buffer); tiff.set([0x49, 0x49]); t.setUint16(2, 42, true); t.setUint32(4, 8, true); t.setUint16(8, 2, true);
+    [[256, 4], [257, 2]].forEach(([tag, value], i) => { t.setUint16(10 + i * 12, tag, true); t.setUint16(12 + i * 12, 3, true); t.setUint32(14 + i * 12, 1, true); t.setUint16(18 + i * 12, value, true); });
+    const files = [new File(['<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>'], 'a.svg'), new File([bmp], 'a.bmp'), new File([tiff], 'a.tiff')];
+    const probed = await Promise.all(files.map(async f => { expect(f.type).toBe(''); const info = await probeMedia(f, f.name, 'image'); return [info.container, info.image?.width, info.image?.height]; }));
+    expect(probed).toEqual([['svg+xml', 4, 2], ['bmp', 4, 2], ['tiff', 4, 2]]);
   });
   it('a target project deleted mid-queue: PROJECT_NOT_FOUND for that file, UPLOAD_CANCELLED for the rest; cancel-all also cancels', async () => {
     const { store } = setup(), p = await store.create(); const attach = store.attach.bind(store); let n = 0;
@@ -206,7 +246,7 @@ describe('T14 interrupted uploads, preparation records and §13 codes', () => {
     expect((await scanInterrupted(store, () => now)).sort()).toEqual([a.id, b.id].sort()); release(); await hung;
     expect(await asset(store, a.id)).toMatchObject({ last_error_code: 'CLIENT_PREPARATION_INTERRUPTED', last_error_message: 'Preparation stopped on your device. Retry using the original file.' });
   });
-  it('failure classes: probe refusal → DEMUX_UNSUPPORTED, decode → DECODE_UNSUPPORTED, proxy encode → ENCODE_FAILED (original still usable), other → EXTRACTION_FAILED', async () => {
+  it('failure classes: probe refusal → DEMUX_UNSUPPORTED, thumbnails decode → ready without a thumbnail and with no code (T33), proxy encode → ENCODE_FAILED (original still usable), other → EXTRACTION_FAILED', async () => {
     const { store } = setup(); const [a, b, c, d] = (await uploadToLibrary(store, ['a', 'b', 'c', 'd'].map(n => file(`${n}.mp4`)), async () => 'rename', { prepare: false })).assets;
     await prepareAsset(store, a.id, { steps: { probe: () => Promise.reject(mediaError('UNSUPPORTED_INPUT')) } });
     await prepareAsset(store, b.id, { steps: fake({ thumbnails: () => Promise.reject(mediaError('DECODE_ERROR')) }) });
@@ -214,9 +254,52 @@ describe('T14 interrupted uploads, preparation records and §13 codes', () => {
     await prepareAsset(store, c.id, { steps: { probe: async () => video, proxy: () => Promise.reject(new Error('VideoEncoder error: encoding failed')) } });
     await prepareAsset(store, d.id, { steps: { probe: async () => video, proxy: () => Promise.reject(new Error('weird')) } });
     expect((await asset(store, a.id))).toMatchObject({ processing_status: 'failed', last_error_code: 'DEMUX_UNSUPPORTED' });
-    expect((await asset(store, b.id))).toMatchObject({ processing_status: 'failed', last_error_code: 'DECODE_UNSUPPORTED' });
+    expect((await asset(store, b.id))).toMatchObject({ processing_status: 'ready', last_error_code: null, last_error_message: null, processing_steps: { thumbnails: 'skipped' } });
     expect((await asset(store, c.id))).toMatchObject({ processing_status: 'ready', last_error_code: 'ENCODE_FAILED', processing_steps: { proxy: 'failed' } });
     expect((await asset(store, d.id))).toMatchObject({ processing_status: 'ready', last_error_code: 'EXTRACTION_FAILED' });
+  });
+  it('a thumbnails failure is caught: the asset is ready without a thumbnail, with no error, and the later steps run', async () => {
+    const { store, proxies } = setup(); const assets = (await uploadToLibrary(store, [file('a.mp4'), file('b.mp4')], async () => 'rename', { prepare: false })).assets;
+    const info = { ...await fake().probe!(new Blob(), {} as Asset), video: { codec: 'avc' } as never, audio: { codec: 'aac' } as never };
+    const errors = [mediaError('DECODE_ERROR'), new Error('weird')], results: string[] = [];
+    const later = assets.map(() => ({
+      waveform: vi.fn(async () => ({ version: 1 as const, bucketsPerSecond: 50, durationMs: 3000, sampleRate: 48_000, channels: 1, peaks: new Float32Array(2) })),
+      proxy: vi.fn(async () => ({ blob: new Blob(['proxy']), codec: 'avc', container: 'mp4', width: 32, height: 18 })), analysis: vi.fn(async () => {}),
+    }));
+    for (const [i, a] of assets.entries()) results.push(await prepareAsset(store, a.id, { steps: { probe: async () => info, thumbnails: () => Promise.reject(errors[i]), ...later[i] } }));
+    // One comparison for both errors, so a failure shows each asset's state.
+    const ready = { processing_status: 'ready', last_error_code: null, last_error_message: null, processing_steps: { upload: 'complete', probe: 'complete', thumbnails: 'skipped', waveform: 'complete', proxy: 'complete',
+      analysis: 'complete', transcription: 'unavailable', embeddings_description: 'unavailable', embeddings_transcript: 'unavailable' } };
+    expect(await Promise.all(assets.map(a => asset(store, a.id)))).toMatchObject([ready, ready]);
+    expect(results).toEqual(['prepared', 'prepared']);
+    for (const [i, a] of assets.entries()) {
+      expect(await store.row('thumbnails', a.id)).toBeUndefined();
+      expect(await store.row('waveforms', a.id)).toMatchObject({ id: a.id, durationMs: 3000 }); expect((await asset(store, a.id))?.proxy).toMatchObject({ width: 32, height: 18 });
+      for (const step of Object.values(later[i])) expect(step).toHaveBeenCalledTimes(1);
+      expect((await store.row<PreparationRecord>('preparations', a.id))).toMatchObject({ phase: 'finished' }); expect((await store.row<PreparationRecord>('preparations', a.id))?.code).toBeUndefined();
+    }
+    expect(proxies.size).toBe(2);
+  });
+  it('a cancel during thumbnails still aborts → CLIENT_PREPARATION_CANCELLED (the thumbnails catch does not take it)', async () => {
+    const { store } = setup(); const a = (await uploadToLibrary(store, [file('a.mp4')], async () => 'rename', { prepare: false })).assets[0];
+    const controller = new AbortController(), analysis = vi.fn(async () => {});
+    const cancelled = prepareAsset(store, a.id, { signal: controller.signal, steps: fake({ thumbnails: () => new Promise(() => {}), analysis }) });
+    await vi.waitFor(async () => expect((await asset(store, a.id))?.processing_steps?.thumbnails).toBe('processing'));
+    controller.abort(); expect(await cancelled).toBe('failed');
+    expect(await asset(store, a.id)).toMatchObject({ processing_status: 'failed', last_error_code: 'CLIENT_PREPARATION_CANCELLED' });
+    expect((await store.row<PreparationRecord>('preparations', a.id))?.phase).toBe('cancelled'); expect(analysis).not.toHaveBeenCalled();
+  });
+  it('a lost owner write of the thumbnails still aborts → LOCAL_PREPARATION_ATTEMPT_CHANGED (the thumbnails catch does not take it)', async () => {
+    const { store } = setup(); const a = (await uploadToLibrary(store, [file('a.mp4')], async () => 'rename', { prepare: false })).assets[0];
+    // The thumbnails publication (the owner write that carries the thumbnails row) answers "lost": another attempt owns the record.
+    const write = store.ownerWrite.bind(store), analysis = vi.fn(async () => {});
+    vi.spyOn(store, 'ownerWrite').mockImplementation(async (id, attempt, w) => w.puts?.some(p => p.store === 'thumbnails') ? 'lost' : write(id, attempt, w));
+    const before = await asset(store, a.id);
+    expect(await prepareAsset(store, a.id, { steps: fake({ thumbnails: async () => ({ width: 2, height: 2, poster: new Blob(['p']), frames: [] }), analysis }) })).toBe('failed');
+    // ATTEMPT_CHANGED is the abort that writes nothing (the record is another attempt's): no status, no code, no later step.
+    expect(await asset(store, a.id)).toMatchObject({ processing_status: before!.processing_status, last_error_code: null, processing_steps: { thumbnails: 'processing' } });
+    expect((await store.row<PreparationRecord>('preparations', a.id))?.phase).toBe('running');
+    expect(await store.row('thumbnails', a.id)).toBeUndefined(); expect(analysis).not.toHaveBeenCalled();
   });
   it('failing analysis / transcription steps record GEMINI_FAILED / TRANSCRIPTION_FAILED in processing_steps and last_error_code (real triggers: T19)', async () => {
     const { store } = setup(); const [a, b] = (await uploadToLibrary(store, [file('a.mp4'), file('b.mp4')], async () => 'rename', { prepare: false })).assets;
