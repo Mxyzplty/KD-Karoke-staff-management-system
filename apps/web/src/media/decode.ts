@@ -55,9 +55,10 @@ export async function* videoFrames(blob: Blob, options: DecodeOptions & { startS
 async function sampleToRaw(sample: VideoSample, colour: RawVideoFrame['colour']): Promise<RawVideoFrame> {
   const format = sample.format ?? '', w = sample.codedWidth, h = sample.codedHeight;
   const bytes = new Uint8Array(sample.allocationSize()), layout = await sample.copyTo(bytes);
-  const wide = /P1[02]/.test(format), bitDepth = wide ? 10 : 8;
+  // T14 audit F-03: I420P12 and the other P12 formats are 12-bit, P10 10-bit.
+  const bitDepth = Number(/P(1[02])/.exec(format)?.[1] ?? 8), wide = bitDepth > 8;
   const view = (i: number, rows: number) => { const b = bytes.subarray(layout[i].offset, layout[i].offset + layout[i].stride * rows); return wide ? new Uint16Array(b.slice().buffer) : b; };
-  const base = { timestamp: sample.timestamp, width: w, height: h, bitDepth: bitDepth as 8 | 10, colour, fullRange: colour.fullRange, source: 'webcodecs' as const };
+  const base = { timestamp: sample.timestamp, width: w, height: h, bitDepth, colour, fullRange: colour.fullRange, source: 'webcodecs' as const };
   if (format === 'NV12') {
     const ch = Math.ceil(h / 2), cw = Math.ceil(w / 2), uv = bytes.subarray(layout[1].offset), u = new Uint8Array(cw * ch), v = new Uint8Array(cw * ch);
     for (let r = 0; r < ch; r++) for (let c = 0; c < cw; c++) { u[r * cw + c] = uv[r * layout[1].stride + 2 * c]; v[r * cw + c] = uv[r * layout[1].stride + 2 * c + 1]; }

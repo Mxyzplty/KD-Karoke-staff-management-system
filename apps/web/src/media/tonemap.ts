@@ -41,7 +41,7 @@ export function toneMapRgb(r: number, g: number, bl: number, transfer: 'pq' | 'h
   out[0] = sdrEncode(m[0] * lr + m[1] * lg + m[2] * lb); out[1] = sdrEncode(m[3] * lr + m[4] * lg + m[5] * lb); out[2] = sdrEncode(m[6] * lr + m[7] * lg + m[8] * lb);
   return out;
 }
-export type YuvFrame = { width: number; height: number; bitDepth: 8 | 10; chroma: '420' | '422' | '444'; y: ArrayLike<number>; u: ArrayLike<number>; v: ArrayLike<number>; yStride: number; cStride: number; fullRange: boolean };
+export type YuvFrame = { width: number; height: number; bitDepth: number; chroma: '420' | '422' | '444'; y: ArrayLike<number>; u: ArrayLike<number>; v: ArrayLike<number>; yStride: number; cStride: number; fullRange: boolean };
 type Matrix = 'bt709' | 'bt2020-ncl' | 'bt470bg' | 'smpte170m';
 const KR: Record<Matrix, [number, number]> = { bt709: [0.2126, 0.0722], 'bt2020-ncl': [0.2627, 0.0593], bt470bg: [0.299, 0.114], smpte170m: [0.299, 0.114] };
 /**

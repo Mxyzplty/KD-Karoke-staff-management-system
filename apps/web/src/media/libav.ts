@@ -82,7 +82,8 @@ async function toRaw(av: LibAV, f: Frame, tb: number, colour: LibavVideo['colour
   // Planar Y′CbCr only (AV_PIX_FMT_FLAG_PLANAR = 16, AV_PIX_FMT_FLAG_RGB = 32); packed RGB images take decodeImageLibav.
   if (planes < 3 || !(flags & 16) || flags & 32) throw new Error(`unsupported pixel format ${f.format}`);
   if ([av.AV_PIX_FMT_YUVJ420P, av.AV_PIX_FMT_YUVJ422P, av.AV_PIX_FMT_YUVJ444P].includes(f.format)) colour = { ...colour, fullRange: true };
-  return { timestamp: ts(f.pts, f.ptshi) * tb, width: w, height: h, bitDepth: wide ? 10 : 8, chroma: log2w === 0 ? '444' : log2h === 0 ? '422' : '420',
+  // T14 audit F-03: the real depth (12 for ProRes 4444's yuv444p12le), never "10 when wide".
+  return { timestamp: ts(f.pts, f.ptshi) * tb, width: w, height: h, bitDepth: depth, chroma: log2w === 0 ? '444' : log2h === 0 ? '422' : '420',
     y: plane(0, h), u: plane(1, ch), v: plane(2, ch), yStride: layout[0].stride / (wide ? 2 : 1), cStride: layout[1].stride / (wide ? 2 : 1), colour, fullRange: colour.fullRange, source: 'wasm' };
 }
 /** The primary audio stream's decoded frames in order, as planar float PCM (decode.ts streams them, audit F-06). */
