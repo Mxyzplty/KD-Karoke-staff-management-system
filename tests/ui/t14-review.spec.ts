@@ -187,3 +187,31 @@ test('T14 audit F-03 a ProRes 4444 poster matches ffmpeg: 12-bit planes are not 
   const p = compare(rgbOf(save(`${name}.poster.jpg`, a.poster)), { width: 320, height: 180, rgb: frameRgb(file, k) });
   console.log(`${name}: poster ΔE ${p.worstDeltaE.toFixed(2)} PSNR ${p.psnr.toFixed(1)} dB`); expect(p.worstDeltaE, `${name} poster`).toBeLessThanOrEqual(3);
 });
+const AUDIO = ['tone.mp3', 'tone.wav', 'tone.m4a', 'tone.aac', 'tone.ogg', 'tone.oga', 'tone.opus', 'tone.flac', 'tone.weba', 'tone.ac3', 'tone.eac3'];
+test('T14 audit F-08 every accepted audio extension really ingests: ready, waveform, audio facts and duration vs ffprobe', async ({ page }) => {
+  await upload(page, AUDIO.map(media)); await settled(page, AUDIO.length);
+  // The waveform rows can land after the status badges settle under load (as in F13): poll a fresh read.
+  await expect.poll(async () => { const fresh = await assets(page); return AUDIO.filter(n => fresh[n]?.peaks == null); }, { timeout: 60_000 }).toEqual([]);
+  const all = await assets(page);
+  for (const name of AUDIO) {
+    const a = all[name], facts = expectedFacts(media(name));
+    expect.soft(a?.status, `${name} status`).toBe('ready'); expect.soft(a?.code, `${name} last_error_code`).toBeNull();
+    expect.soft(a?.steps?.waveform, `${name} waveform step`).toBe('complete');
+    // Audio assets never try thumbnails (prepare.ts l.154), so the step is absent, not 'skipped'.
+    expect.soft(a?.steps?.thumbnails, `${name} thumbnails step`).toBeUndefined();
+    expect.soft(a?.media?.audio, `${name} audio facts`).toEqual(facts.audio);
+    expect.soft(Math.abs(a?.media?.durationMs - facts.durationMs), `${name} duration`).toBeLessThanOrEqual(100);
+    // Raw AC-3 / E-AC-3: no Mediabunny reader, so the libav probe (libav.ts l.162).
+    if (name === 'tone.ac3' || name === 'tone.eac3') expect.soft(a?.media?.decoder, `${name} decoder`).toBe('wasm');
+  }
+});
+test('T14 audit F-09 a VFR source\'s proxy keeps every source timestamp: frame count and each pts within 0.5 ms of ffprobe\'s', async ({ page }) => {
+  await upload(page, [media('vfr.mp4')]); await settled(page, 1);
+  const a = (await assets(page))['vfr.mp4'];
+  expect(a.code, 'vfr.mp4 last_error_code').toBeNull(); expect(a.status, 'vfr.mp4 status').toBe('ready'); expect(a.proxy, 'vfr.mp4 proxy').toBeTruthy();
+  const src = ffprobePts(media('vfr.mp4')).pts, got = ffprobePts(save('vfr.mp4.proxy.mp4', a.proxy)).pts;
+  expect(got.length, 'vfr.mp4 proxy frame count').toBe(src.length);
+  let worst = 0; // ffprobePts gives seconds: 0.5 ms = 0.0005
+  for (let i = 0; i < src.length; i++) { const d = Math.abs(got[i] - src[i]); worst = Math.max(worst, d); expect.soft(d, `vfr.mp4 proxy pts ${i}`).toBeLessThanOrEqual(0.0005); }
+  console.log(`vfr.mp4: proxy frames ${got.length} / source ${src.length}, worst |Δpts| ${(worst * 1000).toFixed(3)} ms`);
+});

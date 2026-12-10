@@ -33,6 +33,11 @@ export const MEDIA: Record<string, string[]> = {
   'vfr.mp4': [...src(320, 180, 2), '-vf', "select='not(eq(mod(n\\,7)\\,3))*not(eq(mod(n\\,11)\\,5))'", '-fps_mode', 'passthrough', '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', ...BX],
   'sar-1216-1215.mp4': [...src(1080, 1920, 0.1), '-vf', 'setsar=sar=1216/1215:max=10000', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '40', '-bf', '0', '-pix_fmt', 'yuv420p', ...BX],
   'tone.mp3': [...tone(1, 2), '-c:a', 'libmp3lame', '-b:a', '128k'],
+  // Every accepted audio extension (audit F-08), 1 s tones; raw .ac3/.eac3 have no Mediabunny reader, so they take the libav probe (browser only).
+  'tone.wav': [...tone(1), '-c:a', 'pcm_s16le'], 'tone.m4a': [...tone(1), '-c:a', 'aac', '-b:a', '128k'], 'tone.aac': [...tone(1), '-c:a', 'aac', '-b:a', '128k'],
+  'tone.ogg': [...tone(1), '-c:a', 'libvorbis', '-q:a', '4'], 'tone.oga': [...tone(1), '-c:a', 'libvorbis', '-q:a', '4'], 'tone.opus': [...tone(1), '-c:a', 'libopus', '-b:a', '64k'],
+  'tone.flac': [...tone(1), '-c:a', 'flac'], 'tone.weba': [...tone(1), '-c:a', 'libopus', '-b:a', '64k', '-f', 'webm'],
+  'tone.ac3': [...tone(1), '-c:a', 'ac3', '-b:a', '192k'], 'tone.eac3': [...tone(1), '-c:a', 'eac3', '-b:a', '192k'],
   'still.png': ['-f', 'lavfi', '-i', 'color=c=red:s=32x24', '-frames:v', '1'],
   // Every accepted container and image extension (review F8): real files, generated here.
   'mpeg4.avi': [...src(160, 90, 1, 10), ...tone(1), '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'pcm_s16le', '-shortest'],
