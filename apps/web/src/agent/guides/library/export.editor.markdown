@@ -32,7 +32,7 @@ Export the finished edit to a video file. The render runs inside the user's brow
 
 - `exportProject`: `filename` (no extension; `.mp4` or `.webm` is added), `format` (`mp4` or `webm`), `resolution`. It returns at once with `success`, `renderId`, `status: "started"`, `message`, and `warning` only when the tab is hidden at the call. Always pass a `filename`.
 - A setting the call leaves out takes its value from the last export started in this page load, by the Export button or by an agent; with none, `original`, `mp4` and a generated `export_<ms>` name. The project title is never the name. The bitrate and the time range always come from that last export, else the default in the table and the whole timeline; a range that no longer fits the timeline is dropped. So pass every setting the user asked for.
-- `getExportStatus`: `renderId`. A known `renderId` always gives `success: true` and the same fields, `null` until known: `status` (`rendering`, `completed` or `failed`), `downloadUrl` (once completed), `error` (once failed), `fileSizeBytes`, `durationSeconds`, `resolution` (the requested preset while rendering, the size such as `1920x1080` once completed), `startedAt` and `completedAt`. Poll a few seconds apart.
+- `getExportStatus`: `renderId`. A known `renderId` always gives `success: true` and the same fields, `null` until known: `status` (`rendering`, `completed` or `failed`), `downloadUrl` (once completed), `error` (once failed), `fileSizeBytes`, `durationSeconds`, `resolution` (the requested preset while rendering, the size such as `1920x1080` once completed), `startedAt` and `completedAt`. Once a newer export of the same project completes and the older file is released, the older job still reports `completed` with `downloadUrl: null`. Poll a few seconds apart.
 - `error` is text, with no code: the failure's own message, cut short when long, or `Export cancelled` when the user cancelled it. Read the cause from that text (Pitfalls).
 - With no project open, `exportProject` answers `PROJECT_UNAVAILABLE`; `getExportStatus` needs no open project.
 - A finished job lives only in the tab's memory. After a reload or a closed tab its `renderId` reads as not found (`NOT_FOUND`); start a new export.
@@ -41,14 +41,14 @@ Export the finished edit to a video file. The render runs inside the user's brow
 
 These describe the export as built.
 
-- **Container and codecs:** MP4 (the default) with H.264 video. Audio is AAC-LC at the sample rate, channel count and bitrate in the table; if the browser has no AAC-LC encoder, Opus at the same sample rate and channels, with a message.
+- **Container and codecs:** MP4 (the default when no export has started in this page load) with H.264 video. Audio is AAC-LC at the sample rate, channel count and bitrate in the table; if the browser has no AAC-LC encoder, Opus at the same sample rate and channels, with a message.
 - **Frame rate:** the timeline's fps, constant. A key frame comes at the interval in the table, with no B-frames.
 - **Length:** the frame count is ceil((duration − lead-in) × fps), where the lead-in is the earliest start of an item on a visible track (zero when that item starts at the timeline's start). The file can run up to one frame past the timeline's end.
 - **Empty lead-in:** if the first item on a visible track starts after the timeline's start, the empty part before it is not exported. Items on hidden tracks do not count. To keep a lead-in, start an item on a visible track at the very start of the timeline.
 - **Resolution:** `original` keeps the canvas, with an odd side rounded to an even number. The other choices set the long edge (table); the short edge is scaled and rounded to even. Larger than the canvas is an upscale.
 - **Bitrate:** the last export's bitrate in this page load, else the default in the table, lowered to the chosen resolution's cap when above it; variable bitrate, so actual rates vary with the content.
 - **Copy exception:** for MP4, when the timeline is one whole, unedited H.264/AAC clip at the canvas size and fps (no trim, move, speed, keyframes, effects, masks or styling, full volume), its packets are copied, not encoded. The file then keeps the source's bitrate, key frames and audio, and the audio does not pass the limiter.
-- **Format:** `format: "webm"` writes WebM with VP9 video, else AV1, and Opus audio at the table's audio settings. If this browser encodes neither, the file is H.264 in MP4 instead; `getExportStatus` does not say which container it wrote.
+- **Format:** `format: "webm"` writes WebM with VP9 video, else AV1, and uses Opus at the table's audio settings when an audio stream is needed. If the browser encodes neither video codec, the file is H.264 in MP4 instead. `getExportStatus` does not say which container it wrote. If WebM needs audio and the browser can encode AAC-LC but has no Opus encoder, the muxer rejects the audio. If `error` says the audio cannot be contained within WebM, export as MP4.
 - **One at a time:** a new export of the same project stops the running one, which then fails; its `error` says it was superseded by a newer export.
 - **Audio stream:** written when a visible track holds a video or audio item, silent if nothing sounds; otherwise none. Encoded mixes pass the output limiter described in the audio guide.
 - **Media:** a clip still uploading fails the export, with an `error` that starts `SYNCING_ASSETS:` and names the clips; a clip still being analysed does not.
@@ -56,7 +56,7 @@ These describe the export as built.
 ## Verification
 
 - Before the export: confirm the edit with `context` and the user's preview.
-- After it: the job reports `completed` with a `downloadUrl`; check that `durationSeconds` and `resolution` are what you expect, then ask the user to open the file and check the first and last seconds, text, captions and sound.
+- When the job reports `completed`, check that `durationSeconds` and `resolution` are what you expect. If `downloadUrl` is still available, ask the user to open the file and check the first and last seconds, text, captions and sound.
 
 ## Pitfalls
 
@@ -64,8 +64,9 @@ These describe the export as built.
 - The tab must stay open and in front: a background tab renders slower, and the browser may take a decoder back, which fails the export. `exportProject` adds a `warning` when the tab is hidden at the call.
 - `Export cancelled` means the user stopped it; do not restart without asking.
 - Fix-and-retry failures, by the start of `error`: `MISSING_LOCAL_FILES:` or `Reconnect or re-add the media` (re-add the media it names), `SYNCING_ASSETS:` (wait, then export again), `The disk is full` (lower the resolution or free space). A missing font or a browser out of memory fails it too: change the font, or lower the `resolution`.
+- Treat `Audio mix failed: The disk is full` the same as `The disk is full`. If `error` contains `Writing the export failed`, check that the destination is writable and has free space before retrying.
 - A browser limit: when `error` says H.264 "cannot be encoded at" a width and height, there is no H.264 encoder at that size. Retry once at a lower `resolution`; if it fails again, tell the user and stop.
-- A sound failure has two causes; never retry either, since a lower resolution does not change the audio. If `error` says neither AAC-LC nor Opus is supported, tell the user that this browser cannot encode the sound. If `error` starts "Audio mix failed", the mix itself broke, which Cutframe counts as its own bug: tell the user the sound could not be mixed, and stop.
+- Lowering the resolution does not change the audio. If `error` says neither AAC-LC nor Opus is supported, tell the user that this browser cannot encode the sound and stop. For `Audio mix failed` errors other than the write failures above, tell the user the sound could not be mixed and stop. Cutframe counts those as its own bug.
 - Any other failure, such as a source clip Cutframe could not read: report the `error` to the user and do not loop.
 
 | Check | Value | Unit | Meaning |
