@@ -7,7 +7,7 @@
 // file name (RC 5.7). The MCP notifications/message push on completion is T18's (OQ4, D53).
 import { awaitExport, classifyExportError, getExportStatus, startExport } from '../export';
 import { exportFilename } from '../export/pipeline';
-import type { ExportFormat, ExportOptions, Progress } from '../export';
+import type { ExportFormat, ExportOptions, ExportResult, ExportStatus, Progress } from '../export';
 import { agentSettings, givenFilename, rememberExport } from '../export/last-used';
 import { clampBitrate, outputDimensions } from '../export/settings';
 import { finalContainer } from '../export/webm';
@@ -15,7 +15,7 @@ import { fpsOf } from '../render/model';
 import type { Resolution } from '../export/settings';
 import type { ProjectStore } from '../store/database';
 import type { ProjectDocument } from '../store/model';
-import type { ToolResult } from './protocol';
+import type { Json, ToolResult } from './protocol';
 
 export const EXPORT_TOOLS: ReadonlySet<string> = new Set(['exportProject', 'getExportStatus']);
 export const AGENT_RESOLUTIONS = ['original', '720p', '1080p', '1440p', '4k'] as const;
@@ -40,13 +40,19 @@ export const BACKGROUND_WARNING = 'The editor tab is in the background — the r
 /** The failure text of an export stopped by its Cancel (lane A ruling). */
 export const CANCELLED_ERROR = 'Export cancelled';
 
+const exportError = (code?: string, message?: string) => (code === 'USER_CANCELLED' ? CANCELLED_ERROR : message || 'Unknown error').slice(0, 500);
+const completedOutput = (result: ExportResult) => ({
+  durationSeconds: Number((result.frames / result.fps).toPrecision(15)),
+  resolution: `${result.size.width}x${result.size.height}`,
+});
+
 // A refusal keeps its own code (NOT_IMPLEMENTED); anything else is classified as an export failure (error codes §12).
 const failure = (e: unknown): ToolResult => {
   const err = e as { code?: unknown; message?: unknown };
   return { success: false, code: typeof err?.code === 'string' && err.code ? err.code : classifyExportError(e).code, error: typeof err?.message === 'string' && err.message ? err.message : String(e) };
 };
 
-export function exportProject(deps: ExportDeps, input: Record<string, unknown>): ToolResult {
+export function exportProject(deps: ExportDeps, input: Record<string, unknown>, onCompletion?: (data: Json) => void): ToolResult {
   const given = givenFilename(input.filename as string | undefined);
   const s = agentSettings({ resolution: input.resolution as Resolution | undefined, format: input.format as ExportFormat | undefined, filename: given, durationMs: deps.doc.duration });
   // The bitrate is lowered to the resolution's cap, as the dialog's resolution change does (D26 default, not from contract).
@@ -71,7 +77,31 @@ export function exportProject(deps: ExportDeps, input: Record<string, unknown>):
   job?.start(renderId);
   const row: { resolution: string; startedAt: string; completedAt?: string } = { resolution, startedAt: xappTime(new Date()) };
   rows.set(renderId, row);
-  void awaitExport(renderId).then(() => { row.completedAt ??= xappTime(new Date()); }, () => {});
+  const notifyCompletion = (st: ExportStatus) => {
+    if (!onCompletion) return;
+    if (st.status === 'completed' && st.result) {
+      onCompletion({
+        renderId, status: 'completed', downloadUrl: st.downloadUrl ?? null, storagePath: null,
+        fileName: st.result.filename, title, fileSizeBytes: st.fileSizeBytes ?? null, ...completedOutput(st.result),
+      });
+    } else if (st.status === 'failed') {
+      onCompletion({ renderId, status: 'failed', error: exportError(st.error?.code, st.errorMessage) });
+    }
+  };
+  void awaitExport(renderId).then(st => {
+    row.completedAt ??= xappTime(new Date());
+    notifyCompletion(st);
+  }, e => {
+    if (!onCompletion) return;
+    // Jobs normally resolve even on failure. A late exception can occur after the terminal state was set.
+    let st: ExportStatus;
+    try { st = getExportStatus(renderId); } catch { return; }
+    if (st.status !== 'rendering') notifyCompletion(st);
+    else {
+      const error = classifyExportError(e);
+      onCompletion({ renderId, status: 'failed', error: exportError(error.code, error.detail) });
+    }
+  }).catch(e => console.warn('Export completion notice failed', e));
   // Stored G-13 M03: exactly these keys in this order; the one place this result is built. RC 5.7: warning only when the tab is
   // hidden, read once here, right after the job started.
   const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
@@ -91,10 +121,9 @@ export function exportStatus(input: Record<string, unknown>): ToolResult {
   return {
     success: true, status: st.status,
     downloadUrl: st.status === 'completed' ? st.downloadUrl ?? null : null,
-    error: st.status === 'failed' ? (st.error?.code === 'USER_CANCELLED' ? CANCELLED_ERROR : st.errorMessage || 'Unknown error').slice(0, 500) : null,
+    error: st.status === 'failed' ? exportError(st.error?.code, st.errorMessage) : null,
     fileSizeBytes: r ? st.fileSizeBytes ?? null : null,
-    durationSeconds: r ? Number((r.frames / r.fps).toPrecision(15)) : null,
-    resolution: r ? `${r.size.width}x${r.size.height}` : row?.resolution ?? null,
+    ...(r ? completedOutput(r) : { durationSeconds: null, resolution: row?.resolution ?? null }),
     startedAt: row?.startedAt ?? null,
     completedAt: row?.completedAt ?? null,
   };

@@ -27,7 +27,7 @@ import { NO_PROJECT_OPEN, exportProject, exportStatus } from './export';
 import type { ExportDeps } from './export';
 import { Ledger } from './ledger';
 import { HELP_TOOLS, NO_PROJECT, readOnlyCall, TIMELINE_GATED } from './protocol';
-import type { HelperMessage, ToolResult } from './protocol';
+import type { HelperMessage, Json, ToolResult } from './protocol';
 import { GROUP_HANDLERS, GROUP_NO_PROJECT } from './tools/index';
 import type { AnalysisDeps, ToolContext } from './tools/types';
 import { restoring, Watcher } from './watch';
@@ -193,7 +193,7 @@ export class Executor {
       options.onState?.(c.parts);
     }, options.current);
   }
-  execute(call: Call): Promise<ToolResult> {
+  execute(call: Call, onExportCompletion?: (data: Json) => void): Promise<ToolResult> {
     const session = call.session ?? 'default', input = call.input ?? {};
     if (call.resource) return Promise.resolve(this.light(true) as ToolResult);
     // T23: getAgentOverview and loadSkill are read-only; workspace reads (ls / view / cat / grep) skip the ledger per readOnlyCall, its writes go through it (T23 notes "Boundaries").
@@ -203,7 +203,7 @@ export class Executor {
     // T16 W16: getExportStatus needs no open project; exportProject starts a job, so a re-sent call (same key) starts none.
     // D26 default, not from contract: exportProject goes through the ledger but not the timeline stale-read gate.
     if (call.toolName === 'getExportStatus') return Promise.resolve(exportStatus(input));
-    if (call.toolName === 'exportProject') return this.ledger.run(call.executionKey, call.toolName, input, () => this.export(input));
+    if (call.toolName === 'exportProject') return this.ledger.run(call.executionKey, call.toolName, input, () => this.export(input, onExportCompletion));
     // Read-only per call (protocol readOnlyCall): no ledger entry.
     const run = () => this.guard(call.projectId, () => this.route(call.toolName, input, session));
     return readOnlyCall(call.toolName, input) ? run() : this.ledger.run(call.executionKey, call.toolName, input, run);
@@ -375,13 +375,13 @@ export class Executor {
   }
   /** exportProject (T16 W16): not gated, no document change. The deps load (async) first; the export runs on the document of
    *  the runtime it was asked on, refused if another project was opened meanwhile. */
-  private async export(input: Record<string, unknown>): Promise<ToolResult> {
+  private async export(input: Record<string, unknown>, onCompletion?: (data: Json) => void): Promise<ToolResult> {
     const runtime = this.watcher.sync();
     if (!runtime) return NO_PROJECT_OPEN;
     let deps: Omit<ExportDeps, 'doc'>;
     try { deps = await this.exportDeps(); } catch (e) { return unavailable(e); }
     if (this.watcher.sync() !== runtime) return NO_PROJECT_OPEN;
-    return exportProject({ ...deps, doc: runtime.bus.doc }, input);
+    return exportProject({ ...deps, doc: runtime.bus.doc }, input, onCompletion);
   }
   /** T12's smart-mask tools: not gated (results §2), and asynchronous. A job's document write runs as the agent, on the runtime it
    *  started on; closing that project ends the job (masks/jobs.ts). */

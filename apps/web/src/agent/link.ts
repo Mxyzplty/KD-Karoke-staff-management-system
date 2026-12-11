@@ -237,7 +237,11 @@ export class AgentLink {
       case 'call': {
         if (!m.resource) this.set({ recent: [m.toolName, ...this.state.recent].slice(0, 5) });
         const send = (result: unknown) => { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'result', callId: m.callId, result })); };
-        void this.executor.execute(m).then(send, e => send(unavailable(e))); return;
+        const session = m.session;
+        const onExportCompletion = m.toolName === 'exportProject' && session
+          ? (data: Json) => this.notify({ sessions: [session], data })
+          : undefined;
+        void this.executor.execute(m, onExportCompletion).then(send, e => send(unavailable(e))); return;
       }
       case 'error':
         if (m.code === 'TAB_ACTIVE_ELSEWHERE') return this.set(this.manual && !this.takeover ? { status: 'confirm', error: undefined } : { status: 'moved' });
