@@ -4,7 +4,7 @@
 // requestAnimationFrame.
 // Picture while playing: muted <video> elements for browser-playable SDR sources (stacked alpha merged on WebGL2), the T04
 // remap cache for remapped items, the decoder pool for HDR originals, unplayable sources and remapped items not cached yet,
-// and for each clip start and each seek while playing until its element has caught up with the clock (the handoff, below).
+// and for each clip start until its element has caught up with the clock (the handoff, below). A seek while playing pauses (T35).
 // Motion graphics: the latest finished sandbox frame (mg/frames.ts liveGraphic; stale while the next one renders).
 // Paused, seeked and captured frames always come from the decoder pool (sources.ts). Sound (T13, replacing Xapp's <audio>
 // elements of §7b.2): the export's mix and limiter rendered ahead as Web Audio buffers (audio/preview.ts) on a 48 kHz context.
@@ -37,7 +37,7 @@ import type { ItemMedia } from './sources';
 export const PREROLL_MS = 1500, START_WAIT_MS = 1000, RESYNC_S = 0.2, CATCH_UP = 0.1;
 /** The element pool covers the clips that mount within the next PREMOUNT_MS and makes at most MAX_IDLE elements ahead of need. */
 export const PREMOUNT_MS = 10_000, MAX_IDLE = 4;
-/** A clip start (and a seek while playing) is drawn from the decoder pool, decoded POOL_AHEAD frames ahead, until its element
+/** A clip start is drawn from the decoder pool, decoded POOL_AHEAD frames ahead, until its element
  *  has read within half a frame of the clock for HANDOFF_SETTLE_MS. */
 export const HANDOFF_SETTLE_MS = 250, POOL_AHEAD = 8;
 /** running: the clock runs (after the start-up wait; T13's voice-over starts recording then). */
@@ -54,8 +54,8 @@ const SKIP_LOG = 20;
  *  a remap-cache frame's source time) minus the expected media time at the paint's clock reading t (sourceTime at t − from);
  *  elementMaxDriftMs: the elements' own offset from the clock, read on every rAF whether drawn or not (information only);
  *  driftMs: the largest element offset on the latest rAF; poolDrawnFrames: video draws from the decoder pool; handoffs /
- *  handoffMs: clip starts and seeks while playing that moved from the pool to their element, and the clip ms each took from
- *  the element's first play() or the seek; behindHandoffs: those of them made early because the pool fell behind; unconverged: those still drawn from the pool when they unmounted; droppedVideoFrames: the elements' own
+ *  handoffMs: clip starts that moved from the pool to their element, and the clip ms each took from
+ *  the element's first play(); behindHandoffs: those of them made early because the pool fell behind; unconverged: those still drawn from the pool when they unmounted; droppedVideoFrames: the elements' own
  *  counts, added when they park or are released; elements: <video> elements made; lateMounts: media elements made while the
  *  clock runs (after a paint); sounds: clips whose sound the mix read, once per clip per run; buffers: chunks with sound
  *  made; lateChunks: chunks that started after their time (cut short) or were dropped; riskyStarts: chunk nodes started
@@ -195,12 +195,12 @@ function fillPool(t: number, make: number) {
 const allElements = () => [...[...videos.values()].map(c => c.el), ...[...idle.values()].flat()];
 function clearPool() { for (const list of idle.values()) for (const el of list) discard(el); idle.clear(); }
 
-// ---- Video elements (picture only, muted), one per clip at a time. Each clip start and each seek while playing is drawn from
+// ---- Video elements (picture only, muted), one per clip at a time. Each clip start is drawn from
 // the decoder pool until the handoff: the element has played and read within half a frame of the clock for HANDOFF_SETTLE_MS;
 // from then on the element draws it, kept there by CATCH_UP and resync. Reason (T15 notes, measured): a muted <video> of a
 // source with an audio track holds ~40 ms at each start and 60–78 ms after a seek while playing (S2); a source without audio
 // does not hold at its start.
-/** pool: still drawn from the decoder pool; start: clip ms at the element's first play() or at a seek while playing (NaN
+/** pool: still drawn from the decoder pool; start: clip ms at the element's first play() (NaN
  *  before); inBound: performance.now() since which the element has read within half a frame (NaN while it does not). */
 type Clip = { key: string; item: RecordData; el: HTMLVideoElement; merged: OffscreenCanvas | null; failed: boolean; nudge: number; pool: boolean; start: number; inBound: number };
 const videos = new Map<string, Clip>(), unplayable = new Set<string>();
@@ -256,7 +256,7 @@ function syncVideo(item: RecordData, m: ItemMedia, t: number, starting: boolean)
   return false;
 }
 
-// ---- Sound (T13): one PreviewAudio per run (play, or a seek while playing), primed during the start wait, begun with the
+// ---- Sound (T13): one PreviewAudio per run (each play), primed during the start wait, begun with the
 // clock, pumped on every animation frame.
 let sound: PreviewAudio | null = null;
 const heard = new Set<string>();
@@ -413,8 +413,8 @@ function frame() {
   rafGap = Number.isNaN(lastRaf) ? 0 : now - lastRaf; lastRaf = now;
   if (rafGap > playbackStats.maxRafGapMs) { playbackStats.maxRafGapMs = rafGap; playbackStats.maxRafGapAtMs = Math.round(clock() * 10) / 10; }
   const doc = host.doc(), fps = fpsOf(doc), end = doc.duration ?? 0;
-  // A seek while playing (the timeline, a shortcut, an agent) moves the clock; elements and sounds follow it.
-  if (view().playheadMs !== lastSet) return seek(view().playheadMs);
+  // A seek while playing (the timeline, a shortcut) pauses at the new time (T35, P21).
+  if (view().playheadMs !== lastSet) return seek();
   let t = clock();
   const done = t >= end;
   if (done) t = end;
@@ -435,14 +435,12 @@ function frame() {
   }
   if (done) { pause(); setView({ playheadMs: end }); }
 }
-/** A seek while playing starts again from t as play() does: the element holds after a seek as at a clip start (T15 notes,
- *  measured on S2), so the clock waits for the pool's first frames at t and the pool draws until the handoff. Provisional:
- *  the last painted frame stays on screen during the wait. */
-function seek(t: number) {
-  const token = ++startToken;
-  cancelAnimationFrame(raf); raf = 0; anchor = null; playbackStats.seeks++;
-  stopMedia();
-  void start(t, token);
+/** A seek while playing pauses at the new time (T35; Author, D119, T15 row P21): the stage then shows that time's exact
+ *  frame, as a paused seek does. No held frame and no restart. A voice-over take ends with it (voiceover.tsx stops a take
+ *  when playback stops; lane A, T35 Q3). */
+function seek() {
+  playbackStats.seeks++;
+  pause();
 }
 async function play() {
   const h = host!, doc = h.doc(), token = ++startToken;
@@ -457,7 +455,7 @@ async function play() {
 /** The paused frame stays on screen while the visible clips load, the elements made for the next PREMOUNT_MS load their
  *  metadata (so their start-up stalls end before the clock runs) and the first sound chunk renders, at most START_WAIT_MS.
  *  The wait then goes on for M from the sound's begin (sound.begin: its mapping is M later), elements still held; the clock
- *  runs from t at begin + M. A seek during the wait is taken by the first frame. With a chunk with sound scheduled (sound.scheduled), the
+ *  runs from t at begin + M. A seek during the wait pauses at once (T35 Q4), as a seek while playing does. With a chunk with sound scheduled (sound.scheduled), the
  *  clock runs on the context from the mapping's time of t, so a context that renders late (running, currentTime still behind)
  *  holds the picture rather than leaving it ahead of the sound (F9-R: the T33 Windows run, 61 ms). A sound that starts in a
  *  later chunk: the clock goes to performance.now once the context reaches t, and back to the context at the sound, aligned. */
@@ -465,6 +463,7 @@ async function start(t: number, token: number) {
   const until = performance.now() + START_WAIT_MS, run = sound = makeSound(host!);
   let held = NaN; // performance.now() at which the clock runs from t (NaN before the sound begins)
   for (;;) {
+    if (view().playheadMs !== t) return seek();
     const waiting = syncMedia(t, true);
     fillPool(t, Infinity);
     void run?.prime(t);
@@ -478,8 +477,8 @@ async function start(t: number, token: number) {
   usePlayback.setState({ running: true });
   frame();
 }
-/** Video elements unmount, the sound stops, and the pool / remap frames drawn while playing are forgotten (pause, a seek
- *  while playing). */
+/** Video elements unmount, the sound stops, and the pool / remap frames drawn while playing are forgotten (pause; a seek
+ *  while playing pauses). */
 function stopMedia() {
   for (const id of [...videos.keys()]) unmountVideo(id);
   sound?.stop(); sound = null; heard.clear();
