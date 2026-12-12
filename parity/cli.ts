@@ -108,6 +108,21 @@ async function main() {
     if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
     return;
   }
+  if (golden === 'G-03') {
+    // Author-run only (D2): replays the stored G-03 text-animation capture call by call in lane R's run order (parity/g03.ts, T27).
+    // Call scope only: --export (the export, T05's check and A15's SSIM) is later T27 work. The flags are required as for G-18 (tickets T27 Build 4).
+    const usage = 'Use --golden G-03 --xapp-ref <dir> --calls <calls.json> --tool-field <name> --input-field <name> --frame-name <regex> --frame-time-unit frame [--output <dir>] (the stored folder: --tool-field tool --input-field input, RC 5.10)';
+    const ref = option('--xapp-ref'), calls = option('--calls'), toolField = option('--tool-field'), inputField = option('--input-field'), frameName = option('--frame-name'), unit = option('--frame-time-unit');
+    if (!ref || !calls || !toolField || !inputField || !frameName || !unit) throw Error(usage);
+    if (args.includes('--export')) throw Error('--export: unsupported scope for G-03 in this build (call replay only; the export, T05\'s check and A15\'s SSIM are later T27 work)');
+    const text = await readFile(calls, 'utf8');
+    let list: unknown;
+    try { list = JSON.parse(text); } catch (e) { throw Error(`--calls is not valid JSON (${calls}): ${(e as Error).message}`); }
+    const report = await (await import('./g03')).runG03(ref, { calls: list, toolField, inputField, frameName, frameTimeUnit: unit, output: option('--output') });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
+    return;
+  }
   if (golden === 'G-13') {
     // Author-run only (D2): replays the stored G-13 tool suite through the served path (parity/g13.ts, T18). The tab's
     // dispatcher imports Vite-only modules (import.meta.glob, `?url`), so g13.ts is loaded through Vite's module runner.
@@ -188,7 +203,7 @@ async function main() {
     return;
   }
   const sequence = option('--sequence');
-  if (!sequence) throw Error('Use --self-check, import-reference <capture-dir> <out-dir> …, --golden G-01|G-02|G-04|G-07|G-08|G-09|G-13|G-18 …, --ot6-fade <export file> [--output <dir>], --g06-export --sequence <scenario.json> --xapp-ref <dir> …, or --sequence <scenario.json> [--adapter <module.ts>] [--no-provider] [--xapp-ref <explicit-directory>]');
+  if (!sequence) throw Error('Use --self-check, import-reference <capture-dir> <out-dir> …, --golden G-01|G-02|G-03|G-04|G-07|G-08|G-09|G-13|G-18 …, --ot6-fade <export file> [--output <dir>], --g06-export --sequence <scenario.json> --xapp-ref <dir> …, or --sequence <scenario.json> [--adapter <module.ts>] [--no-provider] [--xapp-ref <explicit-directory>]');
   const scenario = JSON.parse(await readFile(sequence, 'utf8')) as Scenario;
   const module = option('--adapter');
   const adapter: ParityAdapter = module ? (await import(pathToFileURL(path.resolve(module)).href)).createAdapter() : new EditorAdapter();
