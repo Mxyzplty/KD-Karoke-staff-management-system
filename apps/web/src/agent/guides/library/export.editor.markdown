@@ -25,7 +25,7 @@ Export the finished edit to a video file. The render runs inside the user's brow
 
 1. Finish and verify the edit with the timeline tools.
 2. Call `exportProject` with a `filename` and every setting the user asked for.
-3. Poll `getExportStatus` with its `renderId` a few seconds apart, until `status` is `completed` or `failed`.
+3. If you called `exportProject` over Streamable HTTP MCP, watch for a `notifications/message` with the same `renderId` on that session when the export completes or fails, then check `getExportStatus`. If you cannot receive the notice or none arrives, poll `getExportStatus` with the `renderId` a few seconds apart until `status` is `completed` or `failed`.
 4. On `completed`, tell the user the file is ready and listed in Library → Exports. On `failed`, read `error` (Pitfalls).
 
 ## Tools and parameters
