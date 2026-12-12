@@ -25,7 +25,7 @@ function bottomFirst(doc: ProjectDocument): string[] {
   walk(doc.layerOrder as Entry[]);
   return out;
 }
-function writeContext(doc: ProjectDocument): Rec {
+export function writeContext(doc: ProjectDocument): Rec {
   const order = bottomFirst(doc), tracks: Rec = {};
   for (const id of [...order].reverse()) {
     const t = doc.tracks.find(x => x.id === id)!, at = order.indexOf(id);
@@ -44,7 +44,7 @@ function writeContext(doc: ProjectDocument): Rec {
   return { summary: 'Synthetic project (analysis text is not compared).', duration: r3(doc.duration / 1000), fps: doc.fps, canvasSize: { width: doc.size.width, height: doc.size.height },
     tracks, layerOrder: (doc.layerOrder as Entry[]).map(e => ({ id: e.id, type: e.type })), groups, ...(markers.length ? { markers } : {}) };
 }
-function writeDetails(doc: ProjectDocument, ids = doc.items.map(i => i.id)): Rec[] {
+export function writeDetails(doc: ProjectDocument, ids = doc.items.map(i => i.id)): Rec[] {
   return ids.map(id => {
     const i = doc.items.find(x => x.id === id)!, p: RecordData = statics(i), scale = p.scale ?? 1, props: Rec = {};
     if (p.positionX || p.positionY) props.position = { x: p.positionX ?? 0, y: p.positionY ?? 0 };

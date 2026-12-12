@@ -5,12 +5,15 @@
 // replay order, mapped ids, the helper's schema refusal, a compared mismatch told apart from a missing result). The export, T05's
 // check and A15's SSIM are later T27 work. The CLI is spawned with separate arguments (as tests/t13-g09.test.ts does), so no shell
 // touches the --frame-name regex.
+// T27 slice 2 (the last three cases, on the synthetic folder's opt-in variant): c001's refusal before a project opens is replayed
+// and compared (lane A, item 86, 18:00, ruling 1; a later getAgentOverview is a named uncompared row), and each context /
+// viewItemDetails read is compared with g01's compares and marked rebuilt from its note (ruling 2).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { G03_FIELDS, G03_FRAME_NAME, G03_IDS, G03_ORDER, G03_REBUILT, writeSyntheticG03, type G03Fault } from '../parity/g03-synthetic';
+import { G03_FIELDS, G03_FRAME_NAME, G03_IDS, G03_LATE_OVERVIEW, G03_ORDER, G03_PRE_OPEN, G03_READS, G03_REBUILT, writeSyntheticG03, type G03Fault } from '../parity/g03-synthetic';
 
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
 let root: string;
@@ -22,6 +25,12 @@ type Folder = { ref: string; calls: string; out: string };
 const folder = async (fault?: G03Fault, name = 'ref'): Promise<Folder> => {
   const ref = path.join(root, name);
   await writeSyntheticG03(ref, fault ? { fault } : {});
+  return { ref, calls: path.join(ref, 'calls.json'), out: path.join(root, `${name}-out`) };
+};
+/** The slice-2 variant: c001 first and the two rebuilt reads last. */
+const variant = async (fault?: G03Fault, name = 'ref-v'): Promise<Folder> => {
+  const ref = path.join(root, name);
+  await writeSyntheticG03(ref, { preOpenAndReads: true, ...fault ? { fault } : {} });
   return { ref, calls: path.join(ref, 'calls.json'), out: path.join(root, `${name}-out`) };
 };
 /** The full G-03 command line; an override of null leaves that flag out. */
@@ -138,5 +147,51 @@ describe('G-03 call replay (T27 first slice; synthetic stored folder, not Xapp p
       expect(r.status).toBe(1);
       expect(r.stdout).toBe('');
     }
+  }, 120_000);
+
+  it('replays c001 before a project opens and compares the rebuilt context and viewItemDetails reads', async () => {
+    const f = await variant(), r = cli(args(f));
+    expect(r.stdout, r.stderr).toMatch(/^\{/);
+    expect(r.status).toBe(0);
+    const report = JSON.parse(r.stdout);
+    expect(report).toMatchObject({ status: 'passed', steps: 13, compared: 13, passed: 13, failed: 0, uncompared: 0, missing: [], unlisted: [] });
+    expect(steps(report).map(s => s.id)).toEqual([G03_PRE_OPEN, ...G03_ORDER, ...G03_READS]);
+    // c001: the refusal getAgentOverview gives before a project opens, from the same function overview.ts calls.
+    expect(steps(report)[0]).toMatchObject({ id: G03_PRE_OPEN, tool: 'getAgentOverview', status: 'passed', replayed: true, compared: true,
+      ours: { success: false, code: 'PROJECT_FORBIDDEN', error: 'Open a project owned by your signed-in account.' } });
+    expect(steps(report).slice(-2)).toMatchObject([{ tool: 'context', status: 'passed', replayed: true, compared: true, rebuilt: true },
+      { tool: 'viewItemDetails', status: 'passed', replayed: true, compared: true, rebuilt: true }]);
+    expect(report.rebuilt).toEqual([...G03_REBUILT, ...G03_READS]);
+    expect(Object.keys(report.ids).sort()).toEqual(Object.values(G03_IDS).sort());
+  }, 120_000);
+
+  it('fails a seeded mismatch in the rebuilt context read and in the rebuilt viewItemDetails read', async () => {
+    const cases: [G03Fault, string, string, (ids: Record<string, string>) => string][] = [
+      ['context-mismatch', 'context', 'ctx', ids => `tracks.${ids[G03_IDS.track]}.items`],
+      ['details-mismatch', 'viewItemDetails', 'vid', ids => `${ids[G03_IDS.s04]}.startTime`],
+    ];
+    for (const [fault, tool, part, at] of cases) {
+      const f = await variant(fault, `ref-${fault}`), r = cli(args(f));
+      expect(r.stdout, r.stderr).toMatch(/^\{/);
+      expect(r.status).toBe(1);
+      const report = JSON.parse(r.stdout);
+      expect(report).toMatchObject({ status: 'failed', steps: 13, compared: 13, passed: 12, failed: 1, uncompared: 0 });
+      const bad = steps(report).filter(s => s.status === 'failed');
+      expect(bad).toHaveLength(1);
+      expect(bad[0]).toMatchObject({ tool, rebuilt: true, compared: true });
+      expect(bad[0].diffs).toHaveLength(1);
+      expect(bad[0].diffs[0]).toMatchObject({ part, path: at(report.ids) });
+    }
+  }, 120_000);
+
+  it('reports a getAgentOverview after the project opened as uncompared, never passed', async () => {
+    const f = await variant('late-overview', 'ref-late'), r = cli(args(f));
+    expect(r.stdout, r.stderr).toMatch(/^\{/);
+    expect(r.status).toBe(2);
+    const report = JSON.parse(r.stdout);
+    expect(report).toMatchObject({ status: 'uncompared', steps: 14, compared: 13, passed: 13, failed: 0, uncompared: 1, missing: [], unlisted: [] });
+    expect(steps(report).map(s => s.id)).toEqual([G03_PRE_OPEN, G03_ORDER[0], G03_LATE_OVERVIEW, ...G03_ORDER.slice(1), ...G03_READS]);
+    expect(steps(report).find(s => s.id === G03_LATE_OVERVIEW)).toMatchObject({ tool: 'getAgentOverview', status: 'uncompared', replayed: false, compared: false,
+      note: expect.stringMatching(/T23/) });
   }, 120_000);
 });
