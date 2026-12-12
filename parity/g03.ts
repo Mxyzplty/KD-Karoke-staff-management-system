@@ -9,21 +9,28 @@
 // learnt (Xapp id → Cutframe id) when both sides succeeded, so later inputs remap, and a pairing that contradicts an earlier one is
 // a map difference. Results rebuilt by script (RC 5.10: c013, c023, the 61 transformItem) are compared and marked rebuilt from
 // the record's note.
+// T27 slice 2 (lane A, item 86, 18:00). c001: a getAgentOverview before the first replayed call is the tool's own refusal with no
+// project open (guides/pre-open.ts, the function overview.ts calls), compared as a call; a later one needs the open project's
+// store (T23) and is a named uncompared row. Reads: no tracked note names c023's tool, so every `context` and `viewItemDetails`
+// read is compared as G-01 compares them (g01.ts compareContext / compareDetails on Cutframe's in-memory document at that point;
+// executor.ts serves both reads in the app); a viewItemDetails read is compared on the items it asked for. Like g01 and g18, the
+// reads skip the helper's schema check. They have no success / error / code trio of their own.
 // Coverage stays explicit, never passed: a listed id with no results/<id>.json is missing (not replayed); a record with no result
 // is run but not compared; a tool with no direct-call route is not replayed; a stored record the list leaves out is unlisted.
-// Not in this slice (later T27 work): --export (the replayed project's export, T05's check, A15's SSIM), the preview JPEGs, an
-// adapter for c001 (getAgentOverview before a project opens) and the rebuilt c023 read, and the parity font switches.
+// Not in this slice (later T27 work): --export (the replayed project's export, T05's check, A15's SSIM), the preview JPEGs and
+// the parity font switches.
 // Run by Author on D2 only; implementers test it on synthetic folders (parity/g03-synthetic.ts).
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, inside, resolvedDestination } from './runner';
 import type { Json } from './normalise';
-import { callResult, IdMap, isObj, loadStored, type Diff } from './g01';
+import { callResult, compareContext, compareDetails, contextL, contextOf, detailsOf, IdMap, isObj, learnContext, learnDetails, loadStored, type Diff } from './g01';
 import { validate } from '../apps/helper/src/schemas';
+import { preOpenRefusal } from '../apps/web/src/agent/guides/pre-open';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { setIdSource } from '../apps/web/src/timeline/model';
 import { TOOLS } from '../apps/web/src/timeline/tools';
-import type { RecordData } from '../apps/web/src/store/model';
+import type { ProjectDocument, RecordData } from '../apps/web/src/store/model';
 
 type Rec = { [key: string]: Json };
 export type G03Options = { calls: unknown; toolField: string; inputField: string; frameName: string; frameTimeUnit: string; output?: string };
@@ -87,6 +94,27 @@ function learn(map: IdMap, v: Json | undefined, o: Json | undefined, known: Set<
   else if (isObj(v) && isObj(o)) for (const k of Object.keys(v)) if (k in o) learn(map, v[k], o[k], known, `${at}.${k}`, k);
 }
 
+// ---- Reads (T27 slice 2): each compared as G-01 compares it, after learning any id the read pairs by position.
+const READS = new Set(['context', 'viewItemDetails']);
+function compareRead(tool: string, blocks: string[], args: Json, doc: ProjectDocument, map: IdMap, diffs: Diff[]): boolean {
+  if (tool === 'context') {
+    const v = contextOf(blocks);
+    if (!v) return false;
+    const ours = contextL(doc);
+    learnContext(map, v, ours);
+    compareContext(map.translate(v) as Rec, ours, diffs, false);
+    return true;
+  }
+  const v = detailsOf(blocks);
+  if (!v.length) return false;
+  learnDetails(map, v, doc);
+  const details = map.translate(v) as Rec[], a = isObj(args) ? args : {};
+  // viewItemDetails answers the items it was asked for: Cutframe items outside the request are not missing from the read.
+  const asked = new Set([a.itemId, ...Array.isArray(a.itemIds) ? a.itemIds : []].filter((x): x is string => typeof x === 'string')), listed = new Set(details.map(d => d.id));
+  compareDetails(details, asked.size ? { ...doc, items: doc.items.filter(i => asked.has(i.id) || listed.has(i.id)) } : doc, diffs);
+  return true;
+}
+
 // ---- Replay.
 export async function runG03(referenceDir: string, o: G03Options) {
   if (!o.toolField || !o.inputField) throw Error('--tool-field and --input-field are required (the G-03 folder: --tool-field tool --input-field input, RC 5.10)');
@@ -99,7 +127,7 @@ export async function runG03(referenceDir: string, o: G03Options) {
   const steps: StepReport[] = [], missing: { id: string; file: string }[] = [];
   const e = createEditor(), map = new IdMap(), known = new Set<string>();
   const remember = () => [...e.doc.tracks, ...e.doc.items].forEach(x => known.add(String(x.id)));
-  let n = 0;
+  let n = 0, opened = false;
   setIdSource(() => String(++n).padStart(6, '0'));
   try {
     remember();
@@ -116,18 +144,30 @@ export async function runG03(referenceDir: string, o: G03Options) {
       const note = [r.note, r.notes].filter((x): x is string => typeof x === 'string' && x.length > 0).join(' ');
       const step: StepReport = { id, tool, status: 'uncompared', replayed: false, compared: false, diffs: [], ...note ? { storedNote: note } : {}, ...(/rebuilt/i.test(note) ? { rebuilt: true } : {}) };
       steps.push(step);
-      if (!TOOLS[tool]) { step.note = `not replayed: '${tool}' has no direct-call route (its adapter is later T27 work)`; continue; }
-      const args = map.input(input) as RecordData, ours = (validate(tool, args) ?? e.call(tool, args)) as unknown as Rec;
-      step.replayed = true; step.ours = trio(ours);
-      remember();
-      const v = hasOutcome(r) ? callResult(stored.blocks(id)) : undefined;
-      if (!hasOutcome(r)) step.note = 'no stored result: the record has no result, so the call is run but not compared';
-      else if (!v) step.note = 'the stored result holds no call result with a boolean success, so it is not compared';
-      else {
-        step.compared = true; step.stored = trio(v);
-        compareCall(v, ours, step.diffs);
-        if (v.success === true && ours.success === true) learn(map, v, ours, known);
+      const overview = tool === 'getAgentOverview';
+      if (overview && opened) { step.note = 'not replayed: getAgentOverview after the first replayed call needs the open project and its store (template state, memory, project rows; T23), which the direct-call harness does not have; only its refusal before a project opens is replayed'; continue; }
+      if (!TOOLS[tool] && !READS.has(tool) && !overview) { step.note = `not replayed: '${tool}' has no direct-call route (its adapter is later T27 work)`; continue; }
+      const args = map.input(input) as RecordData;
+      step.replayed = true;
+      if (READS.has(tool)) {
+        if (!hasOutcome(r)) step.note = 'no stored result: the record has no result, so the read is not compared';
+        else if (compareRead(tool, stored.blocks(id), args as Json, e.doc, map, step.diffs)) step.compared = true;
+        else step.note = `the stored result holds no ${tool === 'context' ? 'context (tracks and layerOrder)' : 'Details object'}, so it is not compared`;
+      } else {
+        // Before a project opens, getAgentOverview answers the tool's own refusal (pre-open.ts); the helper's schema check comes first.
+        const ours = (validate(tool, args) ?? (overview ? preOpenRefusal(null)! : e.call(tool, args))) as unknown as Rec;
+        step.ours = trio(ours);
+        remember();
+        const v = hasOutcome(r) ? callResult(stored.blocks(id)) : undefined;
+        if (!hasOutcome(r)) step.note = 'no stored result: the record has no result, so the call is run but not compared';
+        else if (!v) step.note = 'the stored result holds no call result with a boolean success, so it is not compared';
+        else {
+          step.compared = true; step.stored = trio(v);
+          compareCall(v, ours, step.diffs);
+          if (v.success === true && ours.success === true) learn(map, v, ours, known);
+        }
       }
+      if (!overview) opened = true;
       step.diffs.push(...map.conflicts.splice(0));
       step.status = step.diffs.length ? 'failed' : step.compared ? 'passed' : 'uncompared';
     }

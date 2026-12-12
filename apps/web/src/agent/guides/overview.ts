@@ -10,18 +10,19 @@ import { overviewText, templateState } from '../workspace/template';
 import { ORIENTATION } from './registry';
 import { guideFailure } from './tools';
 import type { GuideContext } from './tools';
+import { preOpenRefusal } from './pre-open';
 
 /** Stored text (results §2, 48 characters). */
 export const NO_PROJECT_TEMPLATE = 'Open and connect a project to load its template.';
-/** Stored message (error codes l.58). */
-export const PROJECT_FORBIDDEN = 'Open a project owned by your signed-in account.';
+export { PROJECT_FORBIDDEN } from './pre-open';
 /** Block 2 as G-07 0001 stores it: open tag, "\n", the memory, "\n\n", close tag, nothing after. */
 export const MEMORY_OPEN = '<memory_overview>', MEMORY_CLOSE = '</memory_overview>', MEMORY_BEFORE = '\n', MEMORY_AFTER = '\n\n';
 export const memoryBlock = (memory: string) => MEMORY_OPEN + MEMORY_BEFORE + memory.trimEnd() + MEMORY_AFTER + MEMORY_CLOSE;
 
 export async function getAgentOverview(_input: Record<string, unknown>, ctx: GuideContext): Promise<ToolResult> {
-  // No project open: PROJECT_FORBIDDEN (contracts l.75, results §7 and l.1713, error codes l.58; RC 11.1 A1).
-  if (!ctx.projectId) return { success: false, code: 'PROJECT_FORBIDDEN', error: PROJECT_FORBIDDEN };
+  // No project open: PROJECT_FORBIDDEN (pre-open.ts; contracts l.75, results §7 and l.1713, error codes l.58; RC 11.1 A1).
+  const refused = preOpenRefusal(ctx.projectId);
+  if (refused) return refused;
   try {
     const record = await ctx.store.row<ProjectRecord>('projects', ctx.projectId);
     const state = record && !record.is_demo ? await templateState(ctx.store, ctx.projectId) : undefined;

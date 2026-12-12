@@ -162,7 +162,7 @@ export function learnCall(map: IdMap, v: Json | undefined, o: Json | undefined, 
   else if (Array.isArray(v) && Array.isArray(o)) v.forEach((x, i) => learnCall(map, x, o[i], known, `${at}[${i}]`, key));
   else if (isObj(v) && isObj(o)) for (const k of Object.keys(v)) if (k in o) learnCall(map, v[k], o[k], known, `${at}.${k}`, k);
 }
-function learnContext(map: IdMap, v: Rec, o: Rec) {
+export function learnContext(map: IdMap, v: Rec, o: Rec) {
   const vt = Object.entries(v.tracks as Rec), ot = Object.entries(o.tracks as Rec);
   if (vt.length === ot.length) vt.forEach(([id, row], i) => { if (!map.to.has(id) && !map.from.has(ot[i][0]) && isObj(row) && row.kind === (ot[i][1] as Rec).kind) map.pair(id, ot[i][0], `ctx.tracks[${i}]`); });
   for (const [id, row] of vt) {
@@ -178,7 +178,7 @@ function learnContext(map: IdMap, v: Rec, o: Rec) {
     if (hit) map.pair(id, hit[0], `ctx.groups.${id}`);
   }
 }
-function learnDetails(map: IdMap, details: Rec[], doc: ProjectDocument) {
+export function learnDetails(map: IdMap, details: Rec[], doc: ProjectDocument) {
   for (const d of details) {
     if (map.to.has(d.id as string)) continue;
     const t = map.to.get(d.layer as string), hits = t ? itemsOn(doc, t).filter(i => !map.from.has(i.id) && Math.abs(i.display.from / 1000 - (d.startTime as number)) <= 1e-6 && Math.abs(i.display.to / 1000 - (d.endTime as number)) <= 1e-6) : [];
@@ -204,7 +204,7 @@ function compareCall(v: Rec, o: Rec, diffs: Diff[]) {
 }
 const TRACK_FIELDS = ['name', 'kind', 'order', 'layerIndex', 'layer', 'muted', 'solo', 'locked', 'hidden', 'volume'];
 /** `markersOnly`: the S41–S43 marker steps ran through Xapp's chat, so only `context.markers` is compared there. */
-function compareContext(v: Rec, o: Rec, diffs: Diff[], markersOnly: boolean) {
+export function compareContext(v: Rec, o: Rec, diffs: Diff[], markersOnly: boolean) {
   const check = (p: string, a: Json | undefined, b: Json | undefined) => { if (!same(a, b)) diffs.push({ part: 'ctx', path: p, expected: a ?? null, actual: b ?? null }); };
   check('markers', (v.markers as Json) ?? [], (o.markers as Json) ?? []);
   if (markersOnly) return;
@@ -226,7 +226,7 @@ function compareContext(v: Rec, o: Rec, diffs: Diff[], markersOnly: boolean) {
 }
 /** Each stored Details object against the Cutframe item: track, span, trim, and the non-default properties (an omitted
  *  property must be at its default; an omitted size is not compared). Analysis text is T19's and not compared. */
-function compareDetails(details: Rec[], doc: ProjectDocument, diffs: Diff[]) {
+export function compareDetails(details: Rec[], doc: ProjectDocument, diffs: Diff[]) {
   const check = (p: string, a: Json | undefined, b: Json | undefined) => { if (!same(a, b)) diffs.push({ part: 'vid', path: p, expected: a ?? null, actual: b ?? null }); };
   const listed = new Set(details.map(d => d.id as string));
   for (const extra of doc.items.filter(i => !listed.has(i.id))) diffs.push({ part: 'vid', path: extra.id, actual: extra.id, note: 'item missing from the stored read' });
