@@ -1,92 +1,82 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// T15 seeks while playing (the coordinator runs this one on the GPU). Gated like the mount spec: set T15_LONG=1 (and have the fixture store: S2).
-// Behaviour under test (render/playback.ts): a seek while playing (setView({ playheadMs }) as the timeline does) restarts like play(): it stops
-// the media, holds the clock while the last painted frame stays on screen, waits for the pool's first POOL_AHEAD frames at the new time (at
-// most START_WAIT_MS), then re-anchors; the decoder pool draws until the element hands off. playbackStats.seeks counts the seeks, and the
-// frame-index tracking resets, so a seek is never a skipped frame.
-// Timeline: one S2 clip (1920 x 1080 with a tone; its element holds 60-78 ms after a seek) on V1 at [0, 10 s), 30 fps. Seeks while playing:
-// 1.5 -> 6 s, 7.5 -> 1 s, 3 -> 7 s (the coordinator's probe scratch/t15-probe-seek-s2-hold.mjs seeks 3 -> 8 s; 7 s here so the clip does not end before the last handoff lands).
-// Written-spec / coordinator-budget oracle (findings §5, part 5 §53.8.3; not loosened): skipped 0, resyncs 0, maxDriftMs < 1000 / FPS, plus
-// notReady 0, droppedVideoFrames 0 and seeks === the number of seeks made. NOT asserted: fps (paints are fewer during the holds) and
-// lateMounts. maxDriftMs is the worst drawn-frame offset, whichever path drew it (T15 notes / render/playback.ts, option G).
-// Implementation-contract oracle: the pool draws after each seek (poolDrawnFrames increases after every seek).
-// Measurement oracle (the probe, reported not bounded): skipped 0, resyncs 0, stale 0, notReady 0, maxDriftMs 15.9, elementMaxDriftMs 68.9,
-// handoffs 3 [882, 885, 880], unconverged 1, holds (seek -> first new paint) 515 / 267 / 382 ms. This spec logs the same values per run.
-// Per-window report (no asserts of its own): maxDriftMs is wrapped in the page by an accessor, and a window is closed at every setView and at the end.
-// Window 0 is play -> the first seek; window k is seek k's setView -> the next seek (the last one: +1 s). Each window reports its stale and skipped
-// deltas, its maxDriftMs and its worst frame. The budget above is asserted on the largest window, which is the same number as one unwrapped maxDriftMs
-// (the accessor keeps the running max inside each window and nothing else changes). The worst frame carries the drift, the wall time since its window
-// opened, and view().playheadMs at the draw (the clock media time, up to one frame old: the app sets the playhead after the paint). The painted media
-// time and the sign of the drift are not observable from outside render/playback.ts (drawn() is module-local), so the painted time is not reported.
+// T35 (D119, T15 row P21): a seek while playing pauses and shows the exact frame at the new time; no hold, no restart. Needs ffmpeg for a 10 s clip.
+// This replaces T15's "three seeks while playing S2" spec (T15_LONG=1, fixture store), which pinned the old P21: the seek restarted like Play (the clock
+// ran again after each seek, the pool drew after each seek, seeks were never skips). Its runs are history in the T15 notes ("Seek while playing",
+// "Open defect T15-D1") and in the T13 notes' "T15 A/B" seek column. These cases are short and deterministic, so they run in the normal UI suite.
+// Written-spec oracle (tickets T35 acceptance 2): after a seek during playback the player is paused, the playhead is at the new time, and the stage shows
+// that time's exact frame: data-frame = round(t x fps) with data-exact "true", and the same pixels (SHA-256) as a paused seek to that time.
+// No restart: over a fixed WATCH_MS window after that, playing stays false, the playhead stays, and playbackStats.painted / starts do not move.
+// Red first (D115): each case asserts playing === false first. On the landed code a seek restarts playback, so playing stays exactly true for the whole
+// poll; TARGET_MS and PAUSED_MS keep the old code far from the timeline end (at most 3 s + 1 s start wait + 3 s = 7 s < 10 s), so the end pause can't
+// turn it false inside the poll.
+// Two seek moments: once the clock runs (setView({ playheadMs }), as a timeline click or a frame step does), and during the start wait (T35 Q4: Play has
+// set playing, the clock does not run yet). The second seek is made by a usePlayback listener at the moment play() sets playing, so it always lands
+// inside the wait, before start() looks at the playhead.
 import { test, expect, type Page } from '@playwright/test';
+import { ffmpegAvailable } from '../media-fixtures';
 import { skipTour } from './t02-support';
-import { NO_STORE, fixture, haveFile, openWithVideos, videoDoc } from './t15-support';
+import { canvasHash, makeClip, openWithVideos, runCanvas, seekMs, shown, videoDoc } from './t15-support';
 
-const S2 = () => fixture('synthetic', 'S2-framecount-tone-1920x1080-30fps-10s.mp4');
-test.skip(process.env.T15_LONG !== '1', 'set T15_LONG=1 to run the seek-while-playing check (about 30 s wall time)');
-test.skip(!haveFile(S2()), `S2 needs the fixture store: ${NO_STORE}`);
-test.setTimeout(150_000);
+test.skip(!ffmpegAvailable(), 'ffmpeg makes the 10 s H.264 clip that plays');
+test.setTimeout(120_000);
 test.beforeEach(async ({ page }) => { await skipTour(page); });
 
-const FPS = 30;
-// [playhead ms to wait for before the seek, seek target ms]
-const SEEKS: [number, number][] = [[1500, 6000], [7500, 1000], [3000, 7000]];
+const SECONDS = 10, FPS = 30, TARGET_MS = 3000, TARGET_FRAME = TARGET_MS * FPS / 1000;
+/** Timeouts (T35 R1): the proxy step becomes final, the clock runs, the seek turns playing false, then the fixed no-restart window. */
+const PROXY_MS = 60_000, RUNS_MS = 10_000, PAUSED_MS = 3000, WATCH_MS = 1500;
+
+const playButton = (page: Page) => page.getByRole('button', { name: 'Play', exact: true });
+const pauseButton = (page: Page) => page.getByRole('button', { name: 'Pause', exact: true });
 const playhead = (page: Page) => page.evaluate(async () => { const p = '/src/editor/view.ts'; return (await import(p)).view().playheadMs as number; });
-const readStats = (page: Page) => page.evaluate(async () => { const p = '/src/render/playback.ts'; return { ...(await import(p)).playbackStats } as Record<string, any>; });
+const isPlaying = (page: Page) => page.evaluate(async () => { const p = '/src/render/playback.ts'; return (await import(p)).usePlayback.getState().playing as boolean; });
+const counts = (page: Page) => page.evaluate(async () => { const p = '/src/render/playback.ts', { playbackStats: s } = await import(p); return { painted: s.painted as number, starts: s.starts as number }; });
 
-test('three seeks while playing S2: skipped 0, resyncs 0, notReady 0, droppedVideoFrames 0, seeks 3, drawn-frame drift under a frame, the pool draws after each seek', async ({ page }) => {
-  await openWithVideos(page, videoDoc([{ id: 'c', to: 10000, sourceDuration: 10000 }], { duration: 10000 }), { c: { path: S2() } }, 'T15 seek while playing');
-  await expect.poll(() => page.evaluate(async () => { const p = '/src/store/database.ts'; const { projectStore } = await import(p); return (await projectStore.library()).assets.every((a: { processing_status: string }) => a.processing_status === 'ready' || a.processing_status === 'failed'); }), { timeout: 120_000 }).toBe(true);
-  await page.waitForTimeout(1500);
-  await page.evaluate(async () => {
-    const pb = '/src/render/playback.ts', v = '/src/editor/view.ts', { playbackStats: s, resetPlaybackStats } = await import(pb), { view } = await import(v);
+/** A 10 s clip on V1; waits until T14's proxy step is final (a proxy landing later would switch the paused frame's source and its pixels, as in
+ *  t15-quality.spec.ts) and the paused frame 0 is shown. */
+async function open(page: Page) {
+  await openWithVideos(page, videoDoc([{ id: 'vid', to: SECONDS * 1000, sourceDuration: SECONDS * 1000 }], { duration: SECONDS * 1000 }), { vid: { path: makeClip(SECONDS) } }, 'T35 seek while playing');
+  const proxyFinal = () => page.evaluate(async () => { const p = '/src/store/database.ts'; const { projectStore } = await import(p); return (await projectStore.library()).assets.every((a: { processing_steps?: Record<string, string> }) => ['complete', 'unavailable', 'failed'].includes(a.processing_steps?.proxy ?? '')); });
+  await expect.poll(proxyFinal, { timeout: PROXY_MS, message: 'the proxy step is final' }).toBe(true);
+  await shown(page, 0);
+}
+
+/** Acceptance 2 after a seek to TARGET_MS while playing. */
+async function expectPausedOnTheExactFrame(page: Page) {
+  await expect.poll(() => isPlaying(page), { timeout: PAUSED_MS, message: 'a seek while playing pauses' }).toBe(false);
+  await expect(playButton(page)).toBeVisible();
+  expect(await playhead(page), 'the playhead is at the new time').toBe(TARGET_MS);
+  await shown(page, TARGET_FRAME);
+  const seeked = await canvasHash(page);
+  // No restart, over a fixed window.
+  const before = await counts(page);
+  await page.waitForTimeout(WATCH_MS);
+  expect(await isPlaying(page), `still paused after ${WATCH_MS} ms`).toBe(false);
+  expect(await playhead(page), `the playhead stays at the new time for ${WATCH_MS} ms`).toBe(TARGET_MS);
+  expect(await counts(page), `no playing paint and no new start in ${WATCH_MS} ms`).toEqual(before);
+  await expect(runCanvas(page)).toHaveAttribute('data-frame', String(TARGET_FRAME));
+  // The exact frame: the same pixels as a paused seek to the same time (away first, so it is a fresh render).
+  await seekMs(page, 0); await shown(page, 0);
+  await seekMs(page, TARGET_MS); await shown(page, TARGET_FRAME);
+  expect(await canvasHash(page), 'the frame shown after the seek while playing is the paused seek frame').toBe(seeked);
+}
+
+test('P21: a seek once the clock runs pauses at the new time and shows its exact frame; nothing restarts', async ({ page }) => {
+  await open(page);
+  await playButton(page).click(); await expect(pauseButton(page)).toBeVisible();
+  await expect.poll(() => playhead(page), { timeout: RUNS_MS, message: 'the clock runs' }).toBeGreaterThanOrEqual(1000);
+  await seekMs(page, TARGET_MS);
+  await expectPausedOnTheExactFrame(page);
+});
+
+test('P21 (T35 Q4): a seek during the start wait pauses at once at the new time and shows its exact frame; no frame is painted while playing', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async target => {
+    const pb = '/src/render/playback.ts', v = '/src/editor/view.ts', { usePlayback, resetPlaybackStats } = await import(pb), { setView } = await import(v);
     resetPlaybackStats();
-    type Worst = { driftMs: number; sinceOpenMs: number; playheadMs: number };
-    let cur = 0, worst: Worst | null = null, opened = performance.now();
-    Object.defineProperty(s, 'maxDriftMs', { configurable: true, enumerable: true, get: () => cur,
-      set: (x: number) => { if (x > cur) { cur = x; worst = { driftMs: x, sinceOpenMs: performance.now() - opened, playheadMs: view().playheadMs }; } else if (x === 0) { cur = 0; worst = null; } } });
-    (window as unknown as { __window: () => unknown }).__window = () => { const r = { max: cur, worst, stale: s.stale as number, skipped: s.skipped as number }; cur = 0; worst = null; opened = performance.now(); return r; };
-  });
-  await page.getByRole('button', { name: 'Play', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-
-  type Win = { max: number; worst: { driftMs: number; sinceOpenMs: number; playheadMs: number } | null; stale: number; skipped: number };
-  const holds: number[] = [], poolBefore: number[] = [], poolAfter: number[] = [], closes: Win[] = [];
-  for (const [waitFor, target] of SEEKS) {
-    await expect.poll(() => playhead(page), { timeout: 20000 }).toBeGreaterThanOrEqual(waitFor);
-    // setView at t0, then the hold: performance.now() until playbackStats.painted next increases.
-    const r = await page.evaluate(async ({ target }) => {
-      const v = '/src/editor/view.ts', pb = '/src/render/playback.ts';
-      const { setView } = await import(v), { playbackStats } = await import(pb);
-      const painted = playbackStats.painted as number, pool = playbackStats.poolDrawnFrames as number, closed = (window as unknown as { __window: () => unknown }).__window(), t0 = performance.now();
-      setView({ playheadMs: target });
-      return new Promise<{ hold: number; pool: number; closed: unknown }>(resolve => {
-        const tick = () => playbackStats.painted > painted ? resolve({ hold: performance.now() - t0, pool, closed }) : (setTimeout(tick, 5), 0);
-        tick();
-      });
-    }, { target });
-    holds.push(Math.round(r.hold)); poolBefore.push(r.pool); closes.push(r.closed as Win);
-    await page.waitForTimeout(300); // the pool draws until the element hands off
-    poolAfter.push((await readStats(page)).poolDrawnFrames as number);
-    await expect.poll(() => playhead(page), { message: `after the seek to ${target} ms the clock runs again`, timeout: 10000 }).toBeGreaterThan(target);
-  }
-  await page.waitForTimeout(1000); // the last seek's handoff (about 0.9 s for S2) lands before the stats are read
-  const stats = await readStats(page); // before Pause: stopping unmounts the sounds
-  closes.push(await page.evaluate(() => (window as unknown as { __window: () => unknown }).__window()) as Win); // closes the last window
-  // closes[j] is the end of window j (0 = play -> seek 1); stale / skipped are cumulative since the reset.
-  const windows = closes.map((c, j) => ({ window: j === 0 ? 'play -> seek 1' : `seek ${j} (-> ${SEEKS[j - 1][1]} ms)`, stale: c.stale - (j ? closes[j - 1].stale : 0), skipped: c.skipped - (j ? closes[j - 1].skipped : 0),
-    maxDriftMs: +c.max.toFixed(2), worst: c.worst && { driftMs: +c.worst.driftMs.toFixed(2), sinceWindowOpenMs: Math.round(c.worst.sinceOpenMs), clockMediaMs: Math.round(c.worst.playheadMs) } }));
-  const maxDriftMs = Math.max(...closes.map(c => c.max)); // the unwrapped stat is the max of the windows
-  await page.getByRole('button', { name: 'Pause', exact: true }).click(); await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
-  console.log(`T15 seek while playing: holds ${JSON.stringify(holds)} ms, stats ${JSON.stringify({ ...stats, maxDriftMs })}\nwindows ${JSON.stringify(windows)}`);
-  test.info().annotations.push({ type: 'measured', description: `holds ${JSON.stringify(holds)} ms; handoffs ${stats.handoffs} ${JSON.stringify(stats.handoffMs)}; unconverged ${stats.unconverged}; maxDriftMs ${maxDriftMs.toFixed(2)}; windows ${JSON.stringify(windows)}; elementMaxDriftMs ${(stats.elementMaxDriftMs as number).toFixed(2)}` });
-  expect(stats.skipped, `frame indices never painted (a seek is never a skip): skippedAt ${JSON.stringify(stats.skippedAt)}, maxRafGapMs ${stats.maxRafGapMs} at clock ${stats.maxRafGapAtMs} ms`).toBe(0);
-  expect(stats.resyncs, 'element resyncs').toBe(0);
-  expect(maxDriftMs, 'max drawn-frame drift from the master clock (ms)').toBeLessThan(1000 / FPS);
-  expect(stats.notReady, 'draws with no picture yet').toBe(0);
-  expect(stats.failed, 'draws that showed the grey failed picture').toBe(0);
-  expect(stats.droppedVideoFrames, 'dropped video frames').toBe(0);
-  expect(stats.seeks, 'seeks counted').toBe(SEEKS.length);
-  // Implementation-contract oracle: after every seek the pool drew frames.
-  SEEKS.forEach(([, target], k) => expect(poolAfter[k], `the pool drew frames after the seek to ${target} ms`).toBeGreaterThan(poolBefore[k]));
+    // play() sets playing before its start wait begins; the seek lands then, synchronously.
+    const off = usePlayback.subscribe((s: { playing: boolean; running: boolean }) => { if (s.playing && !s.running) { off(); setView({ playheadMs: target }); } });
+  }, TARGET_MS);
+  await playButton(page).click();
+  await expectPausedOnTheExactFrame(page);
+  expect((await counts(page)).painted, 'no frame painted while playing').toBe(0);
 });

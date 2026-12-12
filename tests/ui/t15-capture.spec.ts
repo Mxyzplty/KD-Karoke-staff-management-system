@@ -56,6 +56,52 @@ test('content: one text block (JSON) then one image/jpeg block per timestamp, wi
   expect(text(high).frames[0]).toMatchObject({ width: 810, height: 1440 });
 });
 
+/** The payloads (hex) of a JPEG's DQT segments, in file order, up to the scan: the quantization tables the encoder chose. */
+function dqt(b64: string): string[] {
+  const b = Buffer.from(b64, 'base64'), out: string[] = [];
+  for (let at = 2; at + 4 <= b.length && b[at] === 0xff && b[at + 1] !== 0xda;) {
+    const len = b.readUInt16BE(at + 2);
+    if (b[at + 1] === 0xdb) out.push(b.subarray(at + 4, at + 2 + len).toString('hex'));
+    at += 2 + len;
+  }
+  return out;
+}
+
+// T35 (D119, P13): standard encodes at 0.75 and high at 0.85, proven from the JPEG bytes, not from the constant. Coverage for acceptance 3, not red-first:
+// P13 landed in T18 (38e38669). Method: each captured JPEG is decoded and its pixels encoded again in the same page, by the same call captureFrame makes
+// (OffscreenCanvas.convertToBlob, image/jpeg) at 0.75, 0.85 and 0.92. Chromium's encoder (libjpeg-turbo through Skia) derives its quantization tables
+// from the quality alone (jpeg_set_quality scales the standard tables), never from the pixels, so equal DQT segments mean the same quality, exactly.
+// The other two qualities are the negative control: their tables must differ, so the check can tell the three apart.
+test('JPEG quality from the bytes: standard is encoded at 0.75 and high at 0.85 (DQT equal to a same-browser encode at that quality, unequal at the others)', async ({ page }) => {
+  await open(page);
+  const QUALITIES = ['0.75', '0.85', '0.92'];
+  const r = await page.evaluate(async QUALITIES => {
+    const c = '/src/render/capture.ts', d = '/src/store/database.ts', e = '/src/editor.tsx';
+    const { captureFrame } = await import(c), { projectStore } = await import(d), { activeSession } = await import(e);
+    const assets = (await projectStore.library()).assets as { id: string }[];
+    const b64 = async (blob: Blob) => { const u = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+    const out: Record<string, { ours: string; again: Record<string, string> }> = {};
+    for (const quality of ['standard', 'high']) {
+      const res = await captureFrame({ store: projectStore, doc: activeSession.document, asset: (id: string) => assets.find(a => a.id === id), playheadMs: 0 }, { timestamps: [0.8], quality });
+      const ours = res.content.find((b: { type: string }) => b.type === 'image').base64 as string;
+      const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(ours), ch => ch.charCodeAt(0))], { type: 'image/jpeg' }));
+      const cv = new OffscreenCanvas(bmp.width, bmp.height); cv.getContext('2d')!.drawImage(bmp, 0, 0); bmp.close();
+      const again: Record<string, string> = {};
+      for (const q of QUALITIES) again[q] = await b64(await cv.convertToBlob({ type: 'image/jpeg', quality: Number(q) }));
+      out[quality] = { ours, again };
+    }
+    return out;
+  }, QUALITIES);
+  for (const [quality, want] of [['standard', '0.75'], ['high', '0.85']] as const) {
+    const ours = dqt(r[quality].ours);
+    expect(ours.length, `${quality}: the captured JPEG has quantization tables`).toBeGreaterThan(0);
+    for (const q of QUALITIES) {
+      if (q === want) expect(ours, `${quality}: DQT equals a same-browser encode at ${q}`).toEqual(dqt(r[quality].again[q]));
+      else expect(ours, `${quality}: DQT differs from a same-browser encode at ${q}`).not.toEqual(dqt(r[quality].again[q]));
+    }
+  }
+});
+
 test('the picture is the composed frame: black backdrop where nothing plays, the clip where it does', async ({ page }) => {
   await open(page);
   const r = await capture(page, { timestamps: [0.1, 0.8] });
