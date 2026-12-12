@@ -71,3 +71,21 @@ export class OpfsMediaStore implements MediaStore {
     if (kind === 'asset') for (const name of await this.listProxies()) if (name.startsWith(`${id}~`)) await this.removeProxy(name);
   }
 }
+/** T38 (D147): every 5 min while the page is shown, one read-only lookup of the app folder keeps OPFS from expiring it.
+ *  Failures are ignored and the next tick still runs. Any pagehide stops it, a persisted pageshow re-arms it once,
+ *  visibility changes nothing. A tick whose interval has stopped makes no lookup. */
+export const OPFS_KEEP_ALIVE_MS = 300_000;
+export function bindOpfsKeepAlive(): () => void {
+  // `armed` names the running interval (0: none); a tick looks up only while its own interval is still the armed one.
+  let timer: ReturnType<typeof setInterval> | undefined, armed = 0, intervals = 0;
+  const pulse = async (interval: number) => {
+    try { const root = await navigator.storage.getDirectory(); if (armed === interval) await root.getDirectoryHandle('cutframe'); }
+    catch { /* best effort: no API, no folder or a rejected lookup */ }
+  };
+  const start = () => { const interval = armed = ++intervals; timer = setInterval(() => void pulse(interval), OPFS_KEEP_ALIVE_MS); };
+  const stop = () => { clearInterval(timer); timer = undefined; armed = 0; };
+  const show = (event: PageTransitionEvent) => { if (event.persisted && !armed) start(); };
+  window.addEventListener('pagehide', stop); window.addEventListener('pageshow', show);
+  start();
+  return () => { stop(); window.removeEventListener('pagehide', stop); window.removeEventListener('pageshow', show); };
+}

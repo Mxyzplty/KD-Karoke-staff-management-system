@@ -6,6 +6,7 @@ import { Library } from './library';
 import { EditorRoute } from './editor';
 import { Notifications, notify, reportError } from './ui';
 import { projectStore } from './store/database';
+import { bindOpfsKeepAlive } from './store/media';
 import { recoverOnLoad } from './media/ingest';
 import { bindPreparationLifecycle, resumePreparations } from './media/prepare';
 import { AgentLink } from './agent/AgentLink';
@@ -29,7 +30,9 @@ function App() {
   useEffect(() => { const pop = () => setPath(location.pathname); window.addEventListener('popstate', pop); void projectStore.retryCleanup().catch(reportError); void recoverOnLoad(projectStore).catch(reportError); void connectProviders(projectStore).catch(reportError);
     // Hidden or leaving → running media preparations are cancelled; visible again → they resume (review F11).
     const unbindPreparation = bindPreparationLifecycle(() => void resumePreparations(projectStore).catch(reportError));
-    return () => { window.removeEventListener('popstate', pop); unbindPreparation(); }; }, []);
+    // T38 (D147): a read-only OPFS lookup every 5 min keeps the stored media from expiring.
+    const unbindKeepAlive = bindOpfsKeepAlive();
+    return () => { window.removeEventListener('popstate', pop); unbindPreparation(); unbindKeepAlive(); }; }, []);
   useEffect(() => { if (!known) { if (location.pathname !== '/') { history.replaceState(null, '', '/'); notify('Page not found. You’re back home.'); } setPath('/'); } }, [path, known]);
   useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem('cutframe:theme', theme); } catch { notify('Theme preference could not be saved in this browser.'); } }, [theme]);
   const link = (event: React.MouseEvent<HTMLAnchorElement>, next: string) => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) { event.preventDefault(); navigate(next); } };
