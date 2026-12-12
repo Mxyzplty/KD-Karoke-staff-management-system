@@ -21,8 +21,7 @@ export const memoryBlock = (memory: string) => MEMORY_OPEN + MEMORY_BEFORE + mem
 
 export async function getAgentOverview(_input: Record<string, unknown>, ctx: GuideContext): Promise<ToolResult> {
   // No project open: PROJECT_FORBIDDEN (pre-open.ts; contracts l.75, results §7 and l.1713, error codes l.58; RC 11.1 A1).
-  const refused = preOpenRefusal(ctx.projectId);
-  if (refused) return refused;
+  if (!ctx.projectId) return preOpenRefusal(ctx.projectId)!;
   try {
     const record = await ctx.store.row<ProjectRecord>('projects', ctx.projectId);
     const state = record && !record.is_demo ? await templateState(ctx.store, ctx.projectId) : undefined;
