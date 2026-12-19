@@ -109,7 +109,9 @@ export function stageRange(baseMs: number, pcmStart: number, totalAudio: number,
 /** T44: in the T44 test browser (Chromium headless shell 156.0.8078.4) on Windows, the AAC encoder's flush fails while fewer
  *  than 2048 samples (two AAC packets) have entered it (Chromium media/gpu/windows/mf_audio_encoder.cc, kMinSamplesForFlush).
  *  Chromium commit c4bfcb0c, first landed in 157, adds the same silence inside the browser. An AAC export of 1025 to 2047
- *  samples gets silence after its last sample up to 2048: it has two packets either way, so its audio end (A14) does not change. */
+ *  samples gets silence after its last sample up to 2048: it has two packets either way, so its audio end (A14) does not change.
+ *  The silence goes in the same AudioSample as the last samples (feedAudio), so the encoder gets one input of 2048: in that
+ *  file at 156.0.8078.4, Flush counts only the inputs the encoder has taken, and a separate silence input can still be queued. */
 export const AAC_FRAME = 1024, AAC_FLUSH_SAMPLES = 2 * AAC_FRAME;
 export const aacPadding = (total: number) => total > AAC_FRAME && total < AAC_FLUSH_SAMPLES ? AAC_FLUSH_SAMPLES - total : 0;
 
@@ -189,6 +191,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
 
     // ---- Audio, about 1 s ahead of the video. A range export's calls pass `after`, so the final flush feeds silence past the range end.
     const totalAudio = Math.round(durationS * SAMPLE_RATE), chunkFrames = durationS > CHUNKED_ABOVE_S ? CHUNK_S * SAMPLE_RATE : totalAudio;
+    // T44: an AAC export of 1025 to 2047 samples gets silence up to AAC_FLUSH_SAMPLES in the piece that ends at totalAudio (aacPadding).
+    const pad = audio?.codec === 'aac' ? aacPadding(totalAudio) : 0;
     const baseMs = planTime(plan, plan.first);
     let pcm: Pcm | null = null, pcmStart = 0, audioDone = 0;
     const feedAudio = async (until: number) => {
@@ -201,8 +205,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
           stats.audioChunks++;
           mix.release?.(new Set(withCellItems(doc.items).filter(i => i.display.to > endMs).map(i => String(i.metadata?.assetId))));
         }
-        const off = audioDone - pcmStart, n = Math.min(SAMPLE_RATE, pcm.data[0].length - off), planar = new Float32Array(n * 2);
-        planar.set(pcm.data[0].subarray(off, off + n)); planar.set(pcm.data[1].subarray(off, off + n), n);
+        const off = audioDone - pcmStart, n = Math.min(SAMPLE_RATE, pcm.data[0].length - off), len = n + (audioDone + n === totalAudio ? pad : 0), planar = new Float32Array(len * 2);
+        planar.set(pcm.data[0].subarray(off, off + n)); planar.set(pcm.data[1].subarray(off, off + n), len);
         const sample = new AudioSample({ data: planar, format: 'f32-planar', numberOfChannels: 2, sampleRate: SAMPLE_RATE, timestamp: audioDone / SAMPLE_RATE });
         try { await audioSource.add(sample); } catch (e) { throw audioFailure(e); } finally { sample.close(); }
         audioDone += n;
@@ -296,12 +300,6 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     if (encodeError) throw encodeError;
     if (muxError) throw muxError;
     await feedAudio(totalAudio);
-    // T44: an AAC export of 1025 to 2047 samples gets silence up to AAC_FLUSH_SAMPLES before the encoder's flush (aacPadding).
-    const pad = audio?.codec === 'aac' ? aacPadding(totalAudio) : 0;
-    if (audioSource && pad > 0) {
-      const silence = new AudioSample({ data: new Float32Array(pad * 2), format: 'f32-planar', numberOfChannels: 2, sampleRate: SAMPLE_RATE, timestamp: totalAudio / SAMPLE_RATE });
-      try { await audioSource.add(silence); } catch (e) { throw audioFailure(e); } finally { silence.close(); }
-    }
     encoder.close(); encoder = null;
     videoSource.close(); audioSource?.close();
     await output.finalize();
