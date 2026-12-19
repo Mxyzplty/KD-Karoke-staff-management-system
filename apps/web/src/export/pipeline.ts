@@ -106,6 +106,12 @@ export function stageRange(baseMs: number, pcmStart: number, totalAudio: number,
   const frames = Math.min(chunkFrames, totalAudio - pcmStart), startMs = baseMs + pcmStart / SAMPLE_RATE * 1000;
   return ranged ? { startMs, frames, after: totalAudio - pcmStart - frames } : { startMs, frames };
 }
+/** T44: in the T44 test browser (Chromium headless shell 156.0.8078.4) on Windows, the AAC encoder's flush fails while fewer
+ *  than 2048 samples (two AAC packets) have entered it (Chromium media/gpu/windows/mf_audio_encoder.cc, kMinSamplesForFlush).
+ *  Chromium commit c4bfcb0c, first landed in 157, adds the same silence inside the browser. An AAC export of 1025 to 2047
+ *  samples gets silence after its last sample up to 2048: it has two packets either way, so its audio end (A14) does not change. */
+export const AAC_FRAME = 1024, AAC_FLUSH_SAMPLES = 2 * AAC_FRAME;
+export const aacPadding = (total: number) => total > AAC_FRAME && total < AAC_FLUSH_SAMPLES ? AAC_FLUSH_SAMPLES - total : 0;
 
 /** Runs one export to the first sink that takes it (handle → OPFS → memory) and returns the file. */
 export async function runExport(o: ExportOptions): Promise<ExportResult> {
@@ -290,6 +296,12 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     if (encodeError) throw encodeError;
     if (muxError) throw muxError;
     await feedAudio(totalAudio);
+    // T44: an AAC export of 1025 to 2047 samples gets silence up to AAC_FLUSH_SAMPLES before the encoder's flush (aacPadding).
+    const pad = audio?.codec === 'aac' ? aacPadding(totalAudio) : 0;
+    if (audioSource && pad > 0) {
+      const silence = new AudioSample({ data: new Float32Array(pad * 2), format: 'f32-planar', numberOfChannels: 2, sampleRate: SAMPLE_RATE, timestamp: totalAudio / SAMPLE_RATE });
+      try { await audioSource.add(silence); } catch (e) { throw audioFailure(e); } finally { silence.close(); }
+    }
     encoder.close(); encoder = null;
     videoSource.close(); audioSource?.close();
     await output.finalize();
