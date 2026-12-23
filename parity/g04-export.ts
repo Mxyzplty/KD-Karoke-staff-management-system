@@ -61,9 +61,10 @@ function withPlaceholders(doc: ProjectDocument): { doc: ProjectDocument; used: s
   return { doc: out, used: [...used].sort() };
 }
 
-/** The stored export frames (tickets T27 l.513, l.530). `expected` replaces the count for a synthetic folder, and the report says so. */
-const FRAMES = 70;
-export type G04CompareOptions = { frameName: string; frameTimeUnit: string; media?: { S1?: string; S4?: string }; store?: string; port?: number; exporter?: G04Exporter; expected?: number };
+/** The stored export frames, one per 1 s slot at its mid-point (tickets T27 l.513-514, l.530). A list, not a count: a frame too many must not
+ *  stand in for a missing one. `expected` replaces them for a synthetic folder, and the report says so. */
+const FRAMES = Array.from({ length: 70 }, (_, i) => 15 + 30 * i);
+export type G04CompareOptions = { frameName: string; frameTimeUnit: string; media?: { S1?: string; S4?: string }; store?: string; port?: number; exporter?: G04Exporter; expected?: number[] };
 export function compareExport(referenceDir: string, o: G04CompareOptions): G04Export {
   const mapping = g04FrameMapping(o.frameName, o.frameTimeUnit);
   return async (doc, at, out) => {
@@ -81,10 +82,9 @@ export function compareExport(referenceDir: string, o: G04CompareOptions): G04Ex
       if (byFrame.has(frame)) throw Error(`frames/export/${byFrame.get(frame)} and frames/export/${file} both name frame ${frame}`);
       byFrame.set(frame, file); stored.push({ file, frame });
     }
-    if (!stored.length) throw Error('frames/export/ holds no stored frame');
     stored.sort((a, b) => a.frame - b.frame);
-    const expected = o.expected ?? FRAMES;
-    summary.expected = { frames: expected, from: o.expected === undefined ? 'tickets T27' : 'the expected option' };
+    const expected = o.expected ?? FRAMES, missing = expected.filter(f => !byFrame.has(f));
+    summary.expected = { frames: expected.length, list: expected, from: o.expected ? 'the expected option' : 'tickets T27' };
     const diffs: G04FrameDiff[] = [], past = stored.filter(s => s.frame >= plan.count), inPlan = stored.filter(s => s.frame < plan.count);
     for (const s of past) diffs.push({ part: 'frame', path: `frames/export/${s.file}`, frame: s.frame, expected: `frame ${s.frame}`, actual: null, note: `past the end of Cutframe's export (${plan.count} frames)` });
 
@@ -118,6 +118,6 @@ export function compareExport(referenceDir: string, o: G04CompareOptions): G04Ex
     }
     const values = rows.map(r => r.ssim).filter((v): v is number => typeof v === 'number');
     Object.assign(summary, { frames: values.length, minSsim: values.length ? Math.min(...values) : null, rows });
-    return { diffs, summary, ...(stored.length < expected ? { uncompared: `Stored frames are missing from frames/export/ (there: ${stored.length} of ${expected}), so the export cannot pass` } : {}) };
+    return { diffs, summary, ...(missing.length ? { uncompared: `Stored frames are missing from frames/export/ (there: ${expected.length - missing.length} of ${expected.length}; missing: ${missing.map(f => `f${f}`).join(', ')}), so the export cannot pass` } : {}) };
   };
 }

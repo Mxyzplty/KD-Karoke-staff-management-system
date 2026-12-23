@@ -65,7 +65,6 @@ function storedFrames(names: string[], pattern: string): Stored[] {
     if (script !== 'latin' && script !== 'emoji' && script !== 'cjk') throw Error(`frames/export/${file}: group 4 must name the script, latin, emoji or cjk (got ${script ?? 'nothing'})`);
     out.push({ file, slot, k, frame: 60 * (slot - 1) + k, script });
   }
-  if (!out.length) throw Error('frames/export/ holds no stored frame');
   return out.sort((a, b) => a.frame - b.frame);
 }
 
@@ -146,9 +145,12 @@ function withPlaceholders(doc: ProjectDocument): { doc: ProjectDocument; used: s
   return { doc: out, used: [...used].sort() };
 }
 
-/** The stored export frames per script (tickets T27 l.549, l.550). `expected` replaces them for a synthetic folder, and the report says so. */
-const FRAMES: Record<Script, number> = { latin: 420, emoji: 400, cjk: 400 };
-export type G03CompareOptions = { frameName: string; media?: { S4?: string }; store?: string; port?: number; maxDecodeFrames?: number; exporter?: G03Exporter; expected?: Record<Script, number> };
+/** The stored export frames per script (tickets T27 l.549, l.550) and per slot (l.507), so that a frame too many in one slot does not stand in
+ *  for a missing one in another. Inside one slot it still would: the frame indices are in the stored plan.json, which this tool does not open.
+ *  `expected` replaces them for a synthetic folder, and the report says so. */
+type Expected = Record<Script, number> & { slots: Record<number, number> };
+const FRAMES: Expected = { latin: 420, emoji: 400, cjk: 400, slots: Object.fromEntries(Array.from({ length: 61 }, (_, i) => [i + 1, 20])) };
+export type G03CompareOptions = { frameName: string; media?: { S4?: string }; store?: string; port?: number; maxDecodeFrames?: number; exporter?: G03Exporter; expected?: Expected };
 export function compareExport(referenceDir: string, o: G03CompareOptions): G03Export {
   return async (doc, at, out) => {
     const fps = fpsOf(doc), plan = exportPlan(doc), store = o.store ?? process.env.CUTFRAME_FIXTURES;
@@ -165,8 +167,12 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
     summary.expected = { ...expected, from: o.expected ? 'the expected option' : 'tickets T27' };
     const fontsDir = store ? path.join(store, 'fonts') : undefined, cjkName = fontsDir && existsSync(fontsDir) ? readdirSync(fontsDir).find(f => CJK_FONT.test(f)) : undefined;
     const skipCjk = !cjkName && summary.frames.cjk > 0, diffs: G03FrameDiff[] = [], open: string[] = [];
-    const short = (['latin', 'emoji', 'cjk'] as const).filter(s => count(s) < expected[s]);
-    if (short.length) open.push(`Stored frames are missing from frames/export/ (there: ${short.map(s => `${s} ${count(s)} of ${expected[s]}`).join(', ')}), so the export cannot pass`);
+    const short = (['latin', 'emoji', 'cjk'] as const).filter(s => count(s) < expected[s]).map(s => `${s} ${count(s)} of ${expected[s]}`);
+    for (const [slot, n] of Object.entries(expected.slots)) {
+      const there = stored.filter(x => x.slot === Number(slot)), got = new Set(there.map(x => x.frame)).size;
+      if (got < n) short.push(`slot ${slot}${there.length ? ` (${there[0].script})` : ''} ${got} of ${n}`);
+    }
+    if (short.length) open.push(`Stored frames are missing from frames/export/ (there: ${short.join(', ')}), so the export cannot pass`);
     if (skipCjk) { summary.skipped = { cjk: { frames: summary.frames.cjk, notice: CJK_SKIP } }; open.push(CJK_SKIP); }
     const wanted = stored.filter(s => !(skipCjk && s.script === 'cjk'));
     const diff = (s: Stored, check: string, expected: Json, actual: Json, grapheme?: number, note?: string) => diffs.push({ part: 'frame', path: `frames/export/${s.file}${grapheme === undefined ? '' : `.g${grapheme}`}.${check}`,
@@ -190,7 +196,7 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
     summary.fontsServed = fonts;
     summary.ranges = runs.map(r => ({ range: r.range, file: r.file ?? null, error: r.error ?? null }));
     if (ranges.length && !(switches.served >= 1 && switches.replaced.length === switches.served && switches.replaced.every(n => n === 1)))
-      return { diffs: [], summary, uncompared: `The parity-switches route proof failed (served ${switches.served}, replacements per body [${switches.replaced.join(', ')}]; want at least one serve and exactly one weightFace replacement in each): the page may not have run under weightFace 'keep', so no frame is compared` };
+      return { diffs: [], summary, uncompared: [...open, `The parity-switches route proof failed (served ${switches.served}, replacements per body [${switches.replaced.join(', ')}]; want at least one serve and exactly one weightFace replacement in each): the page may not have run under weightFace 'keep', so no frame is compared`].join(' | ') };
     const unserved = !skipCjk && inPlan.some(s => s.script === 'cjk') && fonts.cjk === 0;
     if (unserved) { summary.skipped = { cjk: { frames: summary.frames.cjk, notice: CJK_UNSERVED } }; open.push(CJK_UNSERVED); }
 

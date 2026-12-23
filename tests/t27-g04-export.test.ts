@@ -15,7 +15,7 @@
 // --export needs --frame-name, --frame-time-unit and --assets (ruling 4: the stored S1 and S4 asset ids → fixture names; without
 // --export, --assets stays refused, t06-g04 5c), and --media takes S1=<file> or S4=<file> (own provisional choice).
 // A stored frame that is missing leaves the export `uncompared`, never passed (acceptance l.552; main session, item 132): the stored set is 70
-// frames (Build 3), so the synthetic folder passes only on its own count, given by compareExport's `expected` option.
+// frames (Build 3), so the synthetic folder passes only on its own frames, given by compareExport's `expected` option.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -67,10 +67,10 @@ const folder = async (name: string, o: { exportFault?: boolean; refusedExport?: 
   return { dir, ...written, assets: path.join(dir, 'assets.json'), out: path.join(root, `${name}-out`), s1, s4 };
 };
 type Folder = Awaited<ReturnType<typeof folder>>;
-/** The synthetic folder's own frame count is given as `expected`; `ticketCount` leaves the option out, so compareExport's own 70 applies. */
+/** The synthetic folder's own frames are given as `expected`; `ticketCount` leaves the option out, so compareExport's own 70 apply. */
 const run = async (f: Folder, seen: Seen[] = [], ticketCount = false) => runG04(f.dir, { calls: f.calls, toolField: f.toolField, inputField: f.inputField, blockBase: f.blockBase, output: f.out,
   assets: JSON.parse(await readFile(f.assets, 'utf8')),
-  export: compareExport(f.dir, { frameName: G04_FRAME_NAME, frameTimeUnit: 'frame', media: { S1: f.s1, S4: f.s4 }, exporter: fake(seen), ...(ticketCount ? {} : { expected: G04_EXPORT.frames.length }) }) });
+  export: compareExport(f.dir, { frameName: G04_FRAME_NAME, frameTimeUnit: 'frame', media: { S1: f.s1, S4: f.s4 }, exporter: fake(seen), ...(ticketCount ? {} : { expected: G04_EXPORT.frames.map(frameOf) }) }) });
 type Report = Awaited<ReturnType<typeof runG04>>;
 const steps = (r: Report) => r.parts.flatMap(p => p.steps);
 /** Frame f from a stored name (tickets: pair by f). */
