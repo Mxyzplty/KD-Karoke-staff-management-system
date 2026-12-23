@@ -30,7 +30,7 @@ import path from 'node:path';
 import { runG03 } from '../parity/g03';
 import { compareExport, type G03Exporter } from '../parity/g03-export';
 import { MIN_SSIM, type RangeRun } from '../parity/g08-export';
-import { drawG03Frame, G03_EXPORT, G03_EXPORT_FAULTS, G03_EXPORT_STEPS, G03_FIELDS, G03_FRAME_NAME, G03_IDS, writeSyntheticG03, type G03ExportFault, type G03Fault } from '../parity/g03-synthetic';
+import { drawG03Frame, G03_EXPORT, G03_EXPORT_FAULTS, G03_EXPORT_STEPS, G03_FIELDS, G03_FRAME_NAME, G03_IDS, png8, writeSyntheticG03, type G03ExportFault, type G03Fault } from '../parity/g03-synthetic';
 import { PARITY } from '../apps/web/src/text/parity-switches';
 import { resolveFont } from '../apps/web/src/text/font-registry';
 import type { ProjectDocument } from '../apps/web/src/store/model';
@@ -89,8 +89,9 @@ const store = async (name: string, cjk: boolean) => {
   if (cjk) await writeFile(path.join(dir, 'fonts', 'NotoSansSC-synthetic.otf'), 'not a font: the fake exporter draws no glyphs');
   return dir;
 };
-/** The synthetic folder's own frame counts. `ticketCounts` leaves the option out, so compareExport's own counts (420 / 400 / 400) apply. */
-const OWN = { latin: G03_EXPORT.latin.length, emoji: G03_EXPORT.emoji.length, cjk: G03_EXPORT.cjk.length };
+/** The synthetic folder's own frame counts, per script and per slot. `ticketCounts` leaves the option out, so compareExport's own counts
+ *  (420 / 400 / 400, and 20 in each of 61 slots) apply. */
+const OWN = { latin: G03_EXPORT.latin.length, emoji: G03_EXPORT.emoji.length, cjk: G03_EXPORT.cjk.length, slots: { 4: 6, 5: 6, 6: 6, 61: 6 } };
 const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches; fonts?: { cjk: number }; maxDecodeFrames?: number; exporter?: G03Exporter; ticketCounts?: boolean }) => runG03(f.ref, {
   calls: JSON.parse(await readFile(f.calls, 'utf8')), ...G03_FIELDS, frameName: G03_FRAME_NAME, frameTimeUnit: 'frame', output: f.out,
   assets: JSON.parse(await readFile(f.assets, 'utf8')),
@@ -282,5 +283,40 @@ describe('G-03 --export (T27 slice 3; synthetic stored folder and an injected ex
       uncompared: expect.stringMatching(/latin 12 of 420, emoji 6 of 400, cjk 6 of 400/) });
     expect(report.status).toBe('uncompared');
     expect((await run(f, { store: dir })).export).toMatchObject({ status: 'passed', expected: { ...OWN, from: 'the expected option' } });
+  }, T);
+
+  it('leaves the export uncompared when a slot lacks a frame and another slot has one too many, although the script\'s count is full (fix 5)', async () => {
+    const f = await folder('missing-extra'), extra = 'slot61-pop-x1-latin-k30.png';
+    await rm(stored(f, 'slot04-pop-x1-latin-k30.png'));
+    await writeFile(stored(f, extra), png8(W, H, drawG03Frame(frameOf(extra))));
+    const report = await run(f, { store: await store('store-missing-extra', true) });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], frames: { latin: 12, emoji: 6, cjk: 6 }, uncompared: expect.stringContaining('there: slot 4 (latin) 5 of 6)') });
+    expect(report.status).toBe('uncompared');
+  }, T);
+
+  it('expects 20 frames in each of the ticket\'s 61 slots, and names every slot that is short (fix 5)', async () => {
+    const f = await folder('ticket-slots'), report = await run(f, { store: await store('store-ticket-slots', true), ticketCounts: true });
+    expect(report.export).toMatchObject({ status: 'uncompared', expected: { slots: Object.fromEntries(Array.from({ length: 61 }, (_, i) => [i + 1, 20])) } });
+    const said = report.export!.uncompared!;
+    for (const slot of ['slot 1 0 of 20', 'slot 4 (latin) 6 of 20', 'slot 5 (emoji) 6 of 20', 'slot 6 (cjk) 6 of 20', 'slot 60 0 of 20', 'slot 61 (latin) 6 of 20']) expect(said).toContain(slot);
+    expect(said.match(/ of 20/g)).toHaveLength(61);
+  }, T);
+
+  it('leaves the export uncompared, with 0 frames there, when frames/export/ holds no stored frame (fix 5)', async () => {
+    const f = await folder('empty'), seen: Seen[] = [];
+    for (const n of [...G03_EXPORT.latin, ...G03_EXPORT.emoji, ...G03_EXPORT.cjk]) await rm(stored(f, n));
+    const report = await run(f, { store: await store('store-empty', true), seen });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], frames: { latin: 0, emoji: 0, cjk: 0 },
+      uncompared: expect.stringContaining('there: latin 0 of 12, emoji 0 of 6, cjk 0 of 6, slot 4 0 of 6, slot 5 0 of 6, slot 6 0 of 6, slot 61 0 of 6)') });
+    expect(report.status).toBe('uncompared');
+    expect(seen).toEqual([]);
+  }, T);
+
+  it('names the missing stored frames also when the parity-switches proof fails (fix 5)', async () => {
+    const f = await folder('missing-proof');
+    await rm(stored(f, 'slot04-pop-x1-latin-k30.png'));
+    const report = await run(f, { store: await store('store-missing-proof', true), switches: { served: 0, replaced: [] } });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], uncompared: expect.stringMatching(/latin 11 of 12.*route proof failed/) });
+    expect(report.status).toBe('uncompared');
   }, T);
 });

@@ -19,7 +19,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runG04 } from '../parity/g04';
@@ -175,5 +175,29 @@ describe('G-04 --export (T27 slice 3; synthetic stored folder and an injected ex
     expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], expected: { frames: 70, from: 'tickets T27' }, uncompared: expect.stringMatching(/6 of 70/) });
     expect(report.status).toBe('uncompared');
     expect((await run(f)).export).toMatchObject({ status: 'passed', expected: { frames: G04_EXPORT.frames.length, from: 'the expected option' } });
+  }, T);
+
+  it('leaves the export uncompared when a stored frame is missing and another one is too many, although the count is full (fix 5)', async () => {
+    const f = await folder('missing-extra'), at = (name: string) => path.join(f.dir, 'frames', 'export', name);
+    await rename(at('ex-s-ellipse-t10.5s-f315.png'), at('ex-s-ellipse-t10.6s-f318.png'));
+    const report = await run(f);
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], frames: 6, uncompared: expect.stringContaining('there: 5 of 6; missing: f315)') });
+    expect(report.status).toBe('uncompared');
+  }, T);
+
+  it('expects the ticket\'s frames f = 15 + 30 × i for i = 0 to 69, and names every one that is missing (fix 5)', async () => {
+    const f = await folder('ticket-frames'), report = await run(f, [], true), own = G04_EXPORT.frames.map(frameOf);
+    const missing = Array.from({ length: 70 }, (_, i) => 15 + 30 * i).filter(n => !own.includes(n)).map(n => `f${n}`);
+    expect(missing).toHaveLength(64);
+    expect(report.export).toMatchObject({ status: 'uncompared', uncompared: expect.stringContaining(`there: 6 of 70; missing: ${missing.join(', ')})`) });
+  }, T);
+
+  it('leaves the export uncompared, with 0 frames there, when frames/export/ holds no stored frame (fix 5)', async () => {
+    const f = await folder('empty'), seen: Seen[] = [];
+    for (const n of G04_EXPORT.frames) await rm(path.join(f.dir, 'frames', 'export', n));
+    const report = await run(f, seen);
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], frames: 0, uncompared: expect.stringContaining('there: 0 of 6; missing: f15, f135, f165, f315, f465, f615)') });
+    expect(report.status).toBe('uncompared');
+    expect(seen).toEqual([]);
   }, T);
 });
