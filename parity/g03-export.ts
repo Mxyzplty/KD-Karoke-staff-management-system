@@ -18,6 +18,7 @@
 //     stored frame within ±1 px, and its alpha relative to that frame within ±0.01; never in A15's count.
 //   - CJK frames are compared only when a Noto Sans SC file sits in <store>/fonts (T05's check: tests/ui/t05-text.spec.ts l.303), and
 //     the page then loads it through T05's routes; without it they skip with T05's notice and the export stays uncompared (ruling 3).
+//     Every other Google Fonts request gets a 404 from a catch-all route, registered first so that T05's two routes win (fix 2).
 // The media: the stored S4 asset id (--assets) is placed as '@S4' and uploaded from --media S4=<file> (SHA-256 recorded, not
 // checked) or from the fixture store (manifest-checked). A missing frames/export/ leaves the export uncompared (own provisional).
 // Run by Author on D2 only; implementers test it with an injected exporter (tests/t27-g03-export.test.ts) and the wiring in Chromium.
@@ -97,23 +98,26 @@ function graphemesAt(doc: ProjectDocument, tMs: number) {
 // ---- The browser export (the default exporter).
 const SWITCHES_PATH = '/src/text/parity-switches.ts', WEIGHT_FACE = /weightFace\s*:\s*(['"])switch\1/g;
 const CORS = { 'access-control-allow-origin': '*' };
+const GOOGLE_FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//;
 /** exportRanges launches its own persistent context and takes no hook, so its launch is wrapped for this one call (as
  *  t16-ot6-export.ts): the routes go on the context before its first page loads, and `routed` proves the wrap reached it. */
 export function browserExporter(o: { port?: number; cjkFont?: string } = {}): G03Exporter {
   return async (doc, media, ranges, out) => {
+    const bytes = o.cjkFont ? readFileSync(o.cjkFont) : undefined;
     const { chromium } = await import('@playwright/test'), launch = chromium.launchPersistentContext;
     const switches: ParitySwitchProof = { served: 0, replaced: [] }, fonts = { cjk: 0 };
     let routed = false as boolean, runs: RangeRun[];
     chromium.launchPersistentContext = async (...args: Parameters<typeof launch>) => {
       const c = await launch.call(chromium, ...args);
+      await c.route(GOOGLE_FONTS, r => r.fulfill({ status: 404 }));
       await c.route(url => url.pathname === SWITCHES_PATH, async route => {
         const response = await route.fetch(), body = await response.text(), n = body.match(WEIGHT_FACE)?.length ?? 0;
         switches.served++; switches.replaced.push(n);
         await route.fulfill({ response, body: n === 1 ? body.replace(WEIGHT_FACE, 'weightFace: $1keep$1') : body });
       });
-      if (o.cjkFont) {
-        const bytes = readFileSync(o.cjkFont);
+      if (bytes) {
         // T05's routes (tests/ui/t05-text.spec.ts l.308-309), with t16-store-fonts.ts's CORS header for a font fetched off the page.
+        // Registered after the Google Fonts catch-all, so they win: Playwright tries the last registered matching route first.
         await c.route(/fonts\.googleapis\.com\/css2\?family=Noto\+Sans\+SC/, r => r.fulfill({ contentType: 'text/css', headers: CORS, body: `@font-face{font-family:'Noto Sans SC';font-weight:100 900;src:url(https://fonts.gstatic.com/cjk-fixture) format('truetype');}` }));
         await c.route(/fonts\.gstatic\.com\/cjk-fixture/, r => { fonts.cjk++; return r.fulfill({ contentType: 'font/ttf', headers: CORS, body: bytes }); });
       }
