@@ -17,23 +17,47 @@
 // reads skip the helper's schema check. They have no success / error / code trio of their own.
 // Coverage stays explicit, never passed: a listed id with no results/<id>.json is missing (not replayed); a record with no result
 // is run but not compared; a tool with no direct-call route is not replayed; a stored record the list leaves out is unlisted.
-// Not in this slice (later T27 work): --export (the replayed project's export, T05's check, A15's SSIM), the preview JPEGs and
-// the parity font switches.
+// T27 slice 3 (lane A, 13 Dec 05:51 and 06:12). The whole replay runs under the parity switch weightFace 'keep' (apps/web/src/text/
+// parity-switches.ts; restored after the run): a face picked by family stays when a later call changes the weight. --assets maps
+// the stored S4 asset id to the S4 fixture (as G-18's --assets). With `export` (--export, parity/g03-export.ts) the state at the
+// exportProject step (the last one), or at the end of the replay, is exported and compared in report.export: a difference there
+// fails the run, an uncompared export leaves it uncompared. The exportProject row itself stays uncompared and names report.export.
+// Not in this slice: the preview JPEGs (frames/preview/).
 // Run by Author on D2 only; implementers test it on synthetic folders (parity/g03-synthetic.ts).
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, inside, resolvedDestination } from './runner';
 import type { Json } from './normalise';
 import { callResult, compareContext, compareDetails, contextL, contextOf, detailsOf, IdMap, isObj, learnContext, learnDetails, loadStored, type Diff } from './g01';
+import type { G03Export, G03ExportResult, G03FrameDiff } from './g03-export';
 import { validate } from '../apps/helper/src/schemas';
 import { preOpenRefusal } from '../apps/web/src/agent/guides/pre-open';
+import { PARITY } from '../apps/web/src/text/parity-switches';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { setIdSource } from '../apps/web/src/timeline/model';
 import { TOOLS } from '../apps/web/src/timeline/tools';
-import type { ProjectDocument, RecordData } from '../apps/web/src/store/model';
+import type { Asset, AssetLink, ProjectDocument, RecordData } from '../apps/web/src/store/model';
 
 type Rec = { [key: string]: Json };
-export type G03Options = { calls: unknown; toolField: string; inputField: string; frameName: string; frameTimeUnit: string; output?: string };
+export type G03Options = { calls: unknown; toolField: string; inputField: string; frameName: string; frameTimeUnit: string; output?: string; assets?: Record<string, string>; export?: G03Export };
+
+// ---- Fixture media: S4 from fixtures/Cutframe test fixtures (C).md (synthetic/S4-black-1080x1920-3s.mp4, 9000 bytes, 3.000 s, no audio).
+const S4 = { file: 'S4-black-1080x1920-3s.mp4', bytes: 9000, width: 1080, height: 1920, fps: 30, ms: 3000 };
+export function s4Assets(assets: Record<string, string>): { assets: Asset[]; links: AssetLink[] } {
+  const out: { assets: Asset[]; links: AssetLink[] } = { assets: [], links: [] };
+  for (const [xappId, name] of Object.entries(assets)) {
+    if (name !== 'S4') throw Error(`--assets: unknown fixture '${name}' for ${xappId} (use S4)`);
+    const id = `g03-S4-${out.assets.length + 1}`;
+    out.assets.push({ id, name: S4.file, type: 'video', sizeBytes: S4.bytes, mimeType: 'video/mp4', folderId: null, created_at: '', recorded_at: null, location: null, durationMs: S4.ms,
+      processing_status: 'ready', last_error_code: null,
+      media: { container: 'mp4', mimeType: 'video/mp4', durationMs: S4.ms, video: { displayWidth: S4.width, displayHeight: S4.height, codedWidth: S4.width, codedHeight: S4.height, fps: S4.fps, rotation: 0 },
+        audio: null, image: null } } as unknown as Asset);
+    out.links.push({ id: `g03:${id}`, projectId: 'g03', assetId: id, agent_id: xappId, content_type: 'video', added_at: '', deleted_at: null });
+  }
+  return out;
+}
+/** report.export: the export's status and frame differences, then compareExport's summary fields (parity/g03-export.ts). */
+type ExportReport = { at: string; status: 'passed' | 'failed' | 'uncompared'; diffs: G03FrameDiff[]; uncompared?: string; [key: string]: any };
 type StepReport = { id: string; tool: string | null; status: 'passed' | 'failed' | 'uncompared'; replayed: boolean; compared: boolean; rebuilt?: boolean; storedNote?: string;
   stored?: Rec; ours?: Rec; diffs: Diff[]; note?: string };
 
@@ -125,9 +149,12 @@ export async function runG03(referenceDir: string, o: G03Options) {
   await mkdir(out, { recursive: true });
   const listed = new Set(order), unlisted = stored.files.filter(k => !listed.has(k)).sort();
   const steps: StepReport[] = [], missing: { id: string; file: string }[] = [];
-  const e = createEditor(), map = new IdMap(), known = new Set<string>();
+  const e = createEditor(undefined, o.assets ? s4Assets(o.assets) : {}), map = new IdMap(), known = new Set<string>();
   const remember = () => [...e.doc.tracks, ...e.doc.items].forEach(x => known.add(String(x.id)));
-  let n = 0, opened = false;
+  let n = 0, opened = false, exported: { doc: ProjectDocument; at: string } | undefined, ex: (G03ExportResult & { at: string }) | undefined;
+  const face = PARITY.weightFace;
+  PARITY.weightFace = 'keep';
+  try {
   setIdSource(() => String(++n).padStart(6, '0'));
   try {
     remember();
@@ -146,6 +173,7 @@ export async function runG03(referenceDir: string, o: G03Options) {
       steps.push(step);
       const overview = tool === 'getAgentOverview';
       if (overview && opened) { step.note = 'not replayed: getAgentOverview after the first replayed call needs the open project and its store (template state, memory, project rows; T23), which the direct-call harness does not have; only its refusal before a project opens is replayed'; continue; }
+      if (tool === 'exportProject' && o.export) { exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; step.note = 'the state here is exported by Cutframe and compared with the stored export frames (report.export; the last exportProject step wins)'; continue; }
       if (!TOOLS[tool] && !READS.has(tool) && !overview) { step.note = `not replayed: '${tool}' has no direct-call route (its adapter is later T27 work)`; continue; }
       const args = map.input(input) as RecordData;
       step.replayed = true;
@@ -172,13 +200,23 @@ export async function runG03(referenceDir: string, o: G03Options) {
       step.status = step.diffs.length ? 'failed' : step.compared ? 'passed' : 'uncompared';
     }
   } finally { setIdSource(null); }
+  if (o.export) {
+    const x = exported ?? { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)' };
+    ex = { at: x.at, ...await o.export(x.doc, x.at, out) };
+  }
+  } finally { PARITY.weightFace = face; }
   const count = (s: StepReport['status']) => steps.filter(x => x.status === s).length;
   const passed = count('passed'), failed = count('failed'), uncompared = count('uncompared'), compared = steps.filter(x => x.compared).length;
-  const status = failed ? 'failed' : uncompared || unlisted.length || !steps.length ? 'uncompared' : 'passed';
-  const report = { version: 1, golden: 'G-03', scope: 'calls', status, blockBase: stored.blockBase, steps: steps.length, compared, passed, failed, uncompared,
+  const exportStatus = ex ? ex.diffs.length ? 'failed' : ex.uncompared ? 'uncompared' : 'passed' : undefined;
+  const status = failed || exportStatus === 'failed' ? 'failed' : uncompared || unlisted.length || !steps.length || exportStatus === 'uncompared' ? 'uncompared' : 'passed';
+  // Typed here: a spread after named properties drops the summary's index signature.
+  const exportReport: ExportReport | undefined = ex && { at: ex.at, status: exportStatus!, diffs: ex.diffs, ...(ex.uncompared ? { uncompared: ex.uncompared } : {}), ...ex.summary };
+  const report = { version: 1, golden: 'G-03', scope: ex ? 'calls and export' : 'calls', status, blockBase: stored.blockBase, steps: steps.length, compared, passed, failed, uncompared,
     rebuilt: steps.filter(x => x.rebuilt).map(x => x.id), missing, unlisted, ids: Object.fromEntries(map.to), frameMapping,
-    summary: `${passed} passed, ${failed} failed, ${uncompared} uncompared of ${steps.length} listed calls; ${missing.length} missing result file(s); ${unlisted.length} stored record(s) not in --calls`,
-    notCompared: 'messages and data payloads (Xapp ids and Cutframe\'s own wordings), is_error, and every visual output: the export frames, T05\'s per-grapheme check, A15\'s SSIM and frames/preview/ (--export is later T27 work)',
+    summary: `${passed} passed, ${failed} failed, ${uncompared} uncompared of ${steps.length} listed calls; ${missing.length} missing result file(s); ${unlisted.length} stored record(s) not in --calls${ex ? `; export ${exportStatus} (${ex.diffs.length} frame difference(s))` : ''}`,
+    notCompared: ex ? 'messages and data payloads (Xapp ids and Cutframe\'s own wordings), is_error and frames/preview/ (a later slice)'
+      : 'messages and data payloads (Xapp ids and Cutframe\'s own wordings), is_error, and every visual output: the export frames, T05\'s per-grapheme check and A15\'s SSIM (--export) and frames/preview/ (a later slice)',
+    ...(exportReport ? { export: exportReport } : {}),
     calls: steps };
   await atomicJson(out, 'report.json', report);
   return report;

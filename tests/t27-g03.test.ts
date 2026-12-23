@@ -214,4 +214,23 @@ describe('G-03 call replay (T27 first slice; synthetic stored folder, not Xapp p
     expect(seen[0].doc.items.find(i => i.id === report.ids[G03_IDS.s04])?.details.fontFamily).toBe(regular);
     expect(PARITY.weightFace).toBe('switch');
   }, 120_000);
+
+  it('control: writeFont with c013\'s input gives the Bold face under weightFace "switch" and keeps the Regular face under "keep"', async () => {
+    // T27 slice 3, lane A's added check (13 Dec 06:19): the switch itself decides the face, so the "keep" case above can fail.
+    const { PARITY } = await import('../apps/web/src/text/parity-switches'), { resolveFont } = await import('../apps/web/src/text/font-registry');
+    const { writeFont } = await import('../apps/web/src/text/properties'), { createEditor } = await import('../apps/web/src/timeline/harness');
+    const regular = resolveFont('Roboto', 'normal', 'normal')!.variant.face, bold = resolveFont('Roboto', '700', 'normal')!.variant.face;
+    expect(regular).not.toBe(bold);
+    // A Roboto Regular item, as s04 (parity/g03-synthetic.ts TEXT), and c013's input (its properties).
+    const e = createEditor(), track = (e.call('manageTrack', { action: 'create', kind: 'overlay' }) as unknown as { data: { track: { id: string } } }).data.track.id;
+    const added = e.call('addText', { duration: 2, font: 'Roboto', fontSize: 120, trackId: track, textContent: 'AB', timelineStart: 0 }) as unknown as { data: { itemId: string } };
+    const item = e.doc.items.find(i => i.id === added.data.itemId)!;
+    expect(item.details.fontFamily).toBe(regular);
+    const c013 = { fontWeight: '700', textAlign: 'center' }, face = PARITY.weightFace;
+    const faceUnder = (mode: 'switch' | 'keep') => { PARITY.weightFace = mode; const i = structuredClone(item) as unknown as Parameters<typeof writeFont>[0]; writeFont(i, c013); return i.details.fontFamily; };
+    try {
+      expect(faceUnder('switch')).toBe(bold);
+      expect(faceUnder('keep')).toBe(regular);
+    } finally { PARITY.weightFace = face; }
+  }, 120_000);
 });

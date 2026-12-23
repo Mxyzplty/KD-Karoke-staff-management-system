@@ -110,15 +110,29 @@ async function main() {
   }
   if (golden === 'G-03') {
     // Author-run only (D2): replays the stored G-03 text-animation capture call by call in lane R's run order (parity/g03.ts, T27).
-    // Call scope only: --export (the export, T05's check and A15's SSIM) is later T27 work. The flags are required as for G-18 (tickets T27 Build 4).
-    const usage = 'Use --golden G-03 --xapp-ref <dir> --calls <calls.json> --tool-field <name> --input-field <name> --frame-name <regex> --frame-time-unit frame [--output <dir>] (the stored folder: --tool-field tool --input-field input, RC 5.10)';
+    // --export (T27 slice 3, parity/g03-export.ts): the replayed state is exported and compared with frames/export/ (T05's check and
+    // A15's SSIM); it needs --assets (the stored S4 asset id → S4, lane A 13 Dec 06:12 ruling 4). The flags are required as for G-18 (tickets T27 Build 4).
+    const usage = 'Use --golden G-03 --xapp-ref <dir> --calls <calls.json> --tool-field <name> --input-field <name> --frame-name <regex> --frame-time-unit frame [--output <dir>] [--export --assets <assets.json> [--media S4=<file>]] (the stored folder: --tool-field tool --input-field input, RC 5.10)';
     const ref = option('--xapp-ref'), calls = option('--calls'), toolField = option('--tool-field'), inputField = option('--input-field'), frameName = option('--frame-name'), unit = option('--frame-time-unit');
     if (!ref || !calls || !toolField || !inputField || !frameName || !unit) throw Error(usage);
-    if (args.includes('--export')) throw Error('--export: unsupported scope for G-03 in this build (call replay only; the export, T05\'s check and A15\'s SSIM are later T27 work)');
+    const doExport = args.includes('--export'), assets = option('--assets');
+    if (!doExport && args.includes('--media')) throw Error('--media is only used with --export');
+    if (!doExport && assets !== undefined) throw Error('--assets is only used with --export (G-03 maps the stored S4 asset id for the export)');
+    if (doExport && assets === undefined) throw Error('--export needs --assets <assets.json>: the stored S4 asset id → S4 (as G-18\'s --assets)');
+    const media: { S4?: string } = {};
+    args.forEach((a, i) => {
+      if (a !== '--media') return;
+      const m = /^S4=(.+)$/.exec(args[i + 1] ?? '');
+      if (!m) throw Error('--media takes S4=<file>');
+      if (media.S4 !== undefined) throw Error('--media S4 is given twice');
+      media.S4 = m[1];
+    });
     const text = await readFile(calls, 'utf8');
     let list: unknown;
     try { list = JSON.parse(text); } catch (e) { throw Error(`--calls is not valid JSON (${calls}): ${(e as Error).message}`); }
-    const report = await (await import('./g03')).runG03(ref, { calls: list, toolField, inputField, frameName, frameTimeUnit: unit, output: option('--output') });
+    const exportCompare = doExport ? (await import('./g03-export')).compareExport(ref, { frameName, media }) : undefined;
+    const report = await (await import('./g03')).runG03(ref, { calls: list, toolField, inputField, frameName, frameTimeUnit: unit, output: option('--output'),
+      ...(doExport ? { assets: JSON.parse(await readFile(assets!, 'utf8')), export: exportCompare } : {}) });
     console.log(JSON.stringify(report, null, 2));
     if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
     return;
@@ -139,6 +153,30 @@ async function main() {
       console.log(JSON.stringify(report, null, 2));
       if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
     } finally { await runner.close(); await server.close(); }
+    return;
+  }
+  if (golden === 'G-04' && args.includes('--export')) {
+    // Author-run only (D2): G-04 --export (T27 slice 3, parity/g04-export.ts): the replayed state at x001 is exported and compared
+    // with frames/export/ at SSIM >= 0.98. --assets maps the stored S1 and S4 asset ids (lane A 13 Dec 06:12, ruling 4); without
+    // --export the G-04 replay stays shapes only (below).
+    const usage = 'Use --golden G-04 --xapp-ref <dir> --calls <calls.json> --tool-field <name> --input-field <name> --export --frame-name <regex> --frame-time-unit frame --assets <assets.json> [--media S1=<file>] [--media S4=<file>] [--block-base 0|1] [--output <dir>]';
+    const ref = option('--xapp-ref'), calls = option('--calls'), frameName = option('--frame-name'), unit = option('--frame-time-unit'), assets = option('--assets'), base = option('--block-base');
+    if (!ref || !calls) throw Error(usage);
+    if (!frameName || unit !== 'frame' || !assets) throw Error('--export needs --frame-name <regex> (group 3 = t in seconds, group 4 = f), --frame-time-unit frame and --assets <assets.json> (the stored S1 and S4 asset ids → S1 / S4): the stored G-04 frames are ex-<group>-<name>-t<s>s-f<f>.png, paired by f (tickets T27, "What is stored for G-04")');
+    const media: { S1?: string; S4?: string } = {};
+    args.forEach((a, i) => {
+      if (a !== '--media') return;
+      const m = /^(S1|S4)=(.+)$/.exec(args[i + 1] ?? '');
+      if (!m) throw Error('--media takes S1=<file> or S4=<file>');
+      if (media[m[1] as 'S1' | 'S4'] !== undefined) throw Error(`--media ${m[1]} is given twice`);
+      media[m[1] as 'S1' | 'S4'] = m[2];
+    });
+    if (base !== undefined && base !== '0' && base !== '1') throw Error('--block-base must be 0 or 1');
+    const exportCompare = (await import('./g04-export')).compareExport(ref, { frameName, frameTimeUnit: unit, media });
+    const report = await (await import('./g04')).runG04(ref, { calls: JSON.parse(await readFile(calls, 'utf8')), assets: JSON.parse(await readFile(assets, 'utf8')), toolField: option('--tool-field') ?? '', inputField: option('--input-field') ?? '',
+      blockBase: base === undefined ? undefined : Number(base) as 0 | 1, output: option('--output'), export: exportCompare });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.status !== 'passed') process.exitCode = report.status === 'uncompared' ? 2 : 1;
     return;
   }
   if (golden !== undefined) {

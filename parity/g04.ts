@@ -13,21 +13,51 @@
 // implementers test it on synthetic folders (parity/g04-synthetic.ts).
 // Provisional choices, not Xapp parity: the IoU is the soft IoU Σmin / Σmax of the two coverage planes over the box holding
 // both paths' anchors and handles; a stored item id not learnt from a call is paired by span, else as the only unpaired shape.
+// T27 slice 3 (tickets T27 Build 3, "What is stored for G-04"; lane A's rulings of 13 Dec 05:51 and 06:12). With `export` (--export,
+// parity/g04-export.ts) the state at the exportProject step x001 (the last one), or at the end of the last part, is exported and
+// compared in report.export: a difference there fails the run, an uncompared export leaves it uncompared. The exportProject row
+// stays uncompared and names report.export. --assets (only with --export) maps the stored S1 and S4 asset ids to the fixtures. The
+// mask steps are then applied, so the exported state carries the masks, but stay uncompared (T12 compares them). Without `export`
+// nothing changes.
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { atomicJson, inside, resolvedDestination } from './runner';
 import type { Json } from './normalise';
 import { callResult, findAll, IdMap, isObj, jsonBlocks, learnCall, loadStored, type Diff, type G01Step } from './g01';
+import type { G04Export, G04ExportResult, G04FrameDiff } from './g04-export';
 import { buildPath, fillCoverage, type MaskPoint, type Pt } from './oracle/masks';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { item, setIdSource } from '../apps/web/src/timeline/model';
 import { shapeDetails } from '../apps/web/src/timeline/shape-tools';
 import { TOOLS } from '../apps/web/src/timeline/tools';
 import { TOOLS as HELPER_TOOLS, validate } from '../apps/helper/src/schemas';
-import type { RecordData } from '../apps/web/src/store/model';
+import type { Asset, AssetLink, ProjectDocument, RecordData } from '../apps/web/src/store/model';
 
 type Rec = { [key: string]: Json };
-export type G04Options = { calls: G01Step[][]; toolField: string; inputField: string; blockBase?: 0 | 1; output?: string };
+export type G04Options = { calls: G01Step[][]; toolField: string; inputField: string; blockBase?: 0 | 1; output?: string; assets?: Record<string, string>; export?: G04Export };
+
+// ---- Fixture media for --export: S1 and S4 from fixtures/Cutframe test fixtures (C).md (as parity/g01.ts fixtureAssets).
+const MEDIA: Record<string, { file: string; bytes: number; ms: number }> = {
+  S1: { file: 'S1-framecount-1080x1920-30fps-10s.mp4', bytes: 13871655, ms: 10000 },
+  S4: { file: 'S4-black-1080x1920-3s.mp4', bytes: 9000, ms: 3000 },
+};
+export function exportAssets(assets: Record<string, string>): { assets: Asset[]; links: AssetLink[] } {
+  const out: { assets: Asset[]; links: AssetLink[] } = { assets: [], links: [] };
+  for (const [xappId, name] of Object.entries(assets)) {
+    const m = MEDIA[name];
+    if (!m) throw Error(`--assets: unknown fixture '${name}' for ${xappId} (use S1 or S4)`);
+    const id = `g04-${name}-${out.assets.length + 1}`;
+    out.assets.push({ id, name: m.file, type: 'video', sizeBytes: m.bytes, mimeType: 'video/mp4', folderId: null, created_at: '', recorded_at: null, location: null, durationMs: m.ms,
+      processing_status: 'ready', last_error_code: null,
+      media: { container: 'mp4', mimeType: 'video/mp4', durationMs: m.ms, video: { displayWidth: 1080, displayHeight: 1920, codedWidth: 1080, codedHeight: 1920, fps: 30, rotation: 0 },
+        audio: null, image: null } } as unknown as Asset);
+    // The stored inputs name assets by Xapp's id, so that id is the link's agent id.
+    out.links.push({ id: `g04:${id}`, projectId: 'g04', assetId: id, agent_id: xappId, content_type: 'video', added_at: '', deleted_at: null });
+  }
+  return out;
+}
+/** report.export: the export's status and frame differences, then compareExport's summary fields (parity/g04-export.ts). */
+type ExportReport = { at: string; status: 'passed' | 'failed' | 'uncompared'; diffs: G04FrameDiff[]; uncompared?: string; [key: string]: any };
 type StepReport = { id: string; tool: string; status: 'passed' | 'failed' | 'deferred' | 'uncompared'; compared: string[]; diffs: Diff[]; deferredDiffs?: Diff[]; iou?: Record<string, number>; note?: string };
 /** Tickets T06 Acceptance: generated point lists render with IoU ≥ 0.99. */
 export const MIN_IOU = 0.99;
@@ -102,11 +132,12 @@ export async function runG04(referenceDir: string, o: G04Options) {
   if (inside(base, out) || inside(out, base)) throw Error('Output/reference directories overlap or alias');
   await mkdir(out, { recursive: true });
   const parts: { steps: StepReport[]; ids: Record<string, string> }[] = [];
-  let n = 0;
+  let n = 0, exported: { doc: ProjectDocument; at: string } | undefined, last: ProjectDocument | undefined, ex: (G04ExportResult & { at: string }) | undefined;
+  const media = o.assets ? exportAssets(o.assets) : {};
   setIdSource(() => String(++n).padStart(6, '0'));
   try {
     for (const calls of o.calls) {
-      const e = createEditor(), map = new IdMap(), known = new Set<string>(), steps: StepReport[] = [];
+      const e = createEditor(undefined, media), map = new IdMap(), known = new Set<string>(), steps: StepReport[] = [];
       const remember = () => [...e.doc.tracks, ...e.doc.items].forEach(x => known.add(x.id));
       /** A stored item id not learnt from a call: the one unpaired shape with its span, else the only unpaired shape. */
       const pairRead = (h: ShapeHit) => {
@@ -128,7 +159,14 @@ export async function runG04(referenceDir: string, o: G04Options) {
         const report: StepReport = { id, tool, status: 'passed', compared: [], diffs: [] };
         steps.push(report);
         const read = READS.has(tool);
+        if (!read && /mask/i.test(tool) && o.export && TOOLS[tool]) {
+          // Applied so the exported state carries the mask; its result is T12's to compare.
+          const args = map.input(input) as RecordData, ours = (validate(tool, args) ?? e.call(tool, args)) as unknown as Rec;
+          remember();
+          report.status = 'uncompared'; report.note = `applied for the export, not compared: G-04 mask steps are compared by T12 (Cutframe: ${ours.success === true ? 'success' : String(ours.code ?? 'refused')})`; continue;
+        }
         if (!read && /mask/i.test(tool)) { report.status = 'uncompared'; report.note = MASKS; continue; }
+        if (tool === 'exportProject' && o.export) { exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; report.status = 'uncompared'; report.note = 'the state here is exported by Cutframe and compared with the stored export frames (report.export; the last exportProject step wins)'; continue; }
         if (!read && !TOOLS[tool]) { report.status = 'uncompared'; report.note = `not replayed: '${tool}' is not a direct-call tool; ${OWNERS[tool] ?? 'its owning ticket compares it'}`; continue; }
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
@@ -160,15 +198,25 @@ export async function runG04(referenceDir: string, o: G04Options) {
         if (!report.compared.length) report.note ??= 'no stored result or shape block for this step';
       }
       parts.push({ steps, ids: Object.fromEntries(map.to) });
+      last = e.doc;
     }
   } finally { setIdSource(null); }
+  if (o.export) {
+    const x = exported ?? { doc: structuredClone(last ?? createEditor().doc), at: 'the end of the last part (no exportProject step)' };
+    ex = { at: x.at, ...await o.export(x.doc, x.at, out) };
+  }
   const all = parts.flatMap(p => p.steps), count = (s: StepReport['status']) => all.filter(x => x.status === s).length;
   const passed = count('passed'), failed = count('failed'), deferred = count('deferred'), uncompared = count('uncompared');
   const ious = all.flatMap(s => Object.values(s.iou ?? {})), minIou = ious.length ? Math.min(...ious) : null;
-  const status = failed ? 'failed' : deferred || uncompared || !all.length ? 'uncompared' : 'passed';
+  const exportStatus = ex ? ex.diffs.length ? 'failed' : ex.uncompared ? 'uncompared' : 'passed' : undefined;
+  const status = failed || exportStatus === 'failed' ? 'failed' : deferred || uncompared || !all.length || exportStatus === 'uncompared' ? 'uncompared' : 'passed';
+  // Typed here: a spread after named properties drops the summary's index signature.
+  const exportReport: ExportReport | undefined = ex && { at: ex.at, status: exportStatus!, diffs: ex.diffs, ...(ex.uncompared ? { uncompared: ex.uncompared } : {}), ...ex.summary };
   const report = { version: 1, golden: 'G-04', status, blockBase: stored.blockBase, steps: all.length, passed, failed, deferred, uncompared, minIou, threshold: MIN_IOU,
-    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (T12 mask steps, frames, or no stored result); ${ious.length} shape block(s) compared, minimum IoU ${minIou ?? '-'}`,
-    notCompared: 'the mask steps (T12), the frames of captureFrame (naming and plan.json not documented), and everything in a stored read except its shape blocks (shapeType, closed, anchors, handle layout, filled area)',
+    summary: `${passed} passed, ${failed} failed, ${deferred} deferred (no helper schema for the tool yet), ${uncompared} uncompared (T12 mask steps, frames, or no stored result); ${ious.length} shape block(s) compared, minimum IoU ${minIou ?? '-'}${ex ? `; export ${exportStatus} (${ex.diffs.length} frame difference(s))` : ''}`,
+    notCompared: ex ? 'the mask steps (T12; applied for the export), the frames of captureFrame (naming and plan.json not documented), and everything in a stored read except its shape blocks (shapeType, closed, anchors, handle layout, filled area)'
+      : 'the mask steps (T12), the frames of captureFrame (naming and plan.json not documented), and everything in a stored read except its shape blocks (shapeType, closed, anchors, handle layout, filled area)',
+    ...(exportReport ? { export: exportReport } : {}),
     parts };
   await atomicJson(out, 'report.json', report);
   return report;

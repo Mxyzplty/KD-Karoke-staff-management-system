@@ -20,11 +20,23 @@
 // writers (no code shared with parity/g01.ts's compares) with every created id renamed to its declared synthetic id. Variant
 // faults: 'context-mismatch' moves s04's end in the context read to 8.5 s; 'details-mismatch' moves s04's startTime in the
 // details read to 6.5 s; 'late-overview' adds a getAgentOverview row after c007, once the project is open.
+// T27 slice 3 adds a second opt-in ({exportFrames: true}) for `--export` (parity/g03-export.ts); without it nothing above changes.
+// It appends two rows (a video track and the black S4 clip at 0 s, so the export has no leading gap), writes assets.json (the S4
+// asset id → S4) and the stored export frames frames/export/slotNN-pop-x1-<script>-kNN.png (tickets T27 Build 4 names; N =
+// 60 × (slot − 1) + k) for slots 4 (Latin), 5 (emoji), 6 (CJK) and 61 (Latin, both sides of the 121.5 s split). Each frame is drawn
+// by drawG03Frame from the formula oracle (parity/oracle/text.ts pop timing): every non-whitespace grapheme is a filled 90 × 120
+// box, 30 px apart, the row centred on the canvas and scaled about its centre by the pop scale, at 8-bit value round(255 × pop
+// opacity × the slot's keyframed opacity), on black. Slot 61: opacity 0.2 at 120 s to 1 at 121.9 s (c015, linear); the split's right
+// piece replays the pop from 121.5 s. Not Cutframe's render: the frames test the comparator, never the renderer. `exportFault`
+// writes one stored frame wrong (G03_EXPORT_FAULTS, Build 5's seeded frame faults); the frames a test exporter returns stay clean.
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import { writeContext, writeDetails } from './g01-synthetic';
+import { graphemes, textChannels } from './oracle/text';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { setIdSource } from '../apps/web/src/timeline/model';
+import { PARITY } from '../apps/web/src/text/parity-switches';
 import type { RecordData } from '../apps/web/src/store/model';
 
 export type G03Fault = 'mismatch' | 'missing' | 'no-outcome' | 'conflict' | 'context-mismatch' | 'details-mismatch' | 'late-overview';
@@ -40,6 +52,8 @@ export const G03_IDS = { track: 'syn-track-overlay', s04: 'syn-item-s04', s05: '
 /** The variant's extra rows: c001 first, the late overview after c007 ('late-overview' only), the two rebuilt reads last. */
 export const G03_PRE_OPEN = 'c001-getAgentOverview', G03_LATE_OVERVIEW = 'syn-late-overview';
 export const G03_READS = ['syn-read-context', 'syn-read-details'] as const;
+/** The `exportFrames` rows (last) and the stored S4 asset id assets.json names. */
+export const G03_EXPORT_ROWS = ['syn-video-track', 'syn-s4-addMedia'] as const, G03_S4_ASSET = 'syn-asset-s4';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Rec = { [key: string]: Json };
@@ -54,10 +68,13 @@ const CREATED: Record<string, [string[], string][]> = {
   'c007-manageTrack': [[['data', 'track', 'id'], G03_IDS.track]], 's04-addText': [[['data', 'itemId'], G03_IDS.s04]], 's05-addText': [[['data', 'itemId'], G03_IDS.s05]],
   's06-addText': [[['data', 'itemId'], G03_IDS.s06]], 's61-addText': [[['data', 'itemId'], G03_IDS.s61]], 'c017-splitItem': [[['data', 'rightItemId'], G03_IDS.s61Right]],
 };
-/** The two read results, from Cutframe's editor run of the edit rows (every base row but the schema refusal) in list order. */
+/** The two read results, from Cutframe's editor run of the edit rows (every base row but the schema refusal) in list order, under
+ *  the parity switch the replay uses (weightFace 'keep', T27 slice 3). */
 function readResults(rows: Row[]) {
   const syn = new Map<string, string>(); // synthetic id → Cutframe id
   let n = 0;
+  const face = PARITY.weightFace;
+  PARITY.weightFace = 'keep';
   setIdSource(() => `g03w${++n}z`); // the closing z keeps one id from being the start of another
   try {
     const e = createEditor();
@@ -78,12 +95,82 @@ function readResults(rows: Row[]) {
       return JSON.parse(text) as Json;
     };
     return { context: rename(writeContext(e.doc)) as Rec, details: rename(writeDetails(e.doc, [syn.get(G03_IDS.s04)!, syn.get(G03_IDS.s05)!])) as Rec[] };
-  } finally { setIdSource(null); }
+  } finally { setIdSource(null); PARITY.weightFace = face; }
 }
 
-/** Writes `<dir>/results/<id>.json` per row and `<dir>/calls.json` (one ordered block); returns the block. */
-export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preOpenAndReads?: boolean } = {}) {
+// ---- The export frames (T27 slice 3).
+export type G03ExportFault = 'box-2px' | 'size-2pct' | 'alpha-0.02' | 'late-1-frame' | 'below-ssim';
+type Script = 'latin' | 'emoji' | 'cjk';
+const FW = 1080, FH = 1920, BOX_W = 90, BOX_H = 120, GAP = 30;
+/** The slots the frames sample: s04 at 6 s is slot 4, s05 slot 5, s06 slot 6, s61 slot 61 (slot = start / 2 + 1). */
+const SLOTS: Record<number, { text: string; script: Script; ks: number[] }> = {
+  4: { text: 'AB', script: 'latin', ks: [0, 3, 5, 10, 30, 59] },
+  5: { text: 'A\u{1F469}\u{1F3FD}‍\u{1F4BB}', script: 'emoji', ks: [0, 3, 5, 10, 30, 59] },
+  6: { text: '中文', script: 'cjk', ks: [0, 3, 5, 10, 30, 59] },
+  // 0–44 the left piece (opacity curve rising), 45– the right piece (the pop replayed from 121.5 s).
+  61: { text: 'CD', script: 'latin', ks: [0, 10, 40, 45, 50, 59] },
+};
+const frameName = (slot: number, script: Script, k: number) => `slot${String(slot).padStart(2, '0')}-pop-x1-${script}-k${String(k).padStart(2, '0')}.png`;
+const names = (script: Script) => Object.entries(SLOTS).filter(([, s]) => s.script === script).flatMap(([slot, s]) => s.ks.map(k => frameName(Number(slot), script, k)));
+/** The stored export frame names, by script. */
+export const G03_EXPORT = { latin: names('latin'), emoji: names('emoji'), cjk: names('cjk') };
+/** Build 5's seeded frame faults: the stored frame each one changes, the check that must catch it, and the grapheme (1-based) it moves. */
+export const G03_EXPORT_FAULTS: Record<G03ExportFault, { slot: number; check: string; frame: number; grapheme?: number }> = {
+  'box-2px': { slot: 4, check: 'position', frame: 210, grapheme: 2 }, // the second box 2 px right
+  'size-2pct': { slot: 61, check: 'size', frame: 3640, grapheme: 1 }, // the first box 2 px wider (90 → 92 px)
+  'alpha-0.02': { slot: 4, check: 'alpha', frame: 239, grapheme: 1 }, // the first box 5 / 255 darker
+  'late-1-frame': { slot: 5, check: 'offset', frame: 245, grapheme: 1 }, // frame 245 stored as frame 244
+  'below-ssim': { slot: 61, check: 'ssim', frame: 3659 }, // the bottom fifth (rows 1536–1919) grey 128
+};
+type Box = { x0: number; x1: number; y0: number; y1: number };
+/** One box per non-whitespace grapheme, 90 × 120 px, 30 px apart, the row centred on the canvas and scaled about its centre. */
+function boxes(text: string, scale: number): Box[] {
+  const n = graphemes(text).filter(g => g.trim()).length, left = FW / 2 - (n * BOX_W + (n - 1) * GAP) / 2;
+  const sx = (x: number) => Math.round(FW / 2 + (x - FW / 2) * scale);
+  return Array.from({ length: n }, (_, i) => { const x = left + i * (BOX_W + GAP); return { x0: sx(x), x1: sx(x + BOX_W), y0: Math.round(FH / 2 - BOX_H / 2 * scale), y1: Math.round(FH / 2 + BOX_H / 2 * scale) }; });
+}
+/** Frame f as 8-bit RGB (1080 × 1920): each box filled [x0, x1) × [y0, y1) at the slot's value; `tweak` changes one box (faults). */
+function draw(f: number, tweak?: (grapheme: number, b: Box, v: number) => [Box, number]): Buffer {
+  const out = Buffer.alloc(FW * FH * 3), slot = Math.floor(f / 60) + 1, s = SLOTS[slot];
+  if (!s) return out;
+  const t = f / 30, start = slot === 61 && t >= 121.5 ? 121.5 : 2 * (slot - 1);
+  const ch = textChannels({ version: 1, preset: 'pop', speed: 1 }, (t - start) * 1000);
+  // c015: slot 61's opacity 0.2 at 120 s to 1 at 121.9 s (linear, held after); the other slots have no opacity keyframes.
+  const key = slot === 61 ? Math.min(1, 0.2 + 0.8 * Math.max(0, t - 120) / 1.9) : 1, v = Math.round(255 * ch.opacity * key);
+  boxes(s.text, ch.scale).forEach((b0, i) => {
+    const [b, value] = tweak ? tweak(i + 1, b0, v) : [b0, v];
+    for (let y = Math.max(0, b.y0); y < Math.min(FH, b.y1); y++) out.fill(value, (y * FW + Math.max(0, b.x0)) * 3, (y * FW + Math.min(FW, b.x1)) * 3);
+  });
+  return out;
+}
+/** The oracle's frame f (8-bit RGB, 1080 × 1920): what a clean export of the synthetic rows shows at f. */
+export const drawG03Frame = (f: number) => draw(f);
+function storedFrame(f: number, fault?: G03ExportFault): Buffer {
+  const want = fault ? G03_EXPORT_FAULTS[fault] : undefined;
+  if (!want || want.frame !== f) return draw(f);
+  if (fault === 'late-1-frame') return draw(f - 1);
+  if (fault === 'below-ssim') { const b = draw(f); b.fill(128, 1536 * FW * 3); return b; }
+  return draw(f, (g, b, v) => g !== want.grapheme ? [b, v] : fault === 'box-2px' ? [{ ...b, x0: b.x0 + 2, x1: b.x1 + 2 }, v]
+    : fault === 'size-2pct' ? [{ ...b, x1: b.x1 + 2 }, v] : [b, v - 5]);
+}
+/** An 8-bit RGB PNG (filter 0, no interlace). */
+export function png8(width: number, height: number, rgb: Uint8Array): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(data.length, 0); head.write(type, 4, 'latin1');
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0);
+    return Buffer.concat([head, data, crc]);
+  };
+  const stride = width * 3 + 1, raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) raw.set(rgb.subarray(y * width * 3, (y + 1) * width * 3), y * stride + 1);
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** Writes `<dir>/results/<id>.json` per row and `<dir>/calls.json` (one ordered block); returns the block. With `exportFrames`, also
+ *  the S4 rows, `<dir>/assets.json` and `<dir>/frames/export/*.png`. */
+export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preOpenAndReads?: boolean; exportFrames?: boolean; exportFault?: G03ExportFault } = {}) {
   if (o.fault && VARIANT_FAULTS.includes(o.fault) && !o.preOpenAndReads) throw Error(`synthetic G-03: the '${o.fault}' fault needs {preOpenAndReads: true}`);
+  if (o.exportFault && !o.exportFrames) throw Error(`synthetic G-03: the '${o.exportFault}' fault needs {exportFrames: true}`);
   const { track, s04, s05, s06, s61, s61Right } = G03_IDS;
   const rows: Row[] = [
     { id: 'c007-manageTrack', tool: 'manageTrack', input: { action: 'create', kind: 'overlay' }, ts: at(0),
@@ -126,6 +213,20 @@ export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preO
     if (o.fault === 'late-overview') rows.splice(2, 0, { id: G03_LATE_OVERVIEW, tool: 'getAgentOverview', input: {}, ts: at(5), result: 'Synthetic orientation text.' });
     rows.push({ id: G03_READS[0], tool: 'context', input: {}, ts: at(100), result: { success: true, data: context }, note: REBUILT },
       { id: G03_READS[1], tool: 'viewItemDetails', input: { itemIds: [s04, s05] }, ts: at(110), result: { success: true, data: { results: details } }, note: REBUILT });
+  }
+  if (o.exportFrames) {
+    // The black S4 clip (3 s) on a video track under the overlay, from 0 s: the export then starts at 0 s, so the stored frame
+    // indices are timeline frames (a full export drops a leading gap, §53.8.2).
+    rows.push({ id: G03_EXPORT_ROWS[0], tool: 'manageTrack', input: { action: 'create', kind: 'video', position: 'bottom' }, ts: at(95),
+      result: { success: true, data: { track: { id: 'syn-track-video', kind: 'video' } } } },
+    { id: G03_EXPORT_ROWS[1], tool: 'addMedia', input: { trackId: 'syn-track-video', timelineStart: 0, items: [{ assetId: G03_S4_ASSET }] }, ts: at(96),
+      result: { success: true, data: { addedItemIds: ['syn-item-s4'] } } });
+    await mkdir(path.join(dir, 'frames', 'export'), { recursive: true });
+    await writeFile(path.join(dir, 'assets.json'), JSON.stringify({ [G03_S4_ASSET]: 'S4' }, null, 2));
+    for (const [slot, s] of Object.entries(SLOTS)) for (const k of s.ks) {
+      const f = 60 * (Number(slot) - 1) + k;
+      await writeFile(path.join(dir, 'frames', 'export', frameName(Number(slot), s.script, k)), png8(FW, FH, storedFrame(f, o.exportFault)));
+    }
   }
   await mkdir(path.join(dir, 'results'), { recursive: true });
   for (const r of rows) {
