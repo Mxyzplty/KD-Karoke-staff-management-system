@@ -15,17 +15,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runG03 } from '../parity/g03';
 import { runG04 } from '../parity/g04';
-import { compareExport as g03Export } from '../parity/g03-export';
+import { browserExporter, compareExport as g03Export } from '../parity/g03-export';
 import { compareExport as g04Export } from '../parity/g04-export';
 import { G03_FIELDS, G03_FRAME_NAME, writeSyntheticG03 } from '../parity/g03-synthetic';
 import { G04_FRAME_NAME, writeSyntheticG04 } from '../parity/g04-synthetic';
 import { prepare } from '../apps/web/src/export/prep';
 import type { ProjectDocument } from '../apps/web/src/store/model';
+import { createEditor } from '../apps/web/src/timeline/harness';
 
 // ---- vite and the browser, stubbed. exportRanges imports both lazily.
 type Recorded = { doc: unknown; range: { startS: number; endS: number } };
-const page = vi.hoisted(() => ({ doc: undefined as unknown, recorded: [] as { doc: unknown; range: { startS: number; endS: number } }[] }));
-vi.mock('vite', () => ({ createServer: async () => ({ listen: async () => {}, resolvedUrls: { local: ['http://127.0.0.1:9/'] }, close: async () => {} }) }));
+const page = vi.hoisted(() => ({ doc: undefined as unknown, recorded: [] as { doc: unknown; range: { startS: number; endS: number } }[], routes: [] as [unknown, (route: unknown) => unknown][], servers: { created: 0, closed: 0 } }));
+vi.mock('vite', () => ({ createServer: async () => { page.servers.created++; return { listen: async () => {}, resolvedUrls: { local: ['http://127.0.0.1:9/'] }, close: async () => { page.servers.closed++; } }; } }));
 vi.mock('@playwright/test', () => {
   const p = { route: async () => {}, goto: async () => {}, on: () => {}, waitForTimeout: async () => {},
     evaluate: async (code: string) => {
@@ -35,7 +36,7 @@ vi.mock('@playwright/test', () => {
       if (exported) { page.recorded.push({ doc: page.doc, range: JSON.parse(exported[1]).range }); return { error: 'stubbed browser' }; }
       return code.includes('.library()') ? [] : true;
     } };
-  const context = { pages: () => [p], newPage: async () => p, route: async () => {}, close: async () => {} };
+  const context = { pages: () => [p], newPage: async () => p, route: async (url: unknown, handler: (route: unknown) => unknown) => { if (typeof url !== 'function' && !(url instanceof RegExp)) throw Error('the route stub models RegExp and predicate matchers only'); page.routes.push([url, handler]); }, close: async () => {} };
   return { chromium: { launchPersistentContext: async () => context } };
 });
 
@@ -43,7 +44,7 @@ const T = 300_000;
 let root: string, store: string;
 beforeAll(async () => { root = await mkdtemp(path.join(tmpdir(), 't27-export-span-')); store = path.join(root, 'empty-store'); await mkdir(store); });
 afterAll(async () => { await rm(root, { recursive: true, force: true }); });
-beforeEach(() => { page.doc = undefined; page.recorded.length = 0; });
+beforeEach(() => { page.doc = undefined; page.recorded.length = 0; page.routes.length = 0; page.servers.created = page.servers.closed = 0; });
 
 /** What the real prepare() makes of a recorded range: the plan's frames, or the refusal. */
 const prepared = ({ doc, range }: Recorded) => {
@@ -61,6 +62,8 @@ function pinned(ex: { [key: string]: any } | undefined, clusters: [number, numbe
   expect(page.recorded.map(prepared)).toStrictEqual(frames(clusters));
 }
 const json = async (file: string) => JSON.parse(await readFile(file, 'utf8'));
+const handlerFor = (url: string) => [...page.routes].reverse().find(([m]) => typeof m === 'function' ? m(new URL(url)) : m instanceof RegExp && m.test(url))?.[1];
+const answer = async (url: string) => { let got: unknown; await handlerFor(url)?.({ request: () => ({ url: () => url }), fulfill: async (x: unknown) => { got = x; }, fetch: async () => { throw Error('no network in this test'); } }); return got; };
 
 describe('T27 --export ranges through the runners\' own exporters and the real prepare() (synthetic; vite and the browser stubbed)', () => {
   it('G-03: each cluster of stored frames exports exactly frames a…b, one-frame clusters included', async () => {
@@ -81,5 +84,24 @@ describe('T27 --export ranges through the runners\' own exporters and the real p
       output: path.join(root, 'g04-out'), assets: await json(path.join(dir, 'assets.json')),
       export: g04Export(dir, { frameName: G04_FRAME_NAME, frameTimeUnit: 'frame', media: { S1: s1, S4: s4 }, store }) });
     pinned(report.export, G04_CLUSTERS);
+  }, T);
+
+  it('answers 404 to every Google Fonts request but the Noto Sans SC CSS and the CJK fixture, which win by registering later (fix 2, F7(a))', async () => {
+    const out = path.join(root, 'fonts-out'), font = path.join(root, 'cjk-dummy.ttf'), css = 'https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap';
+    const woff = 'https://fonts.gstatic.com/s/roboto/v1/synthetic.woff2', notoWoff = 'https://fonts.gstatic.com/s/notosanssc/v36/synthetic.woff2', noto = 'https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@100..900', cjk = 'https://fonts.gstatic.com/cjk-fixture';
+    await writeFile(font, 'not a font: nothing draws with it');
+    await browserExporter()(createEditor().doc, {}, [[0, 0]], out).catch(() => undefined); // the routes are the subject, not the stubbed export
+    for (const u of [css, woff, notoWoff, noto]) expect(await answer(u), u).toEqual({ status: 404 });
+    page.routes.length = 0;
+    await browserExporter({ cjkFont: font })(createEditor().doc, {}, [[0, 0]], out).catch(() => undefined);
+    for (const u of [css, woff, notoWoff]) expect(await answer(u), u).toEqual({ status: 404 });
+    expect(await answer(noto)).toMatchObject({ contentType: 'text/css' });
+    expect(await answer(cjk)).toMatchObject({ contentType: 'font/ttf' });
+  }, T);
+
+  it('closes the Vite server when the CJK font file cannot be read: the read happens before the export starts (fix 2, F7(b))', async () => {
+    const missing = path.join(root, 'no-such-font.ttf');
+    await expect(browserExporter({ cjkFont: missing })(createEditor().doc, {}, [[0, 0]], path.join(root, 'missing-font-out'))).rejects.toThrow(/ENOENT/);
+    expect(page.servers.closed).toBe(page.servers.created);
   }, T);
 });

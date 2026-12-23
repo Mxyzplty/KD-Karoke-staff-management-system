@@ -23,7 +23,7 @@ import path from 'node:path';
 import { runG04 } from '../parity/g04';
 import { compareExport, type G04Exporter } from '../parity/g04-export';
 import { MIN_SSIM, type RangeRun } from '../parity/g08-export';
-import { drawG04Frame, G04_EXPORT, G04_EXPORT_FAULT, G04_FRAME_NAME, writeSyntheticG04 } from '../parity/g04-synthetic';
+import { drawG04Frame, G04_EXPORT, G04_EXPORT_FAULT, G04_FRAME_NAME, G04_REFUSED_EXPORT, writeSyntheticG04 } from '../parity/g04-synthetic';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 
 const T = 300_000, W = 1080, H = 1920;
@@ -57,7 +57,7 @@ const fake = (seen: Seen[]): G04Exporter => async (doc, media, ranges) => {
   return runs;
 };
 
-const folder = async (name: string, o: { exportFault?: boolean } = {}) => {
+const folder = async (name: string, o: { exportFault?: boolean; refusedExport?: boolean; x001Refused?: boolean } = {}) => {
   const dir = path.join(root, name), written = await writeSyntheticG04(dir, { exportFrames: true, ...o });
   const s1 = path.join(root, `${name}-s1.mp4`), s4 = path.join(root, `${name}-s4.mp4`);
   await writeFile(s1, 'S1 stand-in: recorded by --media, never decoded by the fake exporter');
@@ -117,6 +117,21 @@ describe('G-04 --export (T27 slice 3; synthetic stored folder and an injected ex
     expect(report.status).toBe('uncompared');
     expect(report.export?.status).toBe('uncompared');
     expect(JSON.stringify(report.export)).toMatch(/frames\/export/);
+  }, T);
+
+  it('exports the state at x001, the last successful exportProject, not at a refused one after A07 (fix 2, F7(e))', async () => {
+    const f = await folder('refused-export', { refusedExport: true }), seen: Seen[] = [], report = await run(f, seen);
+    expect(report.export!.at).toBe('step x001 (exportProject)');
+    expect(seen[0].doc.items.filter(i => i.type === 'shape')).toHaveLength(G04_EXPORT.shapes);
+    expect(steps(report).find(s => s.id === G04_REFUSED_EXPORT)).toMatchObject({ status: 'uncompared', note: expect.stringMatching(/did not succeed/) });
+  }, T);
+
+  it('leaves the export uncompared, never passed, when the stored x001 was refused (fix 2, F7(e) rule ii)', async () => {
+    const f = await folder('x001-refused', { x001Refused: true }), seen: Seen[] = [], report = await run(f, seen);
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], at: 'no successful exportProject step (x001 did not succeed)' });
+    expect(report.export!.uncompared).toMatch(/did not succeed/);
+    expect(seen).toHaveLength(0);
+    expect(report.status).toBe('uncompared');
   }, T);
 
   it('refuses --export without its required flags and a --media other than S1 or S4, before anything runs', async () => {

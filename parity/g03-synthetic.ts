@@ -54,6 +54,7 @@ export const G03_PRE_OPEN = 'c001-getAgentOverview', G03_LATE_OVERVIEW = 'syn-la
 export const G03_READS = ['syn-read-context', 'syn-read-details'] as const;
 /** The `exportFrames` rows (last) and the stored S4 asset id assets.json names. */
 export const G03_EXPORT_ROWS = ['syn-video-track', 'syn-s4-addMedia'] as const, G03_S4_ASSET = 'syn-asset-s4';
+export const G03_EXPORT_STEPS = { ok: 'syn-export-ok', refused: 'syn-export-refused' } as const;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Rec = { [key: string]: Json };
@@ -168,9 +169,10 @@ export function png8(width: number, height: number, rgb: Uint8Array): Buffer {
 
 /** Writes `<dir>/results/<id>.json` per row and `<dir>/calls.json` (one ordered block); returns the block. With `exportFrames`, also
  *  the S4 rows, `<dir>/assets.json` and `<dir>/frames/export/*.png`. */
-export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preOpenAndReads?: boolean; exportFrames?: boolean; exportFault?: G03ExportFault } = {}) {
+export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preOpenAndReads?: boolean; exportFrames?: boolean; exportFault?: G03ExportFault; exportSteps?: 'ok-then-refused' | 'refused' } = {}) {
   if (o.fault && VARIANT_FAULTS.includes(o.fault) && !o.preOpenAndReads) throw Error(`synthetic G-03: the '${o.fault}' fault needs {preOpenAndReads: true}`);
   if (o.exportFault && !o.exportFrames) throw Error(`synthetic G-03: the '${o.exportFault}' fault needs {exportFrames: true}`);
+  if (o.exportSteps && !o.exportFrames) throw Error('synthetic G-03: exportSteps needs {exportFrames: true}');
   const { track, s04, s05, s06, s61, s61Right } = G03_IDS;
   const rows: Row[] = [
     { id: 'c007-manageTrack', tool: 'manageTrack', input: { action: 'create', kind: 'overlay' }, ts: at(0),
@@ -221,6 +223,8 @@ export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preO
       result: { success: true, data: { track: { id: 'syn-track-video', kind: 'video' } } } },
     { id: G03_EXPORT_ROWS[1], tool: 'addMedia', input: { trackId: 'syn-track-video', timelineStart: 0, items: [{ assetId: G03_S4_ASSET }] }, ts: at(96),
       result: { success: true, data: { addedItemIds: ['syn-item-s4'] } } });
+    if (o.exportSteps) rows.push(...(o.exportSteps === 'refused' ? [] : [{ id: G03_EXPORT_STEPS.ok, tool: 'exportProject', input: {}, ts: at(97), result: { success: true } }]),
+      { id: G03_EXPORT_STEPS.refused, tool: 'exportProject', input: {}, ts: at(98), result: { success: false, error: 'a refused export (synthetic)', code: 'SEEDED' } });
     await mkdir(path.join(dir, 'frames', 'export'), { recursive: true });
     await writeFile(path.join(dir, 'assets.json'), JSON.stringify({ [G03_S4_ASSET]: 'S4' }, null, 2));
     for (const [slot, s] of Object.entries(SLOTS)) for (const k of s.ks) {

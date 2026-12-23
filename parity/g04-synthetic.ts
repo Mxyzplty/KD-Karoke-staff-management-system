@@ -56,6 +56,7 @@ export const G04_EXPORT = { frames: ['ex-s-rectangle-t0.5s-f15.png', 'ex-m-ellip
   'ex-s-star-t15.5s-f465.png', 'ex-s-custom+5-t20.5s-f615.png'], shapes: 5, masked: 1 };
 /** The seeded fault: the star frame's bottom fifth (rows 1536–1919) grey 128. */
 export const G04_EXPORT_FAULT = { file: 'ex-s-star-t15.5s-f465.png', frame: 465 };
+export const G04_REFUSED_EXPORT = 'syn-export-refused';
 /** The shapes of the exported state, each on screen for 5 s from `from` (W01 left the custom path 5 anchors). */
 const ON_SCREEN: { from: number; points: P[] }[] = [{ from: 0, points: RECT }, { from: 5, points: TRI }, { from: 10, points: ellipse(0, 0, 400, 200) },
   { from: 15, points: star(1000, 100, 320, 240) }, { from: 20, points: CUSTOM.slice(0, 5) }];
@@ -73,8 +74,10 @@ export function drawG04Frame(f: number): Buffer {
 
 /** Writes `<dir>/results/*` and `<dir>/calls.json`; the replay learns the track and item ids from the stored results. With
  *  `exportFrames`, also the export rows, `<dir>/assets.json` and `<dir>/frames/export/*.png`. */
-export async function writeSyntheticG04(dir: string, o: { blockBase?: 0 | 1; exportFrames?: boolean; exportFault?: boolean } = {}) {
+export async function writeSyntheticG04(dir: string, o: { blockBase?: 0 | 1; exportFrames?: boolean; exportFault?: boolean; refusedExport?: boolean; x001Refused?: boolean } = {}) {
   if (o.exportFault && !o.exportFrames) throw Error('synthetic G-04: exportFault needs {exportFrames: true}');
+  if (o.refusedExport && !o.exportFrames) throw Error('synthetic G-04: refusedExport needs {exportFrames: true}');
+  if (o.x001Refused && !o.exportFrames) throw Error('synthetic G-04: x001Refused needs {exportFrames: true}');
   const base = o.blockBase ?? 1, files = new Map<string, Rec>(), steps: G01Step[] = [];
   const text = (blocks: string[]) => blocks.join('\n<<<BLOCK>>>\n');
   const store = (id: string, tool: string, input: Rec, result: Rec) => {
@@ -113,10 +116,11 @@ export async function writeSyntheticG04(dir: string, o: { blockBase?: 0 | 1; exp
     store('V01', 'addMedia', { trackId: 'track_vid', timelineStart: 0, items: [{ assetId: 'video_s4' }] }, { success: true, data: { addedItemIds: ['media_s4'] } });
     store('V02', 'addMedia', { trackId: 'track_vid', timelineStart: 3, items: [{ assetId: 'video_s1' }] }, { success: true, data: { addedItemIds: ['media_s1'] } });
     store('M02', 'createMask', { itemId: 'media_s1', shape: 'ellipse', bounds: MASK_BOUNDS, timelineSeconds: 4, mode: 'add' }, { success: true });
-    store('x001', 'exportProject', {}, { success: true });
+    store('x001', 'exportProject', {}, o.x001Refused ? { success: false, code: 'SEEDED', error: 'a refused export (synthetic)' } : { success: true });
     // After x001: replayed and compared, but not in the exported state.
     add('A07', 'shape_after', 'rectangle', 25, { shape: 'rectangle', bounds: { x: 100, y: 1500, width: 200, height: 100 } },
       [xy(100, 1500), xy(300, 1500), xy(300, 1600), xy(100, 1600)].map(anchor => ({ anchor })));
+    if (o.refusedExport) store(G04_REFUSED_EXPORT, 'exportProject', {}, { success: false, code: 'SEEDED', error: 'a refused export (synthetic)' });
     await mkdir(path.join(dir, 'frames', 'export'), { recursive: true });
     await writeFile(path.join(dir, 'assets.json'), JSON.stringify({ video_s1: 'S1', video_s4: 'S4' }, null, 2));
     for (const name of G04_EXPORT.frames) {

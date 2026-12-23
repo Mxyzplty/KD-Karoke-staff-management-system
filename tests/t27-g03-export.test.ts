@@ -19,7 +19,7 @@
 // still fails it (ruling 3); --export needs --assets (the stored S4 asset id → fixture name, as G-18's --assets; ruling 4). Own
 // provisional choices: a missing frames/export/ leaves the export `uncompared`; --media takes S4=<file> only. The report's status
 // maps to cli.ts's exit code (0 passed, 1 failed, 2 uncompared).
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -28,10 +28,16 @@ import path from 'node:path';
 import { runG03 } from '../parity/g03';
 import { compareExport, type G03Exporter } from '../parity/g03-export';
 import { MIN_SSIM, type RangeRun } from '../parity/g08-export';
-import { drawG03Frame, G03_EXPORT, G03_EXPORT_FAULTS, G03_FIELDS, G03_FRAME_NAME, G03_IDS, writeSyntheticG03, type G03ExportFault, type G03Fault } from '../parity/g03-synthetic';
+import { drawG03Frame, G03_EXPORT, G03_EXPORT_FAULTS, G03_EXPORT_STEPS, G03_FIELDS, G03_FRAME_NAME, G03_IDS, writeSyntheticG03, type G03ExportFault, type G03Fault } from '../parity/g03-synthetic';
 import { PARITY } from '../apps/web/src/text/parity-switches';
 import { resolveFont } from '../apps/web/src/text/font-registry';
 import type { ProjectDocument } from '../apps/web/src/store/model';
+// decodeFrames, wrapped and passed through (fix 2, F6): each call's file and frame count are logged; no decoded frame is kept.
+const decoded = vi.hoisted(() => [] as [string, number][]);
+vi.mock('../parity/g08-export', async importOriginal => {
+  const real = await importOriginal<typeof import('../parity/g08-export')>();
+  return { ...real, decodeFrames: (file: string, frames: number[], width: number, height: number) => { decoded.push([file, frames.length]); return real.decodeFrames(file, frames, width, height); } };
+});
 
 const T = 300_000, W = 1080, H = 1920;
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
@@ -60,15 +66,15 @@ type Seen = { doc: ProjectDocument; media: Record<string, string>; ranges: [numb
 type Switches = { served: number; replaced: number[] };
 /** The injected exporter: what exportRanges returns for each range, with the oracle-drawn frames in place of the browser's, and the
  *  parity-switches route's counters (one serve, one replacement, unless a case says otherwise). */
-const fake = (seen: Seen[], switches: Switches = { served: 1, replaced: [1] }): G03Exporter => async (doc, media, ranges) => {
+const fake = (seen: Seen[], switches: Switches = { served: 1, replaced: [1] }, fonts: { cjk: number } = { cjk: 1 }): G03Exporter => async (doc, media, ranges) => {
   seen.push({ doc: structuredClone(doc), media, ranges });
   const runs: RangeRun[] = [];
   for (const [a, b] of ranges) runs.push({ range: [a, b], file: await encode(a, b), frames: b - a + 1, size: { width: W, height: H }, codec: 'avc1' });
-  return { runs, switches };
+  return { runs, switches, fonts };
 };
 
 type Folder = { ref: string; calls: string; assets: string; out: string; s4: string };
-const folder = async (name: string, o: { exportFault?: G03ExportFault; fault?: G03Fault } = {}): Promise<Folder> => {
+const folder = async (name: string, o: { exportFault?: G03ExportFault; fault?: G03Fault; exportSteps?: 'ok-then-refused' | 'refused' } = {}): Promise<Folder> => {
   const ref = path.join(root, name), s4 = path.join(root, `${name}-s4.mp4`);
   await writeSyntheticG03(ref, { exportFrames: true, ...o });
   await writeFile(s4, 'S4 stand-in: recorded by --media, never decoded by the fake exporter');
@@ -81,10 +87,10 @@ const store = async (name: string, cjk: boolean) => {
   if (cjk) await writeFile(path.join(dir, 'fonts', 'NotoSansSC-synthetic.otf'), 'not a font: the fake exporter draws no glyphs');
   return dir;
 };
-const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches }) => runG03(f.ref, {
+const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches; fonts?: { cjk: number }; maxDecodeFrames?: number }) => runG03(f.ref, {
   calls: JSON.parse(await readFile(f.calls, 'utf8')), ...G03_FIELDS, frameName: G03_FRAME_NAME, frameTimeUnit: 'frame', output: f.out,
   assets: JSON.parse(await readFile(f.assets, 'utf8')),
-  export: compareExport(f.ref, { frameName: G03_FRAME_NAME, media: { S4: f.s4 }, store: o.store, exporter: fake(o.seen ?? [], o.switches) }) });
+  export: compareExport(f.ref, { frameName: G03_FRAME_NAME, media: { S4: f.s4 }, store: o.store, maxDecodeFrames: o.maxDecodeFrames, exporter: fake(o.seen ?? [], o.switches, o.fonts) }) });
 /** N = 60 × (slot − 1) + k, slot 61 = 3600 + k (tickets T27 Build 4). */
 const frameOf = (name: string) => { const m = new RegExp(G03_FRAME_NAME).exec(name)!; return 60 * (Number(m[1]) - 1) + Number(m[5]); };
 type FrameDiff = { part: string; path: string; slot: number; frame: number; grapheme?: number; check: string; expected: unknown; actual: unknown };
@@ -171,6 +177,41 @@ describe('G-03 --export (T27 slice 3; synthetic stored folder and an injected ex
     expect(report.status).toBe('uncompared');
     expect(report.export?.status).toBe('uncompared');
     expect(JSON.stringify(report.export)).toMatch(/frames\/export/);
+  }, T);
+
+  it('leaves the CJK frames uncompared, never passed, when the store has Noto Sans SC but the export page never fetched it (fix 2, F1)', async () => {
+    const f = await folder('cjk-unserved'), report = await run(f, { store: await store('store-cjk-unserved', true), fonts: { cjk: 0 } });
+    expect(report.status).toBe('uncompared');
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], fontsServed: { cjk: 0 }, skipped: { cjk: { frames: G03_EXPORT.cjk.length } },
+      a15: { frames: G03_EXPORT.latin.length, excluded: G03_EXPORT.emoji.length + G03_EXPORT.cjk.length } });
+    expect(report.export!.skipped!.cjk.notice).toMatch(/Noto Sans SC/);
+    expect((report.export!.rows as { script: string }[]).some(r => r.script === 'cjk')).toBe(false);
+  }, T);
+
+  it('decodes the exported frames in calls of at most maxDecodeFrames frames (fix 2, F6)', async () => {
+    const from = decoded.length, f = await folder('decode-chunks');
+    const report = await run(f, { store: await store('store-decode', true), maxDecodeFrames: 2 });
+    const sizes = decoded.slice(from).filter(([file]) => file.endsWith('.mp4')).map(([, n]) => n);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(2);
+    expect(sizes).toHaveLength(15);
+    expect(sizes.reduce((x, y) => x + y, 0)).toBe(G03_EXPORT.latin.length + G03_EXPORT.emoji.length + G03_EXPORT.cjk.length);
+    expect(report.export).toMatchObject({ status: 'passed', diffs: [] });
+  }, T);
+
+  it('exports the state at the last successful stored exportProject, not at a refused one after it (fix 2, F7(e))', async () => {
+    const f = await folder('export-steps', { exportSteps: 'ok-then-refused' }), report = await run(f, { store: await store('store-export-steps', true) });
+    expect(report.export!.at).toBe(`step ${G03_EXPORT_STEPS.ok} (exportProject)`);
+    expect(report.export).toMatchObject({ status: 'passed', diffs: [] });
+    expect(report.calls.find(s => s.id === G03_EXPORT_STEPS.refused)).toMatchObject({ status: 'uncompared', note: expect.stringMatching(/did not succeed/) });
+  }, T);
+
+  it('leaves the export uncompared, never passed, when every stored exportProject was refused (fix 2, F7(e) rule ii)', async () => {
+    const f = await folder('export-refused', { exportSteps: 'refused' }), seen: Seen[] = [], report = await run(f, { store: await store('store-export-refused', true), seen });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], at: `no successful exportProject step (${G03_EXPORT_STEPS.refused} did not succeed)` });
+    expect(report.export!.uncompared).toMatch(/did not succeed/);
+    expect(seen).toHaveLength(0);
+    expect(report.status).toBe('uncompared');
+    expect(report.calls.find(s => s.id === G03_EXPORT_STEPS.refused)).toMatchObject({ status: 'uncompared', note: expect.stringMatching(/did not succeed/) });
   }, T);
 
   it('refuses --export without --assets, a --media other than S4 and --media without --export, before anything runs', async () => {
