@@ -18,11 +18,13 @@
 // Lane A's rulings of 13 Dec 06:12: a skipped CJK set leaves the export `uncompared`, never passed (runbook l.43), and a Latin fault
 // still fails it (ruling 3); --export needs --assets (the stored S4 asset id → fixture name, as G-18's --assets; ruling 4). Own
 // provisional choices: a missing frames/export/ leaves the export `uncompared`; --media takes S4=<file> only. The report's status
-// maps to cli.ts's exit code (0 passed, 1 failed, 2 uncompared).
+// maps to cli.ts's exit code (0 passed, 1 failed, 2 uncompared). A stored frame that is missing leaves the export `uncompared`, never
+// passed (acceptance l.552; main session, item 132): the stored set is 420 Latin, 400 emoji and 400 CJK frames (l.549), so the synthetic folder
+// passes only on its own counts, given by compareExport's `expected` option.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runG03 } from '../parity/g03';
@@ -87,10 +89,12 @@ const store = async (name: string, cjk: boolean) => {
   if (cjk) await writeFile(path.join(dir, 'fonts', 'NotoSansSC-synthetic.otf'), 'not a font: the fake exporter draws no glyphs');
   return dir;
 };
-const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches; fonts?: { cjk: number }; maxDecodeFrames?: number; exporter?: G03Exporter }) => runG03(f.ref, {
+/** The synthetic folder's own frame counts. `ticketCounts` leaves the option out, so compareExport's own counts (420 / 400 / 400) apply. */
+const OWN = { latin: G03_EXPORT.latin.length, emoji: G03_EXPORT.emoji.length, cjk: G03_EXPORT.cjk.length };
+const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches; fonts?: { cjk: number }; maxDecodeFrames?: number; exporter?: G03Exporter; ticketCounts?: boolean }) => runG03(f.ref, {
   calls: JSON.parse(await readFile(f.calls, 'utf8')), ...G03_FIELDS, frameName: G03_FRAME_NAME, frameTimeUnit: 'frame', output: f.out,
   assets: JSON.parse(await readFile(f.assets, 'utf8')),
-  export: compareExport(f.ref, { frameName: G03_FRAME_NAME, media: { S4: f.s4 }, store: o.store, maxDecodeFrames: o.maxDecodeFrames, exporter: o.exporter ?? fake(o.seen ?? [], o.switches, o.fonts) }) });
+  export: compareExport(f.ref, { frameName: G03_FRAME_NAME, media: { S4: f.s4 }, store: o.store, maxDecodeFrames: o.maxDecodeFrames, exporter: o.exporter ?? fake(o.seen ?? [], o.switches, o.fonts), ...(o.ticketCounts ? {} : { expected: OWN }) }) });
 /** N = 60 × (slot − 1) + k, slot 61 = 3600 + k (tickets T27 Build 4). */
 const frameOf = (name: string) => { const m = new RegExp(G03_FRAME_NAME).exec(name)!; return 60 * (Number(m[1]) - 1) + Number(m[5]); };
 type FrameDiff = { part: string; path: string; slot: number; frame: number; grapheme?: number; check: string; expected: unknown; actual: unknown };
@@ -241,5 +245,42 @@ describe('G-03 --export (T27 slice 3; synthetic stored folder and an injected ex
     expect(report.export).toMatchObject({ fontsServed: { cjk: 0 }, skipped: { cjk: { frames: G03_EXPORT.cjk.length } } });
     expect(report.export!.diffs).toEqual([expect.objectContaining({ part: 'frame', check: 'export', slot: 6, frame: 330, actual: failing })]);
     expect(report.status).toBe('failed');
+  }, T);
+
+  // Fix 4: k30 is never a slot's last stored frame, so taking it away leaves every other frame of the slot comparable.
+  const stored = (f: Folder, name: string) => path.join(f.ref, 'frames', 'export', name);
+
+  it('leaves the export uncompared, never passed, when stored frames are missing, and names each script that is short (fix 4)', async () => {
+    const f = await folder('missing-frames');
+    for (const n of ['slot04-pop-x1-latin-k30.png', 'slot05-pop-x1-emoji-k30.png', ...G03_EXPORT.cjk]) await rm(stored(f, n));
+    const report = await run(f, { store: await store('store-missing-frames', true) });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], uncompared: expect.stringMatching(/latin 11 of 12, emoji 5 of 6, cjk 0 of 6/) });
+    expect(report.status).toBe('uncompared');
+  }, T);
+
+  it('does not count a frame that is stored under two names for a missing one (fix 4)', async () => {
+    const f = await folder('missing-doubled');
+    await copyFile(stored(f, 'slot04-pop-x1-latin-k59.png'), stored(f, 'slot04-pop-x2-latin-k59.png'));
+    await rm(stored(f, 'slot04-pop-x1-latin-k30.png'));
+    const report = await run(f, { store: await store('store-missing-doubled', true) });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], uncompared: expect.stringMatching(/latin 11 of 12/) });
+    expect(report.status).toBe('uncompared');
+  }, T);
+
+  it('still fails a difference in the frames that are there, and names the missing ones beside it (fix 4)', async () => {
+    const f = await folder('missing-fault', { exportFault: 'below-ssim' });
+    await rm(stored(f, 'slot04-pop-x1-latin-k30.png'));
+    const report = await run(f, { store: await store('store-missing-fault', true) });
+    expect(report.export).toMatchObject({ status: 'failed', uncompared: expect.stringMatching(/latin 11 of 12/) });
+    expect(report.export!.diffs).toContainEqual(expect.objectContaining({ part: 'frame', check: 'ssim', slot: G03_EXPORT_FAULTS['below-ssim'].slot, frame: G03_EXPORT_FAULTS['below-ssim'].frame }));
+    expect(report.status).toBe('failed');
+  }, T);
+
+  it('expects the ticket\'s 420 / 400 / 400 frames: a smaller folder passes only on counts given by the option, and the report prints them (fix 4)', async () => {
+    const f = await folder('ticket-counts'), dir = await store('store-ticket-counts', true), report = await run(f, { store: dir, ticketCounts: true });
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], expected: { latin: 420, emoji: 400, cjk: 400, from: 'tickets T27' },
+      uncompared: expect.stringMatching(/latin 12 of 420, emoji 6 of 400, cjk 6 of 400/) });
+    expect(report.status).toBe('uncompared');
+    expect((await run(f, { store: dir })).export).toMatchObject({ status: 'passed', expected: { ...OWN, from: 'the expected option' } });
   }, T);
 });

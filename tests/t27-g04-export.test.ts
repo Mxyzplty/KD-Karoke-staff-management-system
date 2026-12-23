@@ -14,6 +14,8 @@
 //   (exit 1) on the fault; cli.ts maps the status to the exit code.
 // --export needs --frame-name, --frame-time-unit and --assets (ruling 4: the stored S1 and S4 asset ids → fixture names; without
 // --export, --assets stays refused, t06-g04 5c), and --media takes S1=<file> or S4=<file> (own provisional choice).
+// A stored frame that is missing leaves the export `uncompared`, never passed (acceptance l.552; main session, item 132): the stored set is 70
+// frames (Build 3), so the synthetic folder passes only on its own count, given by compareExport's `expected` option.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -65,9 +67,10 @@ const folder = async (name: string, o: { exportFault?: boolean; refusedExport?: 
   return { dir, ...written, assets: path.join(dir, 'assets.json'), out: path.join(root, `${name}-out`), s1, s4 };
 };
 type Folder = Awaited<ReturnType<typeof folder>>;
-const run = async (f: Folder, seen: Seen[] = []) => runG04(f.dir, { calls: f.calls, toolField: f.toolField, inputField: f.inputField, blockBase: f.blockBase, output: f.out,
+/** The synthetic folder's own frame count is given as `expected`; `ticketCount` leaves the option out, so compareExport's own 70 applies. */
+const run = async (f: Folder, seen: Seen[] = [], ticketCount = false) => runG04(f.dir, { calls: f.calls, toolField: f.toolField, inputField: f.inputField, blockBase: f.blockBase, output: f.out,
   assets: JSON.parse(await readFile(f.assets, 'utf8')),
-  export: compareExport(f.dir, { frameName: G04_FRAME_NAME, frameTimeUnit: 'frame', media: { S1: f.s1, S4: f.s4 }, exporter: fake(seen) }) });
+  export: compareExport(f.dir, { frameName: G04_FRAME_NAME, frameTimeUnit: 'frame', media: { S1: f.s1, S4: f.s4 }, exporter: fake(seen), ...(ticketCount ? {} : { expected: G04_EXPORT.frames.length }) }) });
 type Report = Awaited<ReturnType<typeof runG04>>;
 const steps = (r: Report) => r.parts.flatMap(p => p.steps);
 /** Frame f from a stored name (tickets: pair by f). */
@@ -148,5 +151,29 @@ describe('G-04 --export (T27 slice 3; synthetic stored folder and an injected ex
       expect(r.status).toBe(1);
       expect(r.stdout).toBe('');
     }
+  }, T);
+
+  it('leaves the export uncompared, never passed, when a stored frame is missing, and names the count (fix 4)', async () => {
+    const f = await folder('missing-frame');
+    await rm(path.join(f.dir, 'frames', 'export', 'ex-s-ellipse-t10.5s-f315.png'));
+    const report = await run(f);
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], frames: 5, uncompared: expect.stringMatching(/5 of 6/) });
+    expect(report.status).toBe('uncompared');
+  }, T);
+
+  it('still fails a difference in the frames that are there, and names the missing count beside it (fix 4)', async () => {
+    const f = await folder('missing-fault', { exportFault: true });
+    await rm(path.join(f.dir, 'frames', 'export', 'ex-s-ellipse-t10.5s-f315.png'));
+    const report = await run(f);
+    expect(report.export).toMatchObject({ status: 'failed', uncompared: expect.stringMatching(/5 of 6/) });
+    expect(report.export!.diffs).toEqual([expect.objectContaining({ part: 'frame', path: `frames/export/${G04_EXPORT_FAULT.file}.ssim`, frame: G04_EXPORT_FAULT.frame })]);
+    expect(report.status).toBe('failed');
+  }, T);
+
+  it('expects the ticket\'s 70 frames: a smaller folder passes only on a count given by the option, and the report prints it (fix 4)', async () => {
+    const f = await folder('ticket-count'), report = await run(f, [], true);
+    expect(report.export).toMatchObject({ status: 'uncompared', diffs: [], expected: { frames: 70, from: 'tickets T27' }, uncompared: expect.stringMatching(/6 of 70/) });
+    expect(report.status).toBe('uncompared');
+    expect((await run(f)).export).toMatchObject({ status: 'passed', expected: { frames: G04_EXPORT.frames.length, from: 'the expected option' } });
   }, T);
 });
