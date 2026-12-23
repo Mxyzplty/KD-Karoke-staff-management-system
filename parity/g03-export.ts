@@ -28,6 +28,7 @@ import type { Json } from './normalise';
 import { compareFrames, inside } from './runner';
 import { sha256 } from './fixtures';
 import { clusters, decodeFrames, exportRanges, MIN_SSIM, storeFile, videoSize, type RangeRun } from './g08-export';
+import { frameSpan } from './g06-export';
 import { graphemes } from './oracle/text';
 import { exportPlan, fpsOf } from '../apps/web/src/render/model';
 import type { ProjectDocument } from '../apps/web/src/store/model';
@@ -116,7 +117,7 @@ export function browserExporter(o: { port?: number; cjkFont?: string; fonts?: { 
       routed = true;
       return c;
     };
-    try { runs = await exportRanges(doc, media, ranges, out, { port: o.port, title: 'G-03 export', persistent: true }); }
+    try { runs = await exportRanges(doc, media, ranges, out, { port: o.port, title: 'G-03 export', persistent: true, span: frameSpan }); }
     finally { chromium.launchPersistentContext = launch; }
     if (!routed) throw Error('The parity-switches route was not installed on the export browser (no persistent context was launched through @playwright/test chromium); nothing was compared');
     return { runs, switches };
