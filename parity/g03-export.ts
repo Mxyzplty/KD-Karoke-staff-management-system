@@ -39,7 +39,7 @@ export type G03ExportResult = { diffs: G03FrameDiff[]; summary: { [key: string]:
 export type G03Export = (doc: ProjectDocument, at: string, out: string) => Promise<G03ExportResult>;
 export type ParitySwitchProof = { served: number; replaced: number[] };
 /** Exports frames a…b of `doc` per range (exportRanges' contract) and reports the parity-switches route's counters. */
-export type G03Exporter = (doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string) => Promise<{ runs: RangeRun[]; switches: ParitySwitchProof }>;
+export type G03Exporter = (doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string) => Promise<{ runs: RangeRun[]; switches: ParitySwitchProof; fonts: { cjk: number } }>;
 
 export const ALPHA_THRESHOLD = 8 / 255, INK = 8;
 export const TOLERANCES = { positionPx: 1, size: 0.01, alpha: 0.01, offsetPx: 1 };
@@ -47,6 +47,7 @@ const S4_FILE = 'synthetic/S4-black-1080x1920-3s.mp4';
 const CJK_FONT = /NotoSansSC.*\.(ttf|otf|woff2?)$/i;
 /** T05's skip notice (tests/ui/t05-text.spec.ts l.304), word for word. */
 export const CJK_SKIP = 'The CJK font (Noto Sans SC) is not in $CUTFRAME_FIXTURES/fonts, so the CJK render check is skipped; Chinese, Japanese and Korean characters are drawn with the default sans-serif font: the CJK font (Noto Sans SC) could not be loaded. Check the connection.';
+const CJK_UNSERVED = 'The CJK font (Noto Sans SC) is in the fixture store, but the export page never fetched it through the font route, so the CJK frames may be drawn with the fallback font: they are not compared (T27 acceptance l.550: CJK is never compared on the fallback font)';
 const A15_REASON = 'A15\'s SSIM counts the Latin frames only; emoji and CJK frames are compared for timing and motion (G-03 decision 2)';
 type Script = 'latin' | 'emoji' | 'cjk';
 type Stored = { file: string; slot: number; k: number; frame: number; script: Script };
@@ -96,10 +97,10 @@ const SWITCHES_PATH = '/src/text/parity-switches.ts', WEIGHT_FACE = /weightFace\
 const CORS = { 'access-control-allow-origin': '*' };
 /** exportRanges launches its own persistent context and takes no hook, so its launch is wrapped for this one call (as
  *  t16-ot6-export.ts): the routes go on the context before its first page loads, and `routed` proves the wrap reached it. */
-export function browserExporter(o: { port?: number; cjkFont?: string; fonts?: { cjk: number } } = {}): G03Exporter {
+export function browserExporter(o: { port?: number; cjkFont?: string } = {}): G03Exporter {
   return async (doc, media, ranges, out) => {
     const { chromium } = await import('@playwright/test'), launch = chromium.launchPersistentContext;
-    const switches: ParitySwitchProof = { served: 0, replaced: [] };
+    const switches: ParitySwitchProof = { served: 0, replaced: [] }, fonts = { cjk: 0 };
     let routed = false as boolean, runs: RangeRun[];
     chromium.launchPersistentContext = async (...args: Parameters<typeof launch>) => {
       const c = await launch.call(chromium, ...args);
@@ -112,7 +113,7 @@ export function browserExporter(o: { port?: number; cjkFont?: string; fonts?: { 
         const bytes = readFileSync(o.cjkFont);
         // T05's routes (tests/ui/t05-text.spec.ts l.308-309), with t16-store-fonts.ts's CORS header for a font fetched off the page.
         await c.route(/fonts\.googleapis\.com\/css2\?family=Noto\+Sans\+SC/, r => r.fulfill({ contentType: 'text/css', headers: CORS, body: `@font-face{font-family:'Noto Sans SC';font-weight:100 900;src:url(https://fonts.gstatic.com/cjk-fixture) format('truetype');}` }));
-        await c.route(/fonts\.gstatic\.com\/cjk-fixture/, r => { if (o.fonts) o.fonts.cjk++; return r.fulfill({ contentType: 'font/ttf', headers: CORS, body: bytes }); });
+        await c.route(/fonts\.gstatic\.com\/cjk-fixture/, r => { fonts.cjk++; return r.fulfill({ contentType: 'font/ttf', headers: CORS, body: bytes }); });
       }
       routed = true;
       return c;
@@ -120,7 +121,7 @@ export function browserExporter(o: { port?: number; cjkFont?: string; fonts?: { 
     try { runs = await exportRanges(doc, media, ranges, out, { port: o.port, title: 'G-03 export', persistent: true, span: frameSpan }); }
     finally { chromium.launchPersistentContext = launch; }
     if (!routed) throw Error('The parity-switches route was not installed on the export browser (no persistent context was launched through @playwright/test chromium); nothing was compared');
-    return { runs, switches };
+    return { runs, switches, fonts };
   };
 }
 
@@ -171,21 +172,24 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
       files[name] = s.file; mediaRows.push({ name, ...s, check: 'fixture manifest (size and SHA-256)' });
     }
     summary.media = mediaRows;
-    const fonts = { cjk: 0 }, exporter = o.exporter ?? browserExporter({ port: o.port, cjkFont: cjkName ? path.join(fontsDir!, cjkName) : undefined, fonts });
-    const ranges = clusters(inPlan.map(s => s.frame)), { runs, switches } = ranges.length ? await exporter(placed.doc, files, ranges, out) : { runs: [] as RangeRun[], switches: { served: 0, replaced: [] } };
+    const exporter = o.exporter ?? browserExporter({ port: o.port, cjkFont: cjkName ? path.join(fontsDir!, cjkName) : undefined });
+    const ranges = clusters(inPlan.map(s => s.frame)), { runs, switches, fonts } = ranges.length ? await exporter(placed.doc, files, ranges, out) : { runs: [] as RangeRun[], switches: { served: 0, replaced: [] }, fonts: { cjk: 0 } };
     summary.parity = { ...summary.parity, served: switches.served, replaced: switches.replaced };
-    if (!o.exporter) summary.fontsServed = fonts;
+    summary.fontsServed = fonts;
     summary.ranges = runs.map(r => ({ range: r.range, file: r.file ?? null, error: r.error ?? null }));
     if (ranges.length && !(switches.served >= 1 && switches.replaced.length === switches.served && switches.replaced.every(n => n === 1)))
       return { diffs: [], summary, uncompared: `The parity-switches route proof failed (served ${switches.served}, replacements per body [${switches.replaced.join(', ')}]; want at least one serve and exactly one weightFace replacement in each): the page may not have run under weightFace 'keep', so no frame is compared` };
+    const unserved = !skipCjk && inPlan.some(s => s.script === 'cjk') && fonts.cjk === 0;
+    if (unserved) { summary.skipped = { cjk: { frames: summary.frames.cjk, notice: CJK_UNSERVED } }; open.push(CJK_UNSERVED); }
 
     const { width: W, height: H } = doc.size ?? { width: 1080, height: 1920 }, rows: { [key: string]: Json }[] = [];
     type Side = { bands: Band[]; n: number; ok: boolean };
     const seen = new Map<string, { s: Stored; theirs: Side; ours: Side }>(), latinSsim: number[] = [];
     for (const run of runs) {
-      const [a, b] = run.range, want = inPlan.filter(s => s.frame >= a && s.frame <= b);
+      const [a, b] = run.range, want = inPlan.filter(s => s.frame >= a && s.frame <= b && !(unserved && s.script === 'cjk'));
       if (run.error !== undefined || !run.file) { for (const s of want) diff(s, 'export', 'an exported frame', run.error ?? null, undefined, `the export of frames ${a}-${b} failed`); continue; }
       if (run.frames !== b - a + 1) throw Error(`The export of frames ${a}-${b} has ${run.frames} frames`);
+      if (!want.length) continue;
       const exported = decodeFrames(run.file, want.map(s => s.frame - a), W, H);
       for (const s of want) {
         const png = path.join(folder, s.file), size = videoSize(png), n = graphemesAt(doc, s.frame * 1000 / fps);
@@ -227,7 +231,7 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
       });
     }
     const compared = (sc: Script) => rows.filter(r => r.script === sc).length;
-    summary.a15 = { frames: latinSsim.length, excluded: compared('emoji') + compared('cjk') + (skipCjk ? summary.frames.cjk : 0), minSsim: latinSsim.length ? Math.min(...latinSsim) : null, reason: A15_REASON };
+    summary.a15 = { frames: latinSsim.length, excluded: compared('emoji') + compared('cjk') + (skipCjk || unserved ? summary.frames.cjk : 0), minSsim: latinSsim.length ? Math.min(...latinSsim) : null, reason: A15_REASON };
     summary.rows = rows;
     return { diffs, summary, ...(open.length ? { uncompared: open.join(' | ') } : {}) };
   };
