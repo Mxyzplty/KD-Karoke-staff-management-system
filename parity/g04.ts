@@ -125,6 +125,8 @@ const READS = new Set(['context', 'viewItemDetails']);
 const SCHEMAS = new Set(HELPER_TOOLS.map(t => t.name));
 const MASKS = 'not replayed: G-04 mask steps are compared by T12';
 const OWNERS: Record<string, string> = { captureFrame: 'this replay does not compare the frames (their naming and plan.json are not documented)' };
+const EXPORT_OK = 'the state here is exported by Cutframe and compared with the stored export frames (report.export; the last successful exportProject step wins)';
+const EXPORT_NOT_OK = 'a stored exportProject that did not succeed: not the exported state (report.export takes the last successful exportProject step; with none, the export is not compared)';
 export async function runG04(referenceDir: string, o: G04Options) {
   if (!o.toolField || !o.inputField) throw Error('--tool-field and --input-field are required (the stored record schema is not documented)');
   const stored = await loadStored(referenceDir, o.blockBase);
@@ -133,6 +135,7 @@ export async function runG04(referenceDir: string, o: G04Options) {
   await mkdir(out, { recursive: true });
   const parts: { steps: StepReport[]; ids: Record<string, string> }[] = [];
   let n = 0, exported: { doc: ProjectDocument; at: string } | undefined, last: ProjectDocument | undefined, ex: (G04ExportResult & { at: string }) | undefined;
+  const refusedExports: string[] = [];
   const media = o.assets ? exportAssets(o.assets) : {};
   setIdSource(() => String(++n).padStart(6, '0'));
   try {
@@ -166,7 +169,7 @@ export async function runG04(referenceDir: string, o: G04Options) {
           report.status = 'uncompared'; report.note = `applied for the export, not compared: G-04 mask steps are compared by T12 (Cutframe: ${ours.success === true ? 'success' : String(ours.code ?? 'refused')})`; continue;
         }
         if (!read && /mask/i.test(tool)) { report.status = 'uncompared'; report.note = MASKS; continue; }
-        if (tool === 'exportProject' && o.export) { exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; report.status = 'uncompared'; report.note = 'the state here is exported by Cutframe and compared with the stored export frames (report.export; the last exportProject step wins)'; continue; }
+        if (tool === 'exportProject' && o.export) { const ok = typeof step === 'string' && callResult(stored.blocks(id))?.success === true; if (ok) exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; else refusedExports.push(id); report.status = 'uncompared'; report.note = ok ? EXPORT_OK : EXPORT_NOT_OK; continue; }
         if (!read && !TOOLS[tool]) { report.status = 'uncompared'; report.note = `not replayed: '${tool}' is not a direct-call tool; ${OWNERS[tool] ?? 'its owning ticket compares it'}`; continue; }
         const own = typeof step === 'string' ? stored.blocks(id) : undefined;
         let deferred: Diff[] | undefined;
@@ -202,8 +205,8 @@ export async function runG04(referenceDir: string, o: G04Options) {
     }
   } finally { setIdSource(null); }
   if (o.export) {
-    const x = exported ?? { doc: structuredClone(last ?? createEditor().doc), at: 'the end of the last part (no exportProject step)' };
-    ex = { at: x.at, ...await o.export(x.doc, x.at, out) };
+    if (!exported && refusedExports.length) { const at = `no successful exportProject step (${refusedExports.join(', ')} did not succeed)`; ex = { at, diffs: [], summary: { at }, uncompared: `${at}: no exported state is known, so the export is not compared (fail closed: uncompared, never passed)` }; }
+    else { const x = exported ?? { doc: structuredClone(last ?? createEditor().doc), at: 'the end of the last part (no exportProject step)' }; ex = { at: x.at, ...await o.export(x.doc, x.at, out) }; }
   }
   const all = parts.flatMap(p => p.steps), count = (s: StepReport['status']) => all.filter(x => x.status === s).length;
   const passed = count('passed'), failed = count('failed'), deferred = count('deferred'), uncompared = count('uncompared');

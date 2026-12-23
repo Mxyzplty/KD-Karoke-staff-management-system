@@ -140,6 +140,8 @@ function compareRead(tool: string, blocks: string[], args: Json, doc: ProjectDoc
 }
 
 // ---- Replay.
+const EXPORT_OK = 'the state here is exported by Cutframe and compared with the stored export frames (report.export; the last successful exportProject step wins)';
+const EXPORT_NOT_OK = 'a stored exportProject that did not succeed: not the exported state (report.export takes the last successful exportProject step; with none, the export is not compared)';
 export async function runG03(referenceDir: string, o: G03Options) {
   if (!o.toolField || !o.inputField) throw Error('--tool-field and --input-field are required (the G-03 folder: --tool-field tool --input-field input, RC 5.10)');
   const frameMapping = g03FrameMapping(o.frameName, o.frameTimeUnit), order = g03Order(o.calls);
@@ -152,6 +154,7 @@ export async function runG03(referenceDir: string, o: G03Options) {
   const e = createEditor(undefined, o.assets ? s4Assets(o.assets) : {}), map = new IdMap(), known = new Set<string>();
   const remember = () => [...e.doc.tracks, ...e.doc.items].forEach(x => known.add(String(x.id)));
   let n = 0, opened = false, exported: { doc: ProjectDocument; at: string } | undefined, ex: (G03ExportResult & { at: string }) | undefined;
+  const refusedExports: string[] = [];
   const face = PARITY.weightFace;
   PARITY.weightFace = 'keep';
   try {
@@ -173,7 +176,7 @@ export async function runG03(referenceDir: string, o: G03Options) {
       steps.push(step);
       const overview = tool === 'getAgentOverview';
       if (overview && opened) { step.note = 'not replayed: getAgentOverview after the first replayed call needs the open project and its store (template state, memory, project rows; T23), which the direct-call harness does not have; only its refusal before a project opens is replayed'; continue; }
-      if (tool === 'exportProject' && o.export) { exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; step.note = 'the state here is exported by Cutframe and compared with the stored export frames (report.export; the last exportProject step wins)'; continue; }
+      if (tool === 'exportProject' && o.export) { const ok = hasOutcome(r) && callResult(stored.blocks(id))?.success === true; if (ok) exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; else refusedExports.push(id); step.note = ok ? EXPORT_OK : EXPORT_NOT_OK; continue; }
       if (!TOOLS[tool] && !READS.has(tool) && !overview) { step.note = `not replayed: '${tool}' has no direct-call route (its adapter is later T27 work)`; continue; }
       const args = map.input(input) as RecordData;
       step.replayed = true;
@@ -201,8 +204,8 @@ export async function runG03(referenceDir: string, o: G03Options) {
     }
   } finally { setIdSource(null); }
   if (o.export) {
-    const x = exported ?? { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)' };
-    ex = { at: x.at, ...await o.export(x.doc, x.at, out) };
+    if (!exported && refusedExports.length) { const at = `no successful exportProject step (${refusedExports.join(', ')} did not succeed)`; ex = { at, diffs: [], summary: { at }, uncompared: `${at}: no exported state is known, so the export is not compared (fail closed: uncompared, never passed)` }; }
+    else { const x = exported ?? { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)' }; ex = { at: x.at, ...await o.export(x.doc, x.at, out) }; }
   }
   } finally { PARITY.weightFace = face; }
   const count = (s: StepReport['status']) => steps.filter(x => x.status === s).length;
