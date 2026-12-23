@@ -86,6 +86,8 @@ test('F8 every accepted image and video extension really ingests: probe + thumbn
     const a = all[name], facts = expectedFacts(media(name)); expect.soft(a?.status, name).toBe('ready'); expect.soft(a?.steps?.thumbnails, name).toBe('complete');
     expect.soft(a?.media?.video && [a.media.video.displayWidth, a.media.video.displayHeight], name).toEqual([facts.video.displayWidth, facts.video.displayHeight]);
     expect.soft(a?.poster, name).toBeTruthy();
+    // T14 audit F-13: a failed proxy leaves the asset ready with ENCODE_FAILED or EXTRACTION_FAILED, so check the code and the proxy itself.
+    expect.soft(a?.code, `${name} last_error_code`).toBeNull(); expect.soft(a?.proxy, `${name} proxy`).toBeTruthy();
   }
 });
 test('F10 + F14 both photo keys can be added through the panel; the cost/limit line stays at every point of use', async ({ page }) => {

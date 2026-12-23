@@ -141,6 +141,38 @@ test('missing original: Library shows Missing; relink with different bytes → W
   await page.getByRole('button', { name: 'Relink undated.mp4' }).click(); await expect(notices(page)).toContainText('linked to its original again');
   await expect(page.locator('.badge.status').filter({ hasText: 'Missing' })).toHaveCount(0);
 });
+// T14 audit F-11: a Library relink prepares the asset again when it is not ready.
+const assetState = (page: Page) => page.evaluate(async () => { const p = '/src/store/database.ts'; const { projectStore } = await import(p); const [a] = (await projectStore.library()).assets; const r = a && await projectStore.row('preparations', a.id); return { status: a?.processing_status, code: a?.last_error_code, attemptId: r?.attemptId, phase: r?.phase }; });
+/** Uploads undated.mp4, waits until it is ready, then removes its original from OPFS. */
+async function readyThenOriginalGone(page: Page) {
+  await page.goto('/assets'); await page.getByLabel('Upload media').setInputFiles(media('undated.mp4'));
+  await expect.poll(() => assetState(page), { timeout: 60_000 }).toMatchObject({ status: 'ready', code: null, phase: 'finished' });
+  await page.evaluate(async () => { const p = '/src/store/database.ts'; const { projectStore } = await import(p); const [a] = (await projectStore.library()).assets; const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('cutframe')).getDirectoryHandle('media'); await dir.removeEntry(a.id); });
+}
+/** Opens the Assets tab afresh (no page load, so no automatic resume runs) and relinks the original. */
+async function relinkUndated(page: Page) {
+  await page.getByRole('tab', { name: 'Templates', exact: true }).click(); await page.getByRole('tab', { name: 'Assets', exact: true }).click();
+  await expect(page.locator('.badge.status')).toContainText('Missing');
+  page.once('filechooser', chooser => void chooser.setFiles(media('undated.mp4')));
+  await page.getByRole('button', { name: 'Relink undated.mp4' }).click(); await expect(notices(page)).toContainText('linked to its original again');
+}
+test('F-11: relinking an asset whose preparation failed with OBJECT_MISSING prepares it again, without Retry', async ({ page }) => {
+  test.setTimeout(120_000);
+  await readyThenOriginalGone(page);
+  const outcome = await page.evaluate(async () => { const p = '/src/store/database.ts', m = '/src/media/prepare.ts'; const { projectStore } = await import(p), { prepareAsset } = await import(m); const [a] = (await projectStore.library()).assets; return prepareAsset(projectStore, a.id, { manual: true }); });
+  expect(outcome).toBe('failed'); const failed = await assetState(page); expect(failed).toMatchObject({ status: 'failed', code: 'OBJECT_MISSING', phase: 'failed' });
+  await relinkUndated(page);
+  await expect.poll(() => assetState(page), { timeout: 30_000 }).toMatchObject({ status: 'ready', code: null, phase: 'finished' });
+  expect((await assetState(page)).attemptId).not.toBe(failed.attemptId);
+  await expect(page.locator('.badge.status')).toHaveCount(0);
+});
+test('F-11: relinking a ready asset starts no new preparation', async ({ page }) => {
+  test.setTimeout(120_000);
+  await readyThenOriginalGone(page); const before = await assetState(page);
+  await relinkUndated(page); await expect(page.locator('.badge.status')).toHaveCount(0);
+  await page.waitForTimeout(1500); // a new attempt replaces the preparations row's attemptId as soon as it is claimed
+  expect(await assetState(page)).toEqual({ ...before, status: 'ready', code: null, phase: 'finished' });
+});
 test('references: the same file twice is reused by hash (also after delete); "N saved" chip in the wizard; attach at Create; no-provider analysis state', async ({ page }) => {
   const id = await openProject(page); await page.getByRole('tab', { name: 'Reference', exact: true }).click();
   const input = page.getByLabel('Upload a reference video');

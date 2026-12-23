@@ -69,6 +69,22 @@ test.describe('selection, handles, preset menu, delete (§45.5, §46.10)', () =>
     const k2 = (await keyframes(page)).find(k => k.id === 'k2'); expect(k2.easing).toBe('easeIn'); expect(k2.outHandle).toBeUndefined();
     expect(await undoLabels(page)).toEqual(['Edit items']);
   });
+  test('W3: Opacity 0 % / 100 % lists "Opacity 2" and each of the 7 presets stores its own name (T04 ticket l.70, W3-CC-02)', async ({ page }) => {
+    await open(page, opacityDoc({ properties: { opacity: prop(1, [kf('k1', 0, 0), kf('k2', 4000, 1)]) } })); const d = dialog(page, 'Opacity Graph Editor');
+    await expect(d.getByRole('group', { name: 'PROPERTIES' }).getByRole('button')).toHaveText(['Opacity 2']);
+    await keyBtn(d, 'Opacity keyframe at 0.00s').click();
+    // Linear is last: the keyframe starts linear, so its click changes something only after another preset.
+    for (const [label, name] of [['Ease In', 'easeIn'], ['Ease Out', 'easeOut'], ['Ease In/Out', 'easeInOut'], ['Cubic In', 'easeInCubic'], ['Cubic Out', 'easeOutCubic'], ['Cubic In/Out', 'easeInOutCubic'], ['Linear', 'linear']]) {
+      await d.getByRole('button', { name: 'Easing Preset' }).click(); const menu = page.getByRole('menu', { name: 'Easing Preset' });
+      await menu.getByRole('menuitemradio', { name: label, exact: true }).or(menu.getByRole('menuitem', { name: label, exact: true })).click();
+      expect((await keyframes(page)).map(k => [k.id, k.easing]), label).toEqual([['k1', name], ['k2', 'linear']]);
+    }
+  });
+  test('W6: no previous / next keyframe control in the graph dialog of a clip with keyframes (T04 ticket l.70, §46.10)', async ({ page }) => {
+    await open(page); const d = dialog(page, 'Opacity Graph Editor'); await keyBtn(d, 'Opacity keyframe at 2.00s').click(); await expect(d.getByRole('button', { name: 'Easing Preset' })).toBeEnabled();
+    const names = await d.locator('button, a, input, select, [role="button"]').evaluateAll(els => els.map(e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.textContent].filter(Boolean).join(' | ')));
+    expect(names.some(n => n.includes('Opacity keyframe at 2.00s'))).toBe(true); expect(names.filter(n => /\b(prev|previous|next)\b/i.test(n))).toEqual([]);
+  });
   test('Add Bezier stores {type:"bezier", points:[0.42,0,0.58,1]}; the button then reads "Bezier" and is disabled', async ({ page }) => {
     await open(page); const d = dialog(page, 'Opacity Graph Editor'); await keyBtn(d, 'Opacity keyframe at 2.00s').click(); await d.getByRole('button', { name: 'Add Bezier' }).click();
     expect((await last(page)).intent).toMatchObject({ type: 'editKeyframe', patch: { easing: { type: 'bezier', points: [0.42, 0, 0.58, 1] } } });

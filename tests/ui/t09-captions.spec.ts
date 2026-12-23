@@ -5,7 +5,7 @@
 // checks open a document that already holds a caption item. Oracle = the written spec and the selector list the implementer published,
 // never the product code. Generation-driven checks (default look, source buttons) are in the last describe block.
 import { test, expect, type Page } from '@playwright/test';
-import { addAsset, clip, intents, openEditor, skipTour, watchIntents } from './t02-support';
+import { addAsset, clip, intents, openEditor, skipTour, viewState, watchIntents } from './t02-support';
 import { liveDoc, undoLabels } from './t03-support';
 import { panel, runtimeCall, section, sliderIn, typeValue, valueNow } from './t04-support';
 import { positiveOpenSans } from './t09-font-delivery';
@@ -211,6 +211,10 @@ test.describe('Caption inspector', () => {
     await radios.nth(1).click();
     await expect(radios.nth(1)).toHaveAttribute('aria-checked', 'true');
     await expect(body.getByRole('button', { name: /^Highlight colour:/ })).toBeVisible();
+    // T09 F-B: with renderConfig {} the inspector shows the fallback, which must be the colour the caption draws (captions/render.ts:22,
+    // #FFD700); Xapp uses #FFD700 for both the render and the inspector (findings :191, corrected 22 Oct). #FFE600 is only the gallery
+    // thumbnail and Karaoke Pop's stored value.
+    await expect(body.getByRole('button', { name: /^Highlight colour:/ }), 'inspector highlight fallback = render fallback #FFD700 (captions/render.ts:22; Xapp code-level findings :191)').toHaveAccessibleName('Highlight colour: #FFD700');
     expect((await cap(page)).details.renderMode).toBe('highlight');
   });
 
@@ -282,28 +286,53 @@ async function seedTranscript(page: Page, assetId: string, words: [string, numbe
       transcript: { language: 'en', languages: ['en'], total_duration: 8, segments: [{ id: 0, start: words[0][1], end: words[words.length - 1][2], text: words.map(w => w[0]).join(' '), speaker: 0, words: words.map(([word, start, end]) => ({ word, start, end })) }] } });
   }, { assetId, words, music });
 }
-async function genDoc(page: Page, opts: { voiceover?: boolean; music?: boolean; positiveFontDelivery?: boolean } = {}) {
+/** `words` replaces the transcript of the source clip `src`. `second` adds a clip `src2` (6-8 s, same track, same kind, own asset and words). */
+async function genDoc(page: Page, opts: { voiceover?: boolean; music?: boolean; positiveFontDelivery?: boolean; words?: [string, number, number][]; second?: boolean } = {}) {
   if (opts.positiveFontDelivery !== false) await positiveOpenSans(page);
   const tracks = [track('a1', 'A1', 'audio'), track('v1', 'V1', 'video'), track('c1', 'C1', 'caption')];
   const base = { schemaVersion: 4, rev: 0, groups: {}, duration: 8000, fps: 30, size: { width: 1080, height: 1920 }, background: { type: 'color', value: 'transparent' }, transitions: [], markers: [],
     tracks, layerOrder: tracks.map(t => ({ type: 'track', id: t.id })), items: [] as any[] };
   const id = await openEditor(page, base);
-  const assetId = await addAsset(page, id, 'speech.png', { sound: true });
-  await page.evaluate(async ({ assetId, voiceover }) => {
-    const sp = '/src/store/database.ts'; const { projectStore } = await import(sp);
-    await projectStore.updateAsset(assetId, (a: any) => ({ ...a, type: voiceover ? 'audio' : 'video', durationMs: 8000 }));
-  }, { assetId, voiceover: !!opts.voiceover });
-  await seedTranscript(page, assetId, [['hello', 0.2, 0.6], ['brave', 1, 1.4], ['world', 2, 2.4]], opts.music);
-  await page.evaluate(async ({ id, assetId, voiceover }) => {
+  const source = async (name: string, words: [string, number, number][]) => {
+    const assetId = await addAsset(page, id, name, { sound: true });
+    await page.evaluate(async ({ assetId, voiceover }) => {
+      const sp = '/src/store/database.ts'; const { projectStore } = await import(sp);
+      await projectStore.updateAsset(assetId, (a: any) => ({ ...a, type: voiceover ? 'audio' : 'video', durationMs: 8000 }));
+    }, { assetId, voiceover: !!opts.voiceover });
+    await seedTranscript(page, assetId, words, opts.music);
+    return assetId;
+  };
+  const assetId = await source('speech.png', opts.words ?? [['hello', 0.2, 0.6], ['brave', 1, 1.4], ['world', 2, 2.4]]);
+  const clips = [{ clipId: 'src', assetId, from: 0, to: 6000 }];
+  if (opts.second) clips.push({ clipId: 'src2', assetId: await source('second.png', [['second', 0.2, 0.6], ['clip', 1, 1.4]]), from: 6000, to: 8000 });
+  await page.evaluate(async ({ id, clips, voiceover }) => {
     const sp = '/src/store/database.ts'; const { projectStore } = await import(sp); const { document } = await projectStore.read(id);
-    document.items = [{ id: 'src', type: voiceover ? 'audio' : 'video', trackId: voiceover ? 'a1' : 'v1', display: { from: 0, to: 6000 }, trim: { from: 0, to: 6000 }, sourceDuration: 8000, playbackRate: 1,
-      masks: [], effects: [], details: { name: 'src' }, properties: {}, metadata: voiceover ? { assetId, isVoiceover: true } : { assetId } }];
+    document.items = clips.map(({ clipId, assetId, from, to }) => ({ id: clipId, type: voiceover ? 'audio' : 'video', trackId: voiceover ? 'a1' : 'v1', display: { from, to }, trim: { from: 0, to: to - from }, sourceDuration: 8000, playbackRate: 1,
+      masks: [], effects: [], details: { name: clipId }, properties: {}, metadata: voiceover ? { assetId, isVoiceover: true } : { assetId } }));
     await projectStore.save(id, document, document.rev);
-  }, { id, assetId, voiceover: !!opts.voiceover });
+  }, { id, clips, voiceover: !!opts.voiceover });
   await page.goto(`/project/${id}`); await expect(page.getByRole('status')).toHaveText('Saved locally');
   return { id, assetId };
 }
 const captionsIn = async (page: Page) => (await liveDoc(page)).items.filter((i: any) => i.type === 'caption');
+/** Each caption as [display, text], to compare two runs. */
+const captionRows = async (page: Page) => (await captionsIn(page)).map((c: any) => [c.display, c.details.text]);
+/** Clicks Generate and waits until that run is on the undo stack: a caption count alone is already met by an earlier run. */
+async function generateAndLand(page: Page) {
+  const runs = async () => (await undoLabels(page)).filter(l => l === 'Add captions').length, before = await runs();
+  await tool(page).locator('.caption-generate').click();
+  await expect.poll(runs, { timeout: 20000 }).toBe(before + 1);
+}
+
+const selected = (page: Page) => viewState(page, v => v.selection as string[]);
+/** TC-5, after a run with nothing selected: undoes that run, so the next one starts without captions. A run keeps the captions of the
+ *  clips it does not cover, so on top of the first run a narrowed second run would still show both clips' captions. Then selects only `src`. */
+async function undoRunAndSelectSrc(page: Page) {
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await captionsIn(page)).length).toBe(0);
+  await clip(page, 'src').click(); await openTool(page, 'Captions');
+  expect(await selected(page)).toEqual(['src']);
+}
 
 test.describe('Generation (seeded transcript)', () => {
   test('M4 empty UI correction removes visible captions atomically and persists the exclusion/correction through reopen', async ({ page }) => {
@@ -351,6 +380,50 @@ test.describe('Generation (seeded transcript)', () => {
     await expect(page.getByRole('status')).toHaveText('Saved locally', { timeout: 15000 });
     await page.goto(`/project/${id}`); await expect(page.getByRole('status')).toHaveText('Saved locally');
     expect((await captionsIn(page))[0]).toEqual(c);
+  });
+
+  // T09 F-C: the inspector of a default generated caption (findings part 3 :387, Caption row of §46.6, W3-ED-10; values :193 / :224).
+  // Xapp's X 198 comes from a 684 px box for "This is pretty freaky." (x = round((1080 − width) ÷ 2), :193); this describe's transcript is
+  // "hello brave world", so X is checked against the stored width with that formula, not against the literal 198.
+  test('F-C the inspector of a default generated caption: Transform 100 / 0 / X centred / 1344, Basic 100 / Normal, Word behavior Default, Font Stroke #000000 / 3, Font Shadow #000000 / 0 / 0 / 0', async ({ page }) => {
+    await genDoc(page); await openTool(page, 'Captions');
+    await tool(page).locator('.caption-generate').click();
+    await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
+    const c = (await captionsIn(page))[0], width = val(c, 'width');
+    await pickCap(page, c.id);
+    const transform = await section(page, 'Transform');
+    for (const [name, want] of [['Scale', 100], ['Rotation', 0], ['X', Math.round((1080 - width) / 2)], ['Y', 1344]] as const)
+      expect(await valueNow(transform, name), `Transform ${name} (stored width ${width})`).toBe(want);
+    const basic = await section(page, 'Basic');
+    expect(await valueNow(basic, 'Opacity')).toBe(100);
+    await expect(basic.getByLabel('Blend Mode', { exact: true }).locator('option:checked')).toHaveText('Normal');
+    await expect((await section(page, 'Word behavior')).getByRole('radiogroup', { name: 'Word behavior' }).getByRole('radio', { name: 'Default', exact: true })).toHaveAttribute('aria-checked', 'true');
+    const stroke = await section(page, 'Font Stroke');
+    await expect(stroke.getByRole('button', { name: /colour:/ })).toHaveAccessibleName('Stroke colour: #000000');
+    expect(await valueNow(stroke, 'Size'), 'Font Stroke Size (findings part 3 :387)').toBe(3);
+    const shadow = await section(page, 'Font Shadow');
+    await expect(shadow.getByRole('button', { name: /colour:/ })).toHaveAccessibleName('Shadow colour: #000000');
+    for (const name of ['X', 'Y', 'Blur']) expect(await valueNow(shadow, name), `Font Shadow ${name}`).toBe(0);
+    // T09 N1: Text → Styles of the same W3-ED-10 read (findings part 3 l.387; :193 lists Size 65 first). Font, Weight, Align and Case have
+    // no locator in this file yet, so only Size, Color and Fill are checked here.
+    const text = await section(page, 'Text');
+    await expect(text.getByLabel('Font size'), 'Text Size 65 (findings part 3 l.387)').toHaveValue('65');
+    await expect(text.getByRole('button', { name: /^Text colour:/ }), 'Text Color #FFFFFF (findings part 3 l.387)').toHaveAccessibleName('Text colour: #FFFFFF');
+    await expect(text.getByRole('button', { name: /^Fill colour:/ }), 'Text Fill transparent (findings part 3 l.387)').toHaveAccessibleName('Fill colour: transparent');
+  });
+
+  // T09 F-C, the width: the F-C test above takes X from our own stored width, so a wrong width moves both sides. Here the box is Xapp's stored
+  // one (findings part 3 :193, CAP-P14 :224): 684 x 128 at x 198, width and height ±2 px; x = round((1080 - width) / 2), so ±1. The words
+  // and their times are clip 1's (W3-RF-05, :216).
+  test('F-C (CAP-P14) a default generation of "This is pretty freaky." stores a box of 684 x 128 at x 198', async ({ page }) => {
+    await genDoc(page, { words: [['This', 2.96, 3.12], ['is', 3.18, 3.48], ['pretty', 3.48, 3.88], ['freaky.', 3.88, 4.34]] }); await openTool(page, 'Captions');
+    await generateAndLand(page);
+    const list = await captionsIn(page); expect(list.map((c: any) => c.details.text)).toEqual(['This is pretty freaky.']);
+    const c = list[0], [width, height, x] = ['width', 'height', 'positionX'].map(k => val(c, k) as number), box = `stored box ${width} x ${height} at x ${x}`;
+    expect([c.details.fontFamily, val(c, 'fontSize')]).toEqual(['OpenSans-Regular', 65]);
+    expect.soft(Math.abs(width - 684), `width 684 ±2: ${box}`).toBeLessThanOrEqual(2);
+    expect.soft(Math.abs(height - 128), `height 128 ±2: ${box}`).toBeLessThanOrEqual(2);
+    expect.soft(Math.abs(x - 198), `x 198 ±1: ${box}`).toBeLessThanOrEqual(1);
   });
 
   test('M6 panel template settings win despite conflicting manual limits and switches', async ({ page }) => {
@@ -495,9 +568,12 @@ test.describe('Generation (seeded transcript)', () => {
     await tool(page).locator('.caption-generate').click();
     await page.waitForTimeout(1500);
     expect((await captionsIn(page)).length).toBe(0);
-    await radios.nth(1).click();                                                       // Video only
-    await tool(page).locator('.caption-generate').click();
-    await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
+    const rows: Record<string, unknown[]> = {};
+    for (const [n, name] of [[0, 'Speech'], [1, 'Video only'], [4, 'Everything']] as const) {
+      await radios.nth(n).click(); await generateAndLand(page); rows[name] = await captionRows(page);
+    }
+    expect(rows.Speech.length).toBeGreaterThan(0);
+    expect(rows['Video only']).toEqual(rows.Speech); expect(rows.Everything).toEqual(rows.Speech);
   });
 
   test('TC-4 (CAP-P04): a voice-over clip is captioned only by the Voiceover button — Speech, Video only and Everything skip it', async ({ page }) => {
@@ -525,28 +601,26 @@ test.describe('Generation (seeded transcript)', () => {
     await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
   });
 
-  test('TC-5 (CAP-P04 e): nothing selected and the source clip selected give the same captions', async ({ page }) => {
-    await genDoc(page); await openTool(page, 'Captions');
-    await tool(page).locator('.caption-generate').click();
-    await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
-    const none = (await captionsIn(page)).map((c: any) => [c.display, c.details.text]);
-    await clip(page, 'src').click(); await openTool(page, 'Captions');
-    await tool(page).locator('.caption-generate').click();
-    await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
-    expect((await captionsIn(page)).map((c: any) => [c.display, c.details.text])).toEqual(none);
+  test('TC-5 (CAP-P04 e): nothing selected and one of two source clips selected give the same captions, of both clips', async ({ page }) => {
+    await genDoc(page, { second: true }); await openTool(page, 'Captions');
+    expect(await selected(page)).toEqual([]);
+    await generateAndLand(page);
+    const none = await captionRows(page); expect(none.map((r: any) => r[1])).toEqual(['hello brave world', 'second clip']);
+    await undoRunAndSelectSrc(page);
+    await generateAndLand(page);
+    expect(await captionRows(page)).toEqual(none);
   });
 
-  test('TC-5 (CAP-P04 e): with the voice-over clip SELECTED the Voiceover button gives the same captions as with nothing selected', async ({ page }) => {
-    await genDoc(page, { voiceover: true }); await openTool(page, 'Captions');
+  test('TC-5 (CAP-P04 e): with one of two voice-over clips SELECTED the Voiceover button gives the same captions as with nothing selected, of both clips', async ({ page }) => {
+    await genDoc(page, { voiceover: true, second: true }); await openTool(page, 'Captions');
     await tool(page).getByRole('radiogroup', { name: 'Caption source' }).getByRole('radio').nth(2).click();   // Voiceover
-    await tool(page).locator('.caption-generate').click();
-    await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
-    const none = (await captionsIn(page)).map((c: any) => [c.display, c.details.text]);
-    await clip(page, 'src').click(); await openTool(page, 'Captions');                                         // select the voice-over clip itself
+    expect(await selected(page)).toEqual([]);
+    await generateAndLand(page);
+    const none = await captionRows(page); expect(none.map((r: any) => r[1])).toEqual(['hello brave world', 'second clip']);
+    await undoRunAndSelectSrc(page);
     await tool(page).getByRole('radiogroup', { name: 'Caption source' }).getByRole('radio').nth(2).click();   // the panel remounts on reopen with Speech checked again
-    await tool(page).locator('.caption-generate').click();
-    await expect.poll(async () => (await captionsIn(page)).length, { timeout: 20000 }).toBeGreaterThan(0);
-    expect((await captionsIn(page)).map((c: any) => [c.display, c.details.text])).toEqual(none);
+    await generateAndLand(page);
+    expect(await captionRows(page)).toEqual(none);
   });
 
   // TC-3 letter-spacing half. The inspector has no letter-spacing CONTROL (OQ-letterspacing, not tested here); the value is reachable through

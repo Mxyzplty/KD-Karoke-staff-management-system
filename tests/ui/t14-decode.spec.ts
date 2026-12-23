@@ -7,7 +7,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { ffmpegAvailable, ffprobePts, hasStore, media, STORE } from '../media-fixtures';
+import { ffmpegAvailable, ffprobe, ffprobePts, hasStore, media, STORE } from '../media-fixtures';
 import { deltaE2000, lab, referencePixel } from '../colour-reference';
 import { yuvToRgba } from '../../apps/web/src/media/tonemap';
 
@@ -146,6 +146,36 @@ for (const name of ['ac3.mp4', 'eac3.mp4']) test(`${name}: audio decodes to PCM 
     console.log(`${name} (${ours.source}): lag ${bestLag} samples, residual ${residualDb.toFixed(1)} dBFS, level ${levelDb.toFixed(3)} dB`);
     expect(Math.abs(bestLag)).toBeLessThanOrEqual(48); expect(residualDb).toBeLessThanOrEqual(-50); expect(Math.abs(levelDb)).toBeLessThanOrEqual(0.1);
     expect(ours.buckets).toBe(100); expect(ours.peaks.length / 2).toBeGreaterThanOrEqual(99); expect(Math.max(...ours.peaks)).toBeGreaterThan(0.05);
+  }
+});
+for (const name of ['ac3-51.mp4', 'eac3-51.mp4']) test(`T14 audit F-13 ${name}: 5.1 audio decodes to six channels, each matching ffmpeg's decode of that channel`, async ({ page }) => {
+  await page.goto('/'); const file = media(name), url = await serve(page, file);
+  expect(ffprobe(file).streams.find(s => s.codec_type === 'audio')).toMatchObject({ channels: 6, channel_layout: '5.1(side)' });
+  // The product's rule above two channels (decode.ts, libav.ts): no downmix and no reordering, plane k is the decoder's channel k.
+  // Both paths decode with FFmpeg's decoders, so plane k is ffmpeg's channel k: FL FR FC LFE SL SR, a different tone in each.
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vn', '-f', 'f32le', '-c:a', 'pcm_f32le', '-'], { maxBuffer: 256 << 20 });
+  if (r.status !== 0) throw new Error(String(r.stderr));
+  const raw = new Float32Array(r.stdout.buffer, r.stdout.byteOffset, r.stdout.byteLength / 4), length = raw.length / 6;
+  const reference = Array.from({ length: 6 }, (_, k) => Float32Array.from({ length }, (_, i) => raw[i * 6 + k]));
+  for (const forceWasm of [false, true]) {
+    const ours: { rate: number; channels: number; data: number[][]; source: string } = await page.evaluate(async ({ url, forceWasm }) => {
+      const p = '/src/media/decode.ts'; const { decodeAudio } = await import(p);
+      const pcm = await decodeAudio(await (await fetch(url)).blob(), { forceWasm });
+      return { rate: pcm.sampleRate, channels: pcm.channels, data: pcm.data.map((d: Float32Array) => Array.from(d)), source: pcm.source };
+    }, { url, forceWasm });
+    expect([ours.rate, ours.channels, ours.data.length, ours.source]).toEqual([48000, 6, 6, forceWasm ? 'wasm' : 'webcodecs']);
+    // One lag for the whole track (a tone alone has many equal peaks), then level and residual per channel at that lag, limits as above.
+    let best = -Infinity, bestLag = 0;
+    for (let lag = -2048; lag <= 2048; lag++) { let s = 0; for (let k = 0; k < 6; k++) for (let i = 4800; i < 4800 + 9600; i++) s += (ours.data[k][i + lag] ?? 0) * reference[k][i]; if (s > best) { best = s; bestLag = lag; } }
+    console.log(`${name} (${ours.source}): lag ${bestLag} samples`);
+    expect(Math.abs(bestLag)).toBeLessThanOrEqual(48);
+    for (let k = 0; k < 6; k++) {
+      let e = 0, p = 0, o = 0, n = 0;
+      for (let i = 4800; i < length - 4800; i++) { const a = ours.data[k][i + bestLag] ?? 0, b = reference[k][i]; e += (a - b) ** 2; p += b * b; o += a * a; n++; }
+      const residualDb = 10 * Math.log10(e / n + 1e-20), levelDb = 10 * Math.log10(o / p);
+      console.log(`${name} (${ours.source}) channel ${k}: lag ${bestLag} samples, residual ${residualDb.toFixed(1)} dBFS, level ${levelDb.toFixed(3)} dB`);
+      expect.soft(residualDb, `${name} channel ${k} residual`).toBeLessThanOrEqual(-50); expect.soft(Math.abs(levelDb), `${name} channel ${k} level`).toBeLessThanOrEqual(0.1);
+    }
   }
 });
 /** Tone-mapped frame k vs the independent CPU reference on 8 × 4 test-pattern patches (mean colour per patch). */

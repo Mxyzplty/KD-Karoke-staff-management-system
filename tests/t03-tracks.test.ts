@@ -527,9 +527,9 @@ describe('written-spec oracle (§35 W3-RT-16): consolidateTracks acceptance fixt
     expect(reply(r)).toEqual({ success: true, moved: 0, deletedTrackIds: [], message: 'Tracks are already consolidated.' });
     expect(json(e.doc)).toBe(before); expect(map(e.doc)).toEqual(DEFAULT_MOVES); expect(e.bus.undoStack).toHaveLength(0); expect(e.journal).toHaveLength(0);
   });
-  it('5. unknown id: exactly {success:false, moved:0, deletedTrackIds:[], message:"Unknown track id(s): zzz-not-a-track"}; nothing changes, no entry', () => {
+  it('5. unknown id: exactly {success:false, moved:0, deletedTrackIds:[], message:"Unknown track id(s): zzz-not-a-track", code:"TRACK_NOT_FOUND"}; nothing changes, no entry', () => {
     const e = editor(w3()); const before = json(e.doc); const r = call(e, 'consolidateTracks', { trackIds: ['zzz-not-a-track'] });
-    expect(r).toEqual({ success: false, moved: 0, deletedTrackIds: [], message: 'Unknown track id(s): zzz-not-a-track' });
+    expect(r).toEqual({ success: false, moved: 0, deletedTrackIds: [], message: 'Unknown track id(s): zzz-not-a-track', code: 'TRACK_NOT_FOUND' });
     expect(json(e.doc)).toBe(before); expect(e.bus.undoStack).toHaveLength(0); expect(e.journal).toHaveLength(0);
   });
   it('6. trackIds: [] is refused before any change: INVALID_TOOL_INPUT / MINITEMS, document byte-identical, no entry', () => {

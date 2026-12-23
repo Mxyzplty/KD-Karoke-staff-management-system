@@ -9,7 +9,7 @@ import { MIN_ITEM_MS, rippleAt } from './items';
 import { CommandError, EPS, fail, fmt, groupOf, isCaption, item, itemsOn, span, toMs, trackLocked } from './model';
 import type { Keyframe, KeyframePatch, KeyframeRef } from './properties';
 import {
-  EASINGS, ensureProp, evaluate, KEYFRAME_PROPERTIES, keyframeId, keyframeList, prop, rateOf, RATE, REGISTRY, REMAP_TYPES, remapKeyframes,
+  controlPoints, EASINGS, ensureProp, evaluate, KEYFRAME_PROPERTIES, keyframeId, keyframeList, prop, rateOf, RATE, REGISTRY, REMAP_TYPES, remapKeyframes,
   setStatic, sorted, specOf, speedRange, staticValue, toTimelineMs, validEasing,
 } from './properties';
 import { agentIdOf, animatableParam, effectStack, ensureParam, paramProp, resolveAgentId } from './effects';
@@ -31,6 +31,7 @@ const lockCheck = (doc: ProjectDocument, i: RecordData) => { if (trackLocked(doc
 
 /** The refusal prefix `[<path>] `; an empty path gives none (setTimeRemap's own refusals, lane R raw read, 26 Nov (D127)). */
 const at = (path: string) => path ? `[${path}] ` : '';
+const refuseHandle = (path: string, h: string) => refuse('INVALID_BEZIER_HANDLE', 'Invalid bezier handle', `${at(path)}${h} must be [x, y] with x from 0 to 1 and y from -100 to 100.`);
 /** Checks shared by both keyframe tools: time, easing, handles (error codes §6). */
 function checkTime(path: string, t: unknown) {
   if (!isNum(t) || t < 0) refuse('INVALID_KEYFRAME_TIME', 'Invalid keyframe time', `${at(path)}time must be a positive number, got: ${show(t)}`);
@@ -39,8 +40,17 @@ function checkTime(path: string, t: unknown) {
  *  replace entries 'replace', D127). */
 export function checkShape(path: string, e: RecordData, handleAt = path) {
   if (e.easing !== undefined && !validEasing(e.easing)) refuse('INVALID_EASING', 'Invalid easing', `${at(path)}easing '${show(e.easing)}' not valid. Options: ${EASINGS.join(', ')}`);
-  for (const h of ['inHandle', 'outHandle']) if (e[h] !== undefined && !handleOk(e[h]))
-    refuse('INVALID_BEZIER_HANDLE', 'Invalid bezier handle', `${at(handleAt)}${h} must be [x, y] with x from 0 to 1 and y from -100 to 100.`);
+  for (const h of ['inHandle', 'outHandle']) if (e[h] !== undefined && !handleOk(e[h])) refuseHandle(handleAt, h);
+}
+/** Refuses a curve with x1 or x2 outside 0–1 between two neighbouring keyframes; the curve is the one `segmentEase` draws. Xapp
+ *  refuses it in both tools (item 141); its own code and text for a curve object are not in our records, so it reads as a handle's. */
+function checkCurves(path: string, list: Keyframe[]) {
+  const k = sorted(list), outside = (x: number) => x < 0 || x > 1;
+  for (let n = 1; n < k.length; n++) {
+    const a = k[n - 1], b = k[n], d = controlPoints(a.easing);
+    if (outside(a.outHandle ? a.outHandle[0] : d[0])) refuseHandle(path, 'outHandle');
+    if (outside(b.inHandle ? b.inHandle[0] : d[2])) refuseHandle(path, 'inHandle');
+  }
 }
 /** A stored keyframe from an input entry; an overwrite keeps the old id and time (§41). */
 const keyframe = (e: RecordData, time: number, value: unknown, id = keyframeId()): Keyframe =>
@@ -140,6 +150,7 @@ export function writeKeyframes(doc: ProjectDocument, args: RecordData): RecordDa
         sorted(pr.keyframes).map(k => `${(toTimelineMs(i, k.time) / 1000).toFixed(3)}s`).join(', ') || 'none'}.`);
       pr.keyframes = pr.keyframes.filter(k => !ops.remove.some((s: number) => Math.abs(k.time - at(s)) < 100));
     }
+    checkCurves(OPS.every(o => o === 'replace' || ops[o] === undefined) ? 'replace' : 'add/update', pr.keyframes);
     // Storage order per findings part 2 §41: replace stores sorted, add / update append, overwrites keep their place;
     // readers sort (evaluator, UI, graph). Confirmed or refuted by the Author-run G-02 replay.
   }
@@ -192,6 +203,7 @@ export function setTimeRemap(doc: ProjectDocument, args: RecordData): RecordData
     if (hit) replaceAt(list, hit, e, e.value); else list.push(keyframe(e, t, e.value));
   }
   list = sorted(list); // the remap curve is stored sorted (provisional: findings §38 / results §6 do not give its order)
+  checkCurves('', list);
   i.timeRemap = { defaultValue: 0, keyframes: list };
   const source = typeof i.sourceDuration === 'number' && i.sourceDuration > 0 ? i.sourceDuration : i.trim?.to ?? span(i);
   const warnings = (ks as RecordData[]).filter(e => e.value > source)

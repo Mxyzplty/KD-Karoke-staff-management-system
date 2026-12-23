@@ -242,6 +242,16 @@ describe('labels: every agent tool writes the expected label to the undo entry A
     expect(e.journal[0].label).toBe(lastEntry(e).label);
   });
 });
+describe('undo / redo: every agent tool round-trips the whole document (ticket § T03)', () => {
+  for (const c of TOOL_CASES) it(`${c.name}: undo gives the start, redo gives the state after the call`, () => {
+    const e = editor(c.doc?.()), start = json(e.doc);
+    const r = c.run(e) as { success: boolean };
+    expect(r.success, json(r)).toBe(true);
+    const done = json(e.doc); expect(done).not.toBe(start);
+    e.bus.undo('agent'); expect(json(e.doc)).toBe(start);
+    e.bus.redo('agent'); expect(json(e.doc)).toBe(done);
+  });
+});
 
 // Every UI intent: same parity with source 'user'.
 const imgAsset = 'asset-img1';

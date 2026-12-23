@@ -155,6 +155,7 @@ export function createRuntime(host: Host, options: RuntimeOptions = {}) {
         const { itemIds: ids, deltaMs } = intent;
         if (intent.newTrack) return run('Move to new track', doc => {
           const first = item(doc, ids[0]); if (!first) fail('ITEM_NOT_FOUND', `Item '${ids[0]}' not found`);
+          for (const id of ids) if (!item(doc, id)) fail('ITEM_NOT_FOUND', `Item '${id}' not found`);
           const t = insertTrack(doc, newTrack(doc, itemKind(first)), { list: doc.layerOrder, index: 0 });
           applyMoves(doc, ids.map(id => ({ id, trackId: t.id, from: (item(doc, id)?.display.from ?? 0) + deltaMs })), 'Move failed');
         });

@@ -2,11 +2,13 @@
 // T04 property model, written-spec oracle. Oracle: findings part 2 §38 (evaluation, clocks, speed), §40 (registry, easing coefficients), agent tool
 // results §2 viewItemDetails and §6 G-02 (keyframes block, speed range), tickets § T04. The oracle below is a SEPARATE implementation (own
 // cubic-bezier solver by bisection, own §38 evaluator, own back / elastic / bounce); properties.ts is only the thing under test.
-// Provisional (undocumented in the written spec): the order of EASINGS; the control points used as handle defaults for back / elastic / bounce
-// easings (no handles are generated on those in the random sets); the zero-slope sign of speedAt; seconds rounding of keyframesBlock; the
+// Provisional (undocumented in the written spec): the order of EASINGS; the zero-slope sign of speedAt; seconds rounding of keyframesBlock; the
 // keyframes of the 12,000 ms speed-range case (assumed 0 → 0 and 10 s → 12,000 ms, linear).
+// Handle defaults of back / elastic / bounce: linear's (0,0) and (1,1), `Xapp reference compares and facts (C).md` §16.3 (the random sets put no
+// handles on those).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BEZIER, EASINGS, KEYFRAME_PROPERTIES, RATE, REMAP_TYPES, evaluate, keyframeId, keyframesBlock, propertyTime, sourceTime, specOf, speedAt, speedRange, toPropertyTime, toTimelineMs, validEasing, valueAt } from '../apps/web/src/timeline/properties';
+import { compileCurve } from '../apps/web/src/audio/curve';
 import { mkItem, video } from './t03-fixtures';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -122,6 +124,29 @@ describe('T04 evaluation (findings part 2 §38, written-spec oracle)', () => {
     expect(evaluate(inOnly, 0, 600)).toBeCloseTo(100 * bez([0.42, 0, 0.2, 0.9], 0.6), 6);
     const outOnly = [kf(0, 0, 'easeOut', { outHandle: [0.3, 0.3] }), kf(1000, 100)] as any; // B.in defaults to easeOut's (0.58, 1)
     expect(evaluate(outOnly, 0, 600)).toBeCloseTo(100 * bez([0.3, 0.3, 0.58, 1], 0.6), 6);
+  });
+  it.each(Object.keys(FN))('one handle next to %s: the missing side is linear\'s (0,0) or (1,1) (RC §16.3)', name => {
+    const outOnly = [kf(0, 0, name, { outHandle: [0.3, 0.9] }), kf(1000, 100)] as any, inOnly = [kf(0, 0, name), kf(1000, 100, 'linear', { inHandle: [0.6, 0.2] })] as any;
+    for (const t of [250, 600, 850]) {
+      expect(evaluate(outOnly, 0, t), `out-handle only @${t}`).toBeCloseTo(100 * bez([0.3, 0.9, 1, 1], t / 1000), 6);
+      expect(evaluate(inOnly, 0, t), `in-handle only @${t}`).toBeCloseTo(100 * bez([0, 0, 0.6, 0.2], t / 1000), 6);
+    }
+  });
+  // A stored x outside 0–1 (a hand-edited or imported document, a preset, a shape or mask point; writeKeyframes and setTimeRemap refuse a handle, and a
+  // bezier object that runs between two keyframes, item 141). Xapp's builder throws (RC §16.3 l.3563); Cutframe clamps x to 0–1 and leaves y alone, so the document still opens and draws (lane E, 22 Dec: a deliberate improvement, not Xapp parity).
+  const bezier = (...points: number[]) => ({ type: 'bezier', points });
+  it.each<[string, K[], number[]]>([
+    ['bezier object, x1 = 1.5', [kf(0, 0, bezier(1.5, 0, 0.58, 1)), kf(1000, 1)], [1, 0, 0.58, 1]],
+    ['bezier object, x2 = -0.5', [kf(0, 0, bezier(0.42, 0, -0.5, 1)), kf(1000, 1)], [0.42, 0, 0, 1]],
+    ['bezier object, x1 = -0.5 and x2 = 1.5', [kf(0, 0, bezier(-0.5, 0.2, 1.5, 0.8)), kf(1000, 1)], [0, 0.2, 1, 0.8]],
+    ['out-handle x = 1.8', [kf(0, 0, 'linear', { outHandle: [1.8, 0.1] }), kf(1000, 1, 'linear', { inHandle: [0.7, 0.9] })], [1, 0.1, 0.7, 0.9]],
+    ['in-handle x = 1.6', [kf(0, 0, 'easeIn'), kf(1000, 1, 'linear', { inHandle: [1.6, 1] })], [0.42, 0, 1, 1]],
+  ])('stored x outside 0–1 draws the clamped curve: %s (evaluate and the compiled curve)', (_name, k, clamped) => {
+    const compiled = compileCurve(k as any, 0);
+    for (const t of [300, 600, 700]) {
+      expect(evaluate(k as any, 0, t), `evaluate @${t}`).toBeCloseTo(bez(clamped, t / 1000), 6);
+      expect(compiled(t), `compileCurve @${t}`).toBeCloseTo(bez(clamped, t / 1000), 6);
+    }
   });
   it('a bezier-object easing evaluates its four points', () => {
     expect(evaluate([kf(0, 0, { type: 'bezier', points: [0.25, 0.1, 0.25, 1] }), kf(1000, 10)] as any, 0, 300)).toBeCloseTo(10 * bez([0.25, 0.1, 0.25, 1], 0.3), 6);

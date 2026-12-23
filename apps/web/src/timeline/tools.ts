@@ -248,7 +248,7 @@ const consolidateTracks: Handler = (ctx, args) => {
   if (args.trackIds !== undefined && (!Array.isArray(args.trackIds) || !args.trackIds.length))
     fail('INVALID_TOOL_INPUT', 'Invalid input for consolidateTracks', { message: '$.trackIds: must contain at least one track id', data: { details: { errors: [{ path: '$.trackIds', code: 'MINITEMS', message: 'must contain at least one track id' }] } } });
   const unknown = (args.trackIds ?? []).filter((id: string) => !track(ctx.bus.doc, id));
-  if (unknown.length) return { success: false, moved: 0, deletedTrackIds: [], message: `Unknown track id(s): ${unknown.join(', ')}` };
+  if (unknown.length) return { success: false, moved: 0, deletedTrackIds: [], message: `Unknown track id(s): ${unknown.join(', ')}`, code: 'TRACK_NOT_FOUND' };
   return run(ctx, 'Consolidate tracks', doc => {
     const r = consolidate(doc, args);
     return { success: true, moved: r.moved, deletedTrackIds: r.deletedTrackIds, message: consolidateMessage(r, args.deleteEmptyTracks) };

@@ -34,7 +34,8 @@ export function rowSpec(doc: ProjectDocument, item: RecordData, key: string): Ro
     case 'positionX': return row('X', -doc.size.width, doc.size.width, 'px');
     case 'positionY': return row('Y', -doc.size.height, doc.size.height, 'px');
     case 'borderRadius': return row('Radius', 0, 500, 'px');
-    case 'borderWidth': return row(item.type === 'text' ? 'Size' : 'Outline Size', 0, 20, 'px'); // T05: Font Stroke Size (§46.6 Text row)
+    // Xapp parity (fix queue l.191, D127 item 2, D115): video/image read Outline → Color → Size.
+    case 'borderWidth': return row('Size', 0, 20, 'px'); // T05: Font Stroke Size (§46.6 Text row; Caption row, findings part 3 l.387)
     case 'timeRemap': return row('Time Remap', 0, Math.round(sourceLength(item)) / 1000, 's', 0.001, 0.01);
     // T06 shape rows (§46.6 Shape row): Fill % = fill opacity; stroke Width 0–50 px (W3-ED-08).
     case 'fillOpacity': return row('Fill', 0, 100, '%', 100);
@@ -127,9 +128,11 @@ export function TransformBody({ doc, item }: Body) {
     })}</div></>;
 }
 export function AppearanceBody({ doc, item }: Body) {
+  // Xapp parity (fix queue l.191, D127 item 2, D115): video/image read Outline → Color → Size.
   return <><PropRow doc={doc} item={item} k="borderRadius" />
-    <label className="row">Outline Color<ColourPicker key={item.id} label="Outline colour" value={String(staticValue(item, 'borderColor') ?? '#000000')} onChange={c => edit(item, 'Outline colour', 'borderColor', c)} /></label>
-    <PropRow doc={doc} item={item} k="borderWidth" /></>;
+    <div role="group" aria-label="Outline" className="card-section"><h5>Outline</h5>
+      <label className="row">Color<ColourPicker key={item.id} label="Outline colour" value={String(staticValue(item, 'borderColor') ?? '#000000')} onChange={c => edit(item, 'Outline colour', 'borderColor', c)} /></label>
+      <PropRow doc={doc} item={item} k="borderWidth" /></div></>;
 }
 /** Shadow (§46.6): Color transparent, X 0, Y 0, Blur 0 — one boxShadow value. X / Y ±100 px and Blur 0–100 px are
  *  provisional ranges, not Xapp parity. */

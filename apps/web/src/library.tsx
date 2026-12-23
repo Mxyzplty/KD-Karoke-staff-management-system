@@ -92,8 +92,11 @@ export function LibraryBrowser({ picker = false, selected: supplied, onSelected 
   useEffect(() => { if (!working) return; const t = setTimeout(() => void refresh(), 1500); return () => clearTimeout(t); }, [data, working]);
   async function relink(asset: Asset) {
     const picked = await relinkPick.pick(); if (!picked) return;
-    try { await relinkOriginal(projectStore, asset.id, picked); notify(`“${asset.name}” is linked to its original again.`); } catch (e) { reportError(e); }
+    let restored: Asset | undefined;
+    try { restored = await relinkOriginal(projectStore, asset.id, picked); notify(`“${asset.name}” is linked to its original again.`); } catch (e) { reportError(e); }
     await refresh();
+    // T14 audit F-11: prepared again unless it is ready.
+    if (restored && restored.processing_status !== 'ready') await retry(restored);
   }
   async function retry(asset: Asset) { await prepareAsset(projectStore, asset.id, { manual: true }).catch(reportError); await refresh(); }
   useEffect(() => { const close = () => setMenu(undefined); window.addEventListener('click', close); return () => window.removeEventListener('click', close); }, []);

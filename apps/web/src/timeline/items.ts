@@ -295,7 +295,7 @@ export function remove(doc: ProjectDocument, ids: string[], opts: { ripple?: boo
   const gone = new Set(unique), also = doc.items.filter(x => !gone.has(x.id) && x.captionSourceItemId && gone.has(x.captionSourceItemId)).map(x => x.id);
   also.forEach(x => gone.add(x));
   const ripple = opts.ripple || !!opts.rippleGroupId, gaps = sel.filter(i => !isCaption(i));
-  let shifted: string[] = [], label: DeleteResult['label'] = ripple ? 'Ripple delete' : 'Delete items';
+  let shifted: string[] = [], label: DeleteResult['label'] = ripple && gaps.length ? 'Ripple delete' : 'Delete items';
   const removeAll = () => { doc.items = doc.items.filter(x => !gone.has(x.id)); doc.transitions = doc.transitions.filter(t => !gone.has(t.fromId) && !gone.has(t.toId)); };
   if (!ripple || !gaps.length) { removeAll(); return { deleted: unique, also, shifted, label }; }
   const groupsOf = new Set(gaps.map(i => opts.rippleGroupId && memberTracks(doc, opts.rippleGroupId).includes(i.trackId) ? opts.rippleGroupId : groupOf(doc, i.trackId)));

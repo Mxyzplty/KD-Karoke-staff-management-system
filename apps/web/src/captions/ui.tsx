@@ -165,7 +165,7 @@ const MODE_LABELS: Record<string, string> = { default: 'Default', highlight: 'Hi
  *  highlight-colour change is a caption style edit (editTextProperties → the caption path of editProperties). */
 export function WordBehaviorBody({ item }: Body) {
   const mode = typeof item.details?.renderMode === 'string' ? item.details.renderMode : 'default';
-  const highlight = String(item.details?.renderConfig?.highlightColor ?? '#FFE600');
+  const highlight = String(item.details?.renderConfig?.highlightColor ?? '#FFD700');
   const set = (props: RecordData) => dispatch({ type: 'editTextProperties', itemIds: [item.id], properties: props });
   return <div className="caption-word-behavior" key={item.id}>
     <div className="animation-grid" role="radiogroup" aria-label="Word behavior">{RENDER_MODES.map(m => <button key={m} role="radio" aria-checked={mode === m} onClick={() => set({ renderMode: m })}>{MODE_LABELS[m] ?? m}</button>)}</div>

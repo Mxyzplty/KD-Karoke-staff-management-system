@@ -14,6 +14,9 @@ const src = (w: number, h: number, d: number, rate = 30) => ['-f', 'lavfi', '-i'
 const tone = (d: number, ch = 1) => ['-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=48000:duration=${d}`, ...(ch === 2 ? ['-ac', '2'] : [])];
 // Seeded pink noise: unlike a sine, its cross-correlation has one peak, so the measured lag is meaningful.
 const noise = (d: number) => ['-f', 'lavfi', '-i', `anoisesrc=d=${d}:c=pink:r=48000:a=0.3:seed=7`];
+// 5.1, one tone per channel in FFmpeg's order FL FR FC LFE SL SR (audit F-13). The LFE tone is low: that channel is band-limited.
+// The six together repeat nowhere within ±2048 samples, so the lag summed over the channels has one peak.
+const tones51 = (d: number) => ['-f', 'lavfi', '-i', `aevalsrc=exprs=${[331, 547, 877, 61, 1231, 1709].map(f => `0.2*sin(2*PI*${f}*t)`).join('|')}:channel_layout=5.1(side):sample_rate=48000:duration=${d}`];
 const BX = ['-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact'];
 const x265 = (extra: string) => ['-vf', 'format=yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', `log-level=error${extra}`, '-tag:v', 'hvc1'];
 // Explicit BT.709 tags: an untagged source is BT.709 for Cutframe (findings §2) but BT.601 for ffmpeg's converter.
@@ -30,6 +33,8 @@ export const MEDIA: Record<string, string[]> = {
   'h264-opus.mkv': [...src(320, 180, 1), ...tone(1), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-b:a', '64k', '-shortest', ...BX],
   'ac3.mp4': [...src(320, 180, 1), ...noise(1), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '192k', '-shortest', ...BX],
   'eac3.mp4': [...src(320, 180, 1), ...noise(1), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'eac3', '-b:a', '192k', '-shortest', ...BX],
+  'ac3-51.mp4': [...src(320, 180, 1), ...tones51(1), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '448k', '-shortest', ...BX],
+  'eac3-51.mp4': [...src(320, 180, 1), ...tones51(1), '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'eac3', '-b:a', '448k', '-shortest', ...BX],
   'vfr.mp4': [...src(320, 180, 2), '-vf', "select='not(eq(mod(n\\,7)\\,3))*not(eq(mod(n\\,11)\\,5))'", '-fps_mode', 'passthrough', '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', ...BX],
   'sar-1216-1215.mp4': [...src(1080, 1920, 0.1), '-vf', 'setsar=sar=1216/1215:max=10000', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '40', '-bf', '0', '-pix_fmt', 'yuv420p', ...BX],
   'tone.mp3': [...tone(1, 2), '-c:a', 'libmp3lame', '-b:a', '128k'],

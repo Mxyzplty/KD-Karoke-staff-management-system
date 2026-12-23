@@ -10,7 +10,7 @@ import path from 'node:path';
 import { atomicJson, inside, resolvedDestination } from './runner';
 import type { Json } from './normalise';
 import { createEditor } from '../apps/web/src/timeline/harness';
-import { item, itemsOn, setIdSource, stack, track } from '../apps/web/src/timeline/model';
+import { isCaption, item, itemsOn, setIdSource, stack, track } from '../apps/web/src/timeline/model';
 import { groupSummary, trackSummary } from '../apps/web/src/timeline/tracks';
 import { TOOLS } from '../apps/web/src/timeline/tools';
 import { statics } from '../apps/web/src/timeline/properties';
@@ -224,9 +224,15 @@ export function compareContext(v: Rec, o: Rec, diffs: Diff[], markersOnly: boole
     for (const f of ['name', 'hidden', 'locked', 'trackIds', 'bounds']) if (f in g) check(`groups.${id}.${f}`, g[f], ours[f]);
   }
 }
+/** The other documented properties (results §2 `properties`), stored under the same names, with their defaults (findings part 2 §40). */
+const OTHER_DEFAULTS: Rec = { flipX: false, flipY: false, blur: 0, brightness: 1, borderColor: '#000000', borderWidth: 0, borderRadius: 0, boxShadow: { color: 'transparent', x: 0, y: 0, blur: 0 },
+  fillColor: '#3b82f6', fillOpacity: 1, strokeColor: 'none', strokeWidth: 0, strokeOpacity: 1 };
 /** Each stored Details object against the Cutframe item: track, span, trim, and the non-default properties (an omitted
- *  property must be at its default; an omitted size is not compared). Analysis text is T19's and not compared. */
-export function compareDetails(details: Rec[], doc: ProjectDocument, diffs: Diff[]) {
+ *  property must be at its default; an omitted size is not compared). Analysis text is T19's and not compared.
+ *  `allProperties` (G-01) adds OTHER_DEFAULTS and a text's content, font and color. `visibility`, `crop` and `look` are not
+ *  compared: the documents do not say how they map to a Cutframe item. A caption's content, font and color are not compared,
+ *  and a text's font face is compared only when the stored read has one. */
+export function compareDetails(details: Rec[], doc: ProjectDocument, diffs: Diff[], allProperties = false) {
   const check = (p: string, a: Json | undefined, b: Json | undefined) => { if (!same(a, b)) diffs.push({ part: 'vid', path: p, expected: a ?? null, actual: b ?? null }); };
   const listed = new Set(details.map(d => d.id as string));
   for (const extra of doc.items.filter(i => !listed.has(i.id))) diffs.push({ part: 'vid', path: extra.id, actual: extra.id, note: 'item missing from the stored read' });
@@ -243,6 +249,21 @@ export function compareDetails(details: Rec[], doc: ProjectDocument, diffs: Diff
     if (isObj(vp.size)) check(`${at}.properties.size`, vp.size, { width: (p.width ?? 0) * scale, height: (p.height ?? 0) * scale });
     check(`${at}.properties.opacity`, vp.opacity ?? 1, p.opacity ?? 1); check(`${at}.properties.rotate`, vp.rotate ?? 0, p.rotation ?? 0);
     check(`${at}.properties.volume`, vp.volume ?? 1, p.volume ?? 1); check(`${at}.properties.playbackRate`, vp.playbackRate ?? 1, i.playbackRate ?? 1);
+    if (!allProperties) continue;
+    for (const [k, value] of Object.entries(OTHER_DEFAULTS)) {
+      // A text or caption has no default border colour (§40): without one no stroke is drawn, so a colour on one side only is a difference.
+      const initial = k === 'borderColor' && (i.type === 'text' || isCaption(i)) ? undefined : value;
+      check(`${at}.properties.${k}`, vp[k] ?? initial, p[k] ?? initial);
+    }
+    if (i.type !== 'text' || isCaption(i)) continue;
+    // Text fallbacks are §40's (Arial, "48px", normal, #ffffff); a size is compared in px, and the face only where the stored read has one.
+    const s = (k: string) => p[k] ?? i.details?.[k], font = isObj(vp.font) ? vp.font : {}, face = i.details?.fontFamily;
+    check(`${at}.properties.content`, vp.content ?? '', i.details?.text ?? '');
+    check(`${at}.properties.font.family`, font.family ?? 'Arial', i.details?.fontFamilyDisplay || face || 'Arial');
+    if (font.face !== undefined) check(`${at}.properties.font.face`, font.face, face);
+    check(`${at}.properties.font.size`, parseFloat(String(font.size ?? 48)), parseFloat(String(s('fontSize') ?? 48)));
+    check(`${at}.properties.font.weight`, String(font.weight ?? 'normal'), String(s('fontWeight') ?? 'normal'));
+    check(`${at}.properties.color`, vp.color ?? '#ffffff', s('color') ?? '#ffffff');
   }
 }
 
@@ -328,13 +349,21 @@ export async function runG01(referenceDir: string, o: G01Options) {
           return c;
         };
         if (vCtx) { report.compared.push(tool === 'context' ? 'call(context)' : 'ctx'); compareContext(patchCtx(map.translate(vCtx) as Rec), oCtx, report.diffs, typeof step !== 'string'); }
-        if (vDetails && typeof step === 'string') {
+        // A viewItemDetails step whose stored reply has no Details (a refusal, say) compares nothing, as in G-03.
+        const noDetails = tool === 'viewItemDetails' && typeof step === 'string' && !vDetails?.length;
+        if (vDetails && typeof step === 'string' && !noDetails) {
           report.compared.push(tool === 'viewItemDetails' ? 'call(viewItemDetails)' : 'vid');
-          compareDetails((map.translate(vDetails as Json) as Rec[]).map(d => moved?.has(d.id as string) ? { ...d, layer: moved.get(d.id as string)! } : d), e.doc, report.diffs);
+          const details = (map.translate(vDetails as Json) as Rec[]).map(d => moved?.has(d.id as string) ? { ...d, layer: moved.get(d.id as string)! } : d);
+          // A viewItemDetails step answers the items it was asked for, so items outside its request are not missing; `<id>.vid` reads list every item (§5).
+          const a = map.input(input), ids = tool === 'viewItemDetails' && isObj(a) ? [a.itemId, ...Array.isArray(a.itemIds) ? a.itemIds : []] : [];
+          const asked = new Set(ids.filter((x): x is string => typeof x === 'string')), listed = new Set(details.map(d => d.id));
+          for (const x of asked) if (!listed.has(x) && !map.from.has(x)) report.diffs.push({ part: 'vid', path: x, note: 'item asked for, not in the stored read and not mapped to a Cutframe item' });
+          compareDetails(details, asked.size ? { ...e.doc, items: e.doc.items.filter(i => asked.has(i.id) || listed.has(i.id)) } : e.doc, report.diffs, true);
         }
         report.diffs.push(...map.conflicts.splice(0));
-        report.status = report.diffs.length ? 'failed' : report.compared.length ? 'passed' : 'uncompared';
-        if (!report.compared.length) report.note = 'no stored result, context or viewItemDetails read for this step';
+        report.status = report.diffs.length ? 'failed' : report.compared.length && !noDetails ? 'passed' : 'uncompared';
+        if (noDetails) report.note = 'the stored viewItemDetails reply has no item details';
+        else if (!report.compared.length) report.note = 'no stored result, context or viewItemDetails read for this step';
       }
       parts.push({ steps, ids: Object.fromEntries(map.to) });
     }
@@ -342,7 +371,7 @@ export async function runG01(referenceDir: string, o: G01Options) {
   const all = parts.flatMap(p => p.steps), count = (s: string) => all.filter(x => x.status === s).length;
   const status = count('failed') ? 'failed' : count('uncompared') || !all.length ? 'uncompared' : 'passed';
   const report = { version: 1, golden: 'G-01', status, blockBase: stored.blockBase, steps: all.length, passed: count('passed'), failed: count('failed'), uncompared: count('uncompared'),
-    notCompared: 'asset-analysis text (summaries, context narrative and labels), source file ids and the orientation text: T19 owns analysis', parts };
+    notCompared: 'asset-analysis text (summaries, context narrative and labels), source file ids and the orientation text: T19 owns analysis; item visibility, crop and look: no documented mapping; a caption\'s content, font and color; a text\'s font face when the stored read has none', parts };
   await atomicJson(out, 'report.json', report);
   return report;
 }

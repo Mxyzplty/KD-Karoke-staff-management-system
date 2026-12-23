@@ -158,7 +158,7 @@ describe('T09 required case 6 / G-18: the addCaptions no-style default is AGENT_
 
   it('panel default (the generator with PANEL_STYLE): Open Sans Regular (400) 65 — not the agent look', () => {
     const r = rig([source()], speech());
-    r.e.bus.run('Add captions', 'user', doc => { generate(doc, { button: 'speech', trackId: 'C1', chunk: { maxWords: 5, maxCharacters: 35, breakOnConjunctions: true, breakOnSentenceEnd: true } as never, style: bindingStyle(PANEL_STYLE, doc.size.height) }, speech(), bindingStyle(PANEL_STYLE, doc.size.height)); return { success: true }; });
+    r.e.bus.run('Add captions', 'user', doc => { generate(doc, { button: 'speech', trackId: 'C1', chunk: { maxWords: 5, maxCharacters: 35, breakOnConjunctions: true, breakOnPunctuation: true }, style: bindingStyle(PANEL_STYLE, doc.size.height) }, speech(), bindingStyle(PANEL_STYLE, doc.size.height)); return { success: true }; });
     const c = captions(r.e.doc)[0];
     expect(c.details.fontFamilyDisplay).toBe('Open Sans');
     expect(c.details.fontFamily).not.toMatch(/bold/i);

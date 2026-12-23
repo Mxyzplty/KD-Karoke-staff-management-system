@@ -95,6 +95,17 @@ describe('T14 upload rules (part 2 §25, §26)', () => {
     await expect(checkUploadable(gone)).rejects.toMatchObject({ code: 'SOURCE_FILE_UNREADABLE', message: 'A file could no longer be read. Pick it again.' });
     for (const name of ['a.mkv', 'a.m4v', 'a.heic', 'a.tiff', 'a.mp3', 'a.flac']) await expect(checkUploadable(file(name))).resolves.toBeTruthy();
   });
+  it('T14 audit F-13: checkUploadable gives the exact kind of all 26 allowed extensions', async () => {
+    // Written out here, not read from files.ts. The type is blank, so the kind can only come from the extension.
+    const kinds = {
+      '.mp4': 'video', '.mov': 'video', '.avi': 'video', '.webm': 'video', '.mkv': 'video', '.m4v': 'video',
+      '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.gif': 'image', '.webp': 'image', '.heic': 'image', '.svg': 'image', '.bmp': 'image', '.tiff': 'image',
+      '.mp3': 'audio', '.wav': 'audio', '.m4a': 'audio', '.aac': 'audio', '.ogg': 'audio', '.oga': 'audio', '.opus': 'audio', '.flac': 'audio', '.weba': 'audio', '.ac3': 'audio', '.eac3': 'audio' };
+    expect(Object.keys(kinds)).toHaveLength(26);
+    // One comparison, so a failure shows every wrong kind (a refusal shows its code).
+    const got = await Promise.all(Object.keys(kinds).map(async ext => [ext, await checkUploadable(file(`a${ext}`)).catch(e => (e as { code?: string }).code)]));
+    expect(Object.fromEntries(got)).toEqual(kinds);
+  });
   it("mimeFor uses Xapp's 18-entry map for a blank or application/octet-stream type", () => {
     const xapp = Object.keys(XAPP_MIME), extras = Object.keys(EXTRA_MIME);
     expect(xapp).toHaveLength(18); expect(extras).toHaveLength(8);
@@ -190,9 +201,31 @@ describe('T14 interrupted uploads, preparation records and §13 codes', () => {
     // Takeover between probe and publish: the record now names another attempt; this one aborts and does not write.
     const took = prepareAsset(store, b.id, { steps: fake({ probe: async () => { await store.swapRow<PreparationRecord>('preparations', b.id, r => ({ ...r!, attemptId: 'other-tab' })); return (await fake().probe!(new Blob(), {} as Asset)); } }) });
     expect(await took).toBe('failed'); expect((await asset(store, b.id))?.last_error_code).toBeNull();
-    const finished = prepareAsset(store, c.id, { steps: fake({ probe: async () => { await store.swapRow<PreparationRecord>('preparations', c.id, r => ({ ...r!, phase: 'finished' })); return (await fake().probe!(new Blob(), {} as Asset)); } }) });
+    // Closed between probe and publish (T14 audit F-13): ATTEMPT_FINISHED is the other abort that writes nothing, so the asset and
+    // the closed record stay as they were at the close: no status, no code, no later step.
+    let closed: PreparationRecord | null = null, atClose: Asset | undefined;
+    const finished = prepareAsset(store, c.id, { steps: fake({ probe: async () => { closed = await store.swapRow<PreparationRecord>('preparations', c.id, r => ({ ...r!, phase: 'finished' })); atClose = await asset(store, c.id); return (await fake().probe!(new Blob(), {} as Asset)); } }) });
     expect(await finished).toBe('failed');
-    expect(classifyPreparation(mediaError('LOCAL_PREPARATION_ATTEMPT_CHANGED'))).toBe('LOCAL_PREPARATION_ATTEMPT_CHANGED');
+    const stored = await asset(store, c.id), row = await store.row<PreparationRecord>('preparations', c.id);
+    expect(stored).toMatchObject({ processing_status: 'processing', last_error_code: null, last_error_message: null, durationMs: null, processing_steps: { upload: 'complete', probe: 'processing' } }); expect(stored).toEqual(atClose);
+    expect(row?.phase).toBe('finished'); expect(row?.code).toBeUndefined(); expect(row).toEqual(closed);
+  });
+  it('T14 audit F-13: classifyPreparation maps the decode codes, AbortError and the message patterns to the §13 preparation codes', () => {
+    // [thrown, stored code]. None of the inputs carries the code it must become. Rules: Cutframe error codes §13, upload failure classifier.
+    const cases: [unknown, string][] = [
+      [mediaError('UNSUPPORTED_INPUT'), 'DEMUX_UNSUPPORTED'], [mediaError('DECODE_ERROR'), 'DECODE_UNSUPPORTED'],
+      [new DOMException('The operation was aborted.', 'AbortError'), 'CLIENT_PREPARATION_CANCELLED'],
+      [new TypeError('Failed to fetch'), 'UPLOAD_NETWORK_ERROR'], [new Error('A network error occurred.'), 'UPLOAD_NETWORK_ERROR'],
+      [new Error('moov atom not found'), 'DEMUX_UNSUPPORTED'], [new Error('Invalid data found when processing input'), 'DEMUX_UNSUPPORTED'],
+      [new Error('Input has an unsupported or unrecognizable format.'), 'DEMUX_UNSUPPORTED'], [new Error('Video load error'), 'DEMUX_UNSUPPORTED'],
+      [new Error('Codec not supported'), 'DECODE_UNSUPPORTED'], [new Error('Cannot decode this track'), 'DECODE_UNSUPPORTED'], [new Error('Unsupported codec: dts'), 'DECODE_UNSUPPORTED'],
+      [new Error('VideoEncoder error: encoding failed'), 'ENCODE_FAILED'], [new Error('weird'), 'EXTRACTION_FAILED'], ['moov atom not found', 'DEMUX_UNSUPPORTED'],
+      // A code outside our table is not passed through: the message decides.
+      [Object.assign(new Error('moov atom not found'), { code: 'EIO' }), 'DEMUX_UNSUPPORTED'], [Object.assign(new Error('weird'), { code: 'EIO' }), 'EXTRACTION_FAILED'],
+    ];
+    const label = (e: unknown) => `${(e as { code?: unknown }).code ?? ''} ${(e as Error).message ?? String(e)}`;
+    // One comparison, so a failure shows every wrong mapping.
+    expect(cases.map(([e]) => [label(e), classifyPreparation(e)])).toEqual(cases.map(([e, code]) => [label(e), code]));
   });
   it('heartbeat: ATTEMPT_CHANGED from the 30 s heartbeat; a failed heartbeat write → CONTROL_FAILED', async () => {
     const { store } = setup(); const [a, b, c] = (await uploadToLibrary(store, [file('a.mp4'), file('b.mp4'), file('c.mp4')], async () => 'rename', { prepare: false })).assets;

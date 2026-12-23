@@ -56,6 +56,122 @@ describe('G-01 replay support (synthetic stored reference, not Xapp parity)', ()
     expect(Object.values(report.parts[0].ids)).toContain(d.path.replace(/\.endTime$/, '')); // the path names our id, not Xapp's
   });
 
+  describe('F14: a viewItemDetails step is compared on the items it asked for (T03 landed audit)', () => {
+    /** S8 asks for `asked` and lists only clip-1, while the document also holds clip-2. */
+    const s8 = async (dir: string, asked: string[]) => {
+      const r = await readRecord(dir, 'S8'); const blocks = r.result_blocks as string[]; const data = JSON.parse(blocks[1]);
+      expect(data.data.results.map((d: { id: string }) => d.id)).toEqual(['clip-1', 'clip-2']);
+      data.data.results = data.data.results.slice(0, 1); blocks[1] = JSON.stringify(data);
+      await writeRecord(dir, 'S8', { ...r, tool_input: { itemIds: asked }, result_blocks: blocks });
+    };
+    it('S8 asks for and lists one item of two: S8 passes', async () => {
+      const f = await folder(); await s8(f.dir, ['clip-1']);
+      const report = await run(f);
+      expect(failing(report).map(s => ({ id: s.id, diffs: s.diffs }))).toEqual([]);
+      expect(report.parts[0].steps.find(s => s.id === 'S8')).toMatchObject({ status: 'passed', compared: ['call(viewItemDetails)'] });
+    });
+    it('S8 asks for two items and lists one: S8 fails with one vid diff for the item it lacks', async () => {
+      const f = await folder(); await s8(f.dir, ['clip-1', 'clip-2']);
+      const report = await run(f); const bad = failing(report); const missing = report.parts[0].ids['clip-2'];
+      expect(bad.map(s => s.id)).toEqual(['S8']); expect(missing).toBeDefined();
+      expect(bad[0].diffs).toEqual([{ part: 'vid', path: missing, actual: missing, note: 'item missing from the stored read' }]);
+    });
+    it('S8 asks for an unknown item and its stored reply is a refusal: S8 is uncompared, not passed', async () => {
+      const f = await folder(); const r = await readRecord(f.dir, 'S8'); const blocks = r.result_blocks as string[];
+      blocks[1] = JSON.stringify({ success: false, code: 'ITEM_NOT_FOUND', error: 'Item not found' });
+      await writeRecord(f.dir, 'S8', { ...r, tool_input: { itemIds: ['clip-unknown'] }, result_blocks: blocks });
+      const report = await run(f);
+      expect(report.parts[0].steps.find(s => s.id === 'S8')).toMatchObject({ status: 'uncompared', compared: [], diffs: [] });
+      expect(report).toMatchObject({ status: 'uncompared', failed: 0, uncompared: 1 });
+    });
+    it('S8 asks for a known and an unknown item and lists the known one: S8 fails with one vid diff that names the unknown id', async () => {
+      const f = await folder(); await s8(f.dir, ['clip-1', 'clip-unknown']);
+      const bad = failing(await run(f));
+      expect(bad.map(s => s.id)).toEqual(['S8']);
+      expect(bad[0].diffs).toEqual([{ part: 'vid', path: 'clip-unknown', note: 'item asked for, not in the stored read and not mapped to a Cutframe item' }]);
+    });
+  });
+
+  describe('F15: every documented item property is compared (results §2 viewItemDetails `properties`; T03 landed audit)', () => {
+    type Props = Record<string, any>;
+    const editS12 = async (dir: string, edit: (results: { id: string; properties: Props }[]) => void) => {
+      const r = await readRecord(dir, 'S12.vid'); const blocks = (r.result_text as string).split(BLOCK); const data = JSON.parse(blocks[1]);
+      edit(data.data.results); blocks[1] = JSON.stringify(data); await writeRecord(dir, 'S12.vid', { ...r, result_text: blocks.join(BLOCK) });
+    };
+    const before12 = (calls: Awaited<ReturnType<typeof folder>>['calls'], ...steps: unknown[]) => { const first = [...calls[0]]; first.splice(first.indexOf('S12'), 0, ...steps as never[]); return [first, calls[1]]; };
+    /** The synthetic folder has video items only, so these cases add a text and a shape before S12: stored calls and stored Details written by hand. */
+    const withTextAndShape = async () => {
+      const f = await folder();
+      const call = (id: string, tool: string, input: unknown, data: unknown) => writeRecord(f.dir, id, { tool_name: tool, tool_input: input, result_text: [`${tool} result`, JSON.stringify({ success: true, data })].join(BLOCK), notes: '' });
+      await call('X1', 'manageTrack', { action: 'create', kind: 'overlay', name: 'SYN-O' }, { track: { id: 'track_ov' } });
+      await call('X2', 'addText', { trackId: 'track_ov', textContent: 'SYN title', timelineStart: 0, duration: 2, font: 'Roboto', fontSize: 120, color: '#ff8800', bounds: { x: 100, y: 200, width: 400 } }, { itemId: 'txt-1', trackId: 'track_ov' });
+      await call('X3', 'addShape', { trackId: 'track_ov', shape: 'rectangle', timelineStart: 3, duration: 2, bounds: { x: 100, y: 300, width: 200, height: 100 }, fillColor: '#ff0000', strokeWidth: 4, strokeColor: '#00ff00' }, { itemId: 'shp-1', trackId: 'track_ov' });
+      await editS12(f.dir, results => results.push(
+        { id: 'txt-1', type: 'text', startTime: 0, endTime: 2, duration: 2, layer: 'track_ov', properties: { position: { x: 100, y: 200 }, content: 'SYN title', font: { family: 'Roboto', size: 120, weight: 'normal' }, color: '#ff8800' } } as never,
+        { id: 'shp-1', type: 'shape', startTime: 3, endTime: 5, duration: 2, layer: 'track_ov', properties: { position: { x: 100, y: 300 }, size: { width: 200, height: 100 }, fillColor: '#ff0000', strokeWidth: 4, strokeColor: '#00ff00' } } as never));
+      return { ...f, calls: before12(f.calls, 'X1', 'X2', 'X3') };
+    };
+    /** S12 alone fails, with exactly one vid diff at our id's `properties.<key>`. */
+    const expectOne = (report: Awaited<ReturnType<typeof runG01>>, xappId: string, key: string, expected: unknown, actual: unknown) => {
+      const bad = failing(report);
+      expect(bad.map(s => s.id)).toEqual(['S12']);
+      expect(bad[0].diffs).toEqual([{ part: 'vid', path: `${report.parts[0].ids[xappId]}.properties.${key}`, expected, actual }]);
+    };
+
+    it('the folder with a text and a shape passes unperturbed', async () => {
+      const report = await run(await withTextAndShape());
+      expect(failing(report).map(s => ({ id: s.id, diffs: s.diffs }))).toEqual([]);
+      expect(report).toMatchObject({ status: 'passed', steps: 24, passed: 24 });
+    });
+
+    // Defaults: findings part 2 §40.
+    it.each<[string, unknown, unknown]>([
+      ['flipX', true, false], ['flipY', true, false], ['blur', 5, 0], ['brightness', 1.5, 1], ['borderColor', '#ff0000', '#000000'], ['borderWidth', 3, 0], ['borderRadius', 12, 0],
+      ['boxShadow', { color: '#ff0000', x: 1, y: 2, blur: 3 }, { color: 'transparent', x: 0, y: 0, blur: 0 }],
+    ])('media: a stored %s against our default fails S12 with one vid diff', async (key, stored, ours) => {
+      const f = await folder(); await editS12(f.dir, results => { results[0].properties[key] = stored; });
+      expectOne(await run(f), 'clip-1', key, stored, ours);
+    });
+
+    it('media: an omitted flipX that is true on our side fails S12 with one vid diff', async () => {
+      const f = await folder();
+      const calls = before12(f.calls, { id: 'V1', tool: 'editProperties', input: { itemId: 'clip-1', properties: { flipX: true } } });
+      expectOne(await run(f, { calls }), 'clip-1', 'flipX', false, true);
+    });
+
+    it.each<[string, string, (p: Props) => void, unknown, unknown]>([
+      ['txt-1', 'content', p => { p.content = 'Other'; }, 'Other', 'SYN title'],
+      ['txt-1', 'font.family', p => { p.font.family = 'Open Sans'; }, 'Open Sans', 'Roboto'],
+      ['txt-1', 'font.size', p => { p.font.size = 90; }, 90, 120],
+      ['txt-1', 'font.weight', p => { p.font.weight = '700'; }, '700', 'normal'],
+      ['txt-1', 'color', p => { delete p.color; }, '#ffffff', '#ff8800'], // omitted: the §40 fallback
+      ['shp-1', 'fillColor', p => { p.fillColor = '#0000ff'; }, '#0000ff', '#ff0000'],
+      ['shp-1', 'fillOpacity', p => { p.fillOpacity = 0.5; }, 0.5, 1],
+      ['shp-1', 'strokeColor', p => { delete p.strokeColor; }, 'none', '#00ff00'], // omitted: the §40 default
+      ['shp-1', 'strokeWidth', p => { p.strokeWidth = 8; }, 8, 4],
+      ['shp-1', 'strokeOpacity', p => { p.strokeOpacity = 0.5; }, 0.5, 1],
+    ])('%s: a changed %s fails S12 with one vid diff', async (id, key, edit, stored, ours) => {
+      const f = await withTextAndShape(); await editS12(f.dir, results => edit(results.find(d => d.id === id)!.properties));
+      expectOne(await run(f), id, key, stored, ours);
+    });
+
+    // A text or caption has no default border colour (findings part 2 §40; part 5: no colour, no stroke). Every other type has #000000.
+    const blackBorder = async (f: Awaited<ReturnType<typeof folder>>, id: string) => {
+      await editS12(f.dir, results => Object.assign(results.find(d => d.id === id)!.properties, { borderWidth: 3, borderColor: '#000000' }));
+      return before12(f.calls, { id: 'V1', tool: 'editProperties', input: { itemId: id, properties: { borderWidth: 3 } } });
+    };
+    it('txt-1: a stored black borderColor that our text does not have fails S12 with one vid diff', async () => {
+      const f = await withTextAndShape(); const calls = await blackBorder(f, 'txt-1');
+      expectOne(await run(f, { calls }), 'txt-1', 'borderColor', '#000000', null);
+    });
+    it('media: a stored black borderColor is our default, so S12 passes', async () => {
+      const f = await folder(); const calls = await blackBorder(f, 'clip-1');
+      const report = await run(f, { calls });
+      expect(failing(report).map(s => ({ id: s.id, diffs: s.diffs }))).toEqual([]);
+      expect(report.parts[0].steps.find(s => s.id === 'S12')!.status).toBe('passed');
+    });
+  });
+
   it("a stored tool that is not a T03 tool is 'uncompared' with its owner note, so the run is 'uncompared' (exit 2), not a pass", async () => {
     const f = await folder(); const calls = [[...f.calls[0], 'S90'], f.calls[1]];
     const report = await run(f, { calls }); const s90 = report.parts[0].steps.find(s => s.id === 'S90')!;

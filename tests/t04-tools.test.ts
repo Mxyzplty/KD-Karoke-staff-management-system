@@ -500,6 +500,84 @@ describe('setTimeRemap: remaining codes and storage (provisional where the wordi
   });
 });
 
+// Item 141 (verdict, lane A, 23 Dec): Xapp refuses a custom easing curve with x outside 0–1 when it runs between two keyframes, in both tools. The code
+// and text are the handle refusal's; Xapp's own for a curve object are not in our records.
+describe('a custom easing curve with x outside 0–1 between two keyframes is refused by writeKeyframes and setTimeRemap (item 141)', () => {
+  const bezier = (...points: number[]) => ({ type: 'bezier', points });
+  const remap = (e: Editor, keyframes: unknown, extra: Record<string, unknown> = {}) => call(e, 'setTimeRemap', { itemId: 'vid', keyframes, ...extra });
+  const remapped = (...ks: any[]) => withVid({ timeRemap: prop(ks, 0) });
+  const curve = (e: Editor) => itemOf(e.doc, 'vid').timeRemap.keyframes as any[];
+  const text = (handle: string) => `${handle} must be [x, y] with x from 0 to 1 and y from -100 to 100.`;
+  const refusal = (doc: ProjectDocument, run: (e: Editor) => any, message: string) => {
+    const e = editor(doc), before = json(e.doc), r = run(e);
+    refused(e, before, r, 'INVALID_BEZIER_HANDLE'); expect(r.error).toBe('Invalid bezier handle'); expect(r.message).toBe(message);
+  };
+  it('writeKeyframes replace, x1 = 1.5 on the first of two keyframes', () => {
+    refusal(base(), e => wk(e, { borderWidth: { replace: [{ time: 0, value: 1, easing: bezier(1.5, 0, 0.58, 1) }, { time: 4, value: 5 }] } }), `[replace] ${text('outHandle')}`);
+  });
+  it('writeKeyframes add before a stored keyframe, x2 = -0.2', () => {
+    refusal(bw(kf(4000, 5)), e => wk(e, { borderWidth: { add: [{ time: 0, value: 1, easing: bezier(0.42, 0, -0.2, 1) }] } }), `[add/update] ${text('inHandle')}`);
+  });
+  it('writeKeyframes with only an out-handle: the missing side is the curve\'s own x2 = 1.5', () => {
+    refusal(base(), e => wk(e, { borderWidth: { replace: [{ time: 0, value: 1, easing: bezier(0.42, 0, 1.5, 1), outHandle: [0.3, 0.3] }, { time: 4, value: 5 }] } }), `[replace] ${text('inHandle')}`);
+  });
+  it('setTimeRemap replace, x1 = 1.5 on the first of two keyframes: no bracket prefix', () => {
+    refusal(base(), e => remap(e, [{ time: 0, value: 0, easing: bezier(1.5, 0, 0.58, 1) }, { time: 4, value: 5000 }]), text('outHandle'));
+  });
+  it('setTimeRemap merge (replace: false) before a stored keyframe, x1 = 1.5', () => {
+    refusal(remapped(kf(4000, 5000)), e => remap(e, [{ time: 0, value: 0, easing: bezier(1.5, 0, 0.58, 1) }], { replace: false }), text('outHandle'));
+  });
+  it('writeKeyframes that leaves such a stored curve between two other keyframes', () => {
+    refusal(bw(kf(1000, 1, bezier(1.5, 0, 0.58, 1)), kf(3000, 2), kf(6000, 3)), e => wk(e, { borderWidth: { add: [{ time: 8, value: 4 }] } }), `[add/update] ${text('outHandle')}`);
+  });
+  it('setTimeRemap merge that leaves such a stored curve between two other keyframes', () => {
+    refusal(remapped(kf(1000, 1000, bezier(1.5, 0, 0.58, 1)), kf(3000, 3000), kf(6000, 6000)), e => remap(e, [{ time: 8, value: 8000 }], { replace: false }), text('outHandle'));
+  });
+  it('writeKeyframes replace, x1 = 1.5 on the second of three keyframes', () => {
+    refusal(base(), e => wk(e, { borderWidth: { replace: [{ time: 0, value: 1 }, { time: 2, value: 3, easing: bezier(1.5, 0, 0.58, 1) }, { time: 4, value: 5 }] } }), `[replace] ${text('outHandle')}`);
+  });
+  it('writeKeyframes remove of the keyframe whose in-handle hid the stored curve\'s x2 = 1.5', () => {
+    refusal(bw(kf(1000, 1, bezier(0.42, 0, 1.5, 1)), { ...kf(3000, 2), inHandle: [0.6, 0.6] }, kf(6000, 3)), e => wk(e, { borderWidth: { remove: [3] } }), `[add/update] ${text('inHandle')}`);
+  });
+  it('accepted: writeKeyframes remove of the keyframe that carries the stored curve', () => {
+    const e = editor(bw(kf(1000, 1, bezier(1.5, 0, 0.58, 1)), kf(3000, 2), kf(6000, 3)));
+    expect(wk(e, { borderWidth: { remove: [1] } }).success).toBe(true); expect(times(e)).toEqual([3000, 6000]);
+  });
+  it('writeKeyframes on an effect parameter, x1 = 1.5 on the first of two keyframes', () => {
+    const e = editor(); call(e, 'writeEffects', { itemId: 'vid', add: [{ effectId: 'grayscale' }] });
+    const before = json(e.doc), n = e.bus.undoStack.length, j = e.journal.length;
+    const r = wk(e, { amount: { replace: [{ time: 0, value: 0, easing: bezier(1.5, 0, 0.58, 1) }, { time: 2, value: 100 }] } }, { effectId: 'grayscale_1' });
+    expect(r).toMatchObject({ success: false, code: 'INVALID_BEZIER_HANDLE', error: 'Invalid bezier handle' }); expect(r.message).toBe(`[replace] ${text('outHandle')}`);
+    expect(json(e.doc)).toBe(before); expect(e.bus.undoStack).toHaveLength(n); expect(e.journal).toHaveLength(j);
+  });
+  it('writeKeyframes on a mask property, x1 = 1.5 on the first of two keyframes', () => {
+    const mask = { id: 'm1', name: 'Mask', enabled: true, points: [], closed: true, mode: 'add', order: 0, colorIndex: 0, feather: 0, expansion: 0, opacity: 100, inverted: false, source: 'shape' };
+    refusal(withVid({ masks: [mask] }), e => wk(e, { feather: { replace: [{ time: 0, value: 0, easing: bezier(1.5, 0, 0.58, 1) }, { time: 2, value: 20 }] } }, { maskIndex: 0 }), `[replace] ${text('outHandle')}`);
+  });
+  it('writeKeyframes with only an in-handle on the second keyframe: x1 = 1.5 is still the curve\'s own', () => {
+    refusal(base(), e => wk(e, { borderWidth: { replace: [{ time: 0, value: 1, easing: bezier(1.5, 0, 0.58, 1) }, { time: 4, value: 5, inHandle: [0.6, 0.6] }] } }), `[replace] ${text('outHandle')}`);
+  });
+  it('accepted: a write that replaces the stored curve with linear, in both tools', () => {
+    const e = editor(bw(kf(1000, 1, bezier(1.5, 0, 0.58, 1)), kf(3000, 2)));
+    expect(wk(e, { borderWidth: { update: [{ time: 1, value: 1, easing: 'linear' }] } }).success).toBe(true); expect(stored(e, 'borderWidth').map(k => k.easing)).toEqual(['linear', 'linear']);
+    const m = editor(remapped(kf(1000, 1000, bezier(1.5, 0, 0.58, 1)), kf(3000, 3000)));
+    expect(remap(m, [{ time: 1, value: 1000, easing: 'linear' }], { replace: false }).success).toBe(true); expect(curve(m).map(k => k.easing)).toEqual(['linear', 'linear']);
+  });
+  // Accepted pairs [first keyframe, last keyframe], the same in both tools.
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ['the curve on the last keyframe runs nowhere', {}, { easing: bezier(1.5, 0, -0.2, 1) }],
+    ['x1 = 0, x2 = 1, y1 = 5, y2 = -3', { easing: bezier(0, 5, 1, -3) }, {}],
+    ['x1 = 1, x2 = 0, y1 = -3, y2 = 5', { easing: bezier(1, -3, 0, 5) }, {}],
+    ['two handles inside 0–1 replace a curve with x1 = 1.5', { easing: bezier(1.5, 0, 0.58, 1), outHandle: [0.3, 0.3] }, { inHandle: [0.6, 0.6] }],
+  ])('accepted: %s', (_name, first, last) => {
+    const e = editor();
+    expect(wk(e, { borderWidth: { replace: [{ time: 0, value: 1, ...first }, { time: 4, value: 5, ...last }] } }).success).toBe(true);
+    expect(stored(e, 'borderWidth')).toMatchObject([first, last]);
+    expect(remap(e, [{ time: 0, value: 0, ...first }, { time: 4, value: 5000, ...last }]).success).toBe(true);
+    expect(curve(e)).toMatchObject([first, last]);
+  });
+});
+
 describe('T04 F5 (D115): result messages in Xapp\'s form (RC 9.2 l.2726–2729, 10.8 l.3045–3054)', () => {
   const remap = (e: Editor, keyframes: unknown, extra: Record<string, unknown> = {}) => call(e, 'setTimeRemap', { itemId: 'vid', keyframes, ...extra });
   it('writeKeyframes success follows Xapp: "writeKeyframes: <p> updated (1 op)", one op per property (RC 9.2 l.2726, 10.8 l.3045–3053; E01: one add of 5)', () => {

@@ -5,9 +5,12 @@
 // Provisional (T03 command path notes): added error codes (INVALID_COMBINATION, MISSING_TRACK_ID, MIXED_MEDIA_KINDS, NO_ITEMS, VALIDATION_FAILED, OVERLAP_DETECTED,
 // MISSING_ITEM_IDS, MISSING_PARAM, GROUP_NOT_FOUND, slip codes, TRIM_AT_LIMIT), the slip intent sign, "Ripple reorder", the changeTrack from/to/message fields.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Transcript } from '../apps/web/src/analysis/types';
 import type { ProjectDocument, RecordData } from '../apps/web/src/store/model';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { paste } from '../apps/web/src/timeline/items';
+import { callTool } from '../apps/web/src/timeline/tools';
+import type { ToolContext } from '../apps/web/src/timeline/tools';
 import { assets, build, fixture, grouped, itemOf, links, mkItem, mkTrack, resetIds, span, useIds, video } from './t03-fixtures';
 
 beforeEach(() => useIds());
@@ -120,6 +123,12 @@ describe('addMedia (results §2 addMedia l.169)', () => {
     { code: 'VALIDATION_FAILED', data: { failures: [{ assetId: 'video_3', code: 'INVALID_ASSET_URL', error: "Asset 'video_3' does not have a valid source URL." }] } });
   failCase('per-item validation: trim beyond the source', { trackId: 'V2', items: [{ assetId: 'video_2', trimStart: 0, trimEnd: 99 }] },
     { code: 'VALIDATION_FAILED', data: { failures: [expect.objectContaining({ assetId: 'video_2', code: 'TRIM_EXCEEDS_SOURCE' })] } });
+  failCase('per-item validation: timelineStart below 0', { trackId: 'V2', timelineStart: -1, items: [{ assetId: 'video_1' }] },
+    { code: 'VALIDATION_FAILED', data: { failures: [{ assetId: 'video_1', code: 'INVALID_TIMELINE_START', error: 'timelineStart must be >= 0. Received: -1s.' }] } });
+  failCase('per-item validation: image duration 0', { trackId: 'V2', items: [{ assetId: 'image_1', duration: 0 }] },
+    { code: 'VALIDATION_FAILED', data: { failures: [{ assetId: 'image_1', code: 'INVALID_IMAGE_DURATION', error: 'Image duration must be positive. Received: 0s.' }] } });
+  failCase('per-item validation: trimEnd not after trimStart', { trackId: 'V2', items: [{ assetId: 'video_1', trimStart: 4, trimEnd: 2 }] },
+    { code: 'VALIDATION_FAILED', data: { failures: [{ assetId: 'video_1', code: 'INVALID_TRIM_RANGE', error: 'trimEnd must be greater than trimStart.' }] } });
   failCase('per-item validation: bounds combined with scaleMode', { trackId: 'V2', items: [{ assetId: 'video_1', bounds: { x: 0, y: 0, width: 100, height: 100 }, scaleMode: 'fit' }] },
     { code: 'VALIDATION_FAILED', data: { failures: [expect.objectContaining({ assetId: 'video_1', code: 'INVALID_COMBINATION' })] } });
   failCase('wrong track kind', { trackId: 'A1', items: [{ assetId: 'video_1' }] },
@@ -226,6 +235,32 @@ describe('reorderItems / moveItem before|after (results §2 reorderItems l.1041;
     const f = editor();
     expect(call(f, 'reorderItems', { beforeItemId: 'v1' })).toMatchObject({ code: 'MISSING_ITEM_IDS', error: 'itemIds is required' });
     expect(call(f, 'reorderItems', { itemIds: ['v2'] })).toMatchObject({ code: 'INVALID_COMBINATION', error: 'Provide exactly one of beforeItemId or afterItemId' });
+  });
+  // Error codes §3 CAPTION_OVERLAP; caption timing contract §4 (speech and hold are separate) and §6. v1 [0, 4) s says "one" at 1–2 s; w1 [4, 8) s on V2
+  // says "two" `wordAt` s into the clip. Moving v2 before v1 puts v1 at [4, 8) s, so "one" is spoken at 5–6 s and held to 6.5 s.
+  const captioned = (wordAt: number) => {
+    const e = editor(build({ tracks: [mkTrack('V1', 'video'), mkTrack('V2', 'video'), mkTrack('C1', 'caption')],
+      items: [video('v1', 'V1', 0, 4000), video('v2', 'V1', 4000, 8000, 4000), video('w1', 'V2', 4000, 8000, 0, 6000, { metadata: { assetId: 'asset-vid2' } })] }));
+    const words = (word: string, start: number, end: number): Transcript => ({ language: 'en', languages: ['en'], total_duration: 6, segments: [{ id: 0, start, end, text: word, speaker: 0, words: [{ word, start, end }] }] });
+    const ctx: ToolContext = { bus: e.bus, asset: id => assets().find(a => a.id === id),
+      captionData: id => ({ status: 'complete', transcript: id === 'asset-vid2' ? words('two', wordAt, wordAt + 0.5) : words('one', 1, 2), music: false }) };
+    const r = callTool(ctx, 'addCaptions', { trackId: 'C1', sourceItems: ['v1', 'w1'] });
+    expect(r.success, json(r)).toBe(true);
+    const spans = () => e.doc.items.filter(i => i.type === 'caption').map(i => [i.captionSourceItemId, i.display.from, i.display.to]);
+    expect(spans()).toEqual([['v1', 1000, 2500], ['w1', 4000 + wordAt * 1000, 5000 + wordAt * 1000]]);
+    return { e, spans };
+  };
+  it('a reorder that puts the words of one linked caption on top of another → CAPTION_OVERLAP; nothing changes', () => {
+    const { e } = captioned(1.5), before = json(e.doc); // "two" at 5.5 s, inside "one" at 5–6 s
+    const r = call(e, 'reorderItems', { itemIds: ['v2'], beforeItemId: 'v1' });
+    expect(r).toMatchObject({ success: false, code: 'CAPTION_OVERLAP' }); expect(r.timelineChanges).toBeUndefined();
+    expect(json(e.doc)).toBe(before); expect(e.labels()).toEqual(['Add captions']); expect(e.journal.map(j => j.label)).toEqual(['Add captions']);
+  });
+  it('the same reorder succeeds when only the hold would reach the next caption: the hold ends there', () => {
+    const { e, spans } = captioned(2.2); // "two" at 6.2 s, after "one" is spoken and inside its hold
+    const r = call(e, 'reorderItems', { itemIds: ['v2'], beforeItemId: 'v1' });
+    expect(r.success, json(r)).toBe(true); expect([span(e.doc, 'v2'), span(e.doc, 'v1')]).toEqual([[0, 4000], [4000, 8000]]);
+    expect(spans()).toEqual([['v1', 5000, 6200], ['w1', 6200, 7200]]); expect(e.labels()).toEqual(['Add captions', 'Ripple reorder']);
   });
 });
 
@@ -438,6 +473,35 @@ describe('deleteItems (results §2 deleteItems l.579; findings part 2 §37, §41
     expect(r.success).toBe(true); expect([span(e.doc, 'v2'), span(e.doc, 'v3')]).toEqual([[0, 4000], [6000, 8000]]);
     expect([span(e.doc, 'c2'), span(e.doc, 'c3')]).toEqual([[2000, 4000], [4000, 6000]]); expect(e.bus.undoStack).toHaveLength(1); only(e, 'Ripple delete');
   });
+  // A ripple delete of captions only runs as the ordinary delete: nothing shifts and the undo label is "Delete items", inside a track group too.
+  const spans = (doc: ProjectDocument, gone: string[]) => doc.items.filter(i => !gone.includes(i.id)).map(i => [i.id, i.display.from, i.display.to]);
+  const captionsOnly = (doc: ProjectDocument, itemIds: string[], args: Record<string, unknown>) => {
+    const e = editor(doc), kept = spans(e.doc, itemIds), r = call(e, 'deleteItems', { itemIds, ...args });
+    expect(r, JSON.stringify(r)).toMatchObject({ success: true, data: { deletedItemIds: itemIds } }); expect(r.data.shiftedItemIds).toEqual([]);
+    expect(spans(e.doc, [])).toEqual(kept); only(e, 'Delete items');
+  };
+  /** grouped() with a caption track C1 (c1 0-4000, c2 4000-6000) as the third member of g1. */
+  const groupedCaptions = () => {
+    const d = grouped(); d.tracks.push(mkTrack('C1', 'caption') as never); d.groups.g1.children.push({ type: 'track', id: 'C1' });
+    d.items.push(mkItem('c1', 'C1', 0, 4000, { type: 'caption', details: { text: 'one' } }) as never, mkItem('c2', 'C1', 4000, 6000, { type: 'caption', details: { text: 'two' } }) as never);
+    return d;
+  };
+  it('caption-only ripple delete: two caption items → "Delete items", nothing shifts', () => captionsOnly(fixture(), ['c1', 'c2'], { ripple: true }));
+  it('caption-only ripple delete: a text item with the caption sub-type → "Delete items", nothing shifts', () => {
+    const d = fixture(); Object.assign(itemOf(d, 'c1'), { type: 'text', details: { text: 'one', subType: 'caption' } }); captionsOnly(d, ['c1'], { ripple: true });
+  });
+  it('caption-only ripple delete inside a track group, ripple: true → "Delete items", nothing shifts', () => captionsOnly(groupedCaptions(), ['c1'], { ripple: true }));
+  it('caption-only ripple delete inside a track group, rippleGroupId → "Delete items", nothing shifts', () => captionsOnly(groupedCaptions(), ['c1'], { rippleGroupId: 'g1' }));
+  it('caption-only ripple delete through the UI intent → "Delete items", nothing shifts', () => {
+    const e = editor(), kept = spans(e.doc, ['c1', 'c2']); expect(e.intent({ type: 'deleteItems', itemIds: ['c1', 'c2'], ripple: true })).toMatchObject({ ok: true });
+    expect(spans(e.doc, [])).toEqual(kept); only(e, 'Delete items', 'user');
+  });
+  it('a mixed selection inside a track group keeps "Ripple group delete"', () => {
+    for (const args of [{ ripple: true }, { rippleGroupId: 'g1' }]) {
+      const e = editor(groupedCaptions()); const r = call(e, 'deleteItems', { itemIds: ['v1', 'w1', 'c1'], ...args });
+      expect(r.success, JSON.stringify(r)).toBe(true); expect(span(e.doc, 'v2')).toEqual([0, 4000]); only(e, 'Ripple group delete');
+    }
+  });
   it('rippleGroupId: a selection outside the group / spanning several groups / not continuous is refused with operationMayHaveRun:false', () => {
     const e = editor(grouped()); const b = json(e.doc);
     const r = call(e, 'deleteItems', { itemIds: ['t1'], rippleGroupId: 'g1' });
@@ -499,6 +563,14 @@ describe('two-path parity: UI intent and agent tool produce the identical docume
     if (t.labels) expect([a.bus.undoStack[0].label, b.bus.undoStack[0].label]).toEqual(t.labels);
     expect(a.bus.undoStack[0].source).toBe('user'); expect(b.bus.undoStack[0].source).toBe('agent');
     if (!t.labels) expect(a.journal.map(r => r.label)).toEqual(b.journal.map(r => r.label));
+  });
+});
+
+describe('moveItems intent to a new track', () => {
+  it('any unknown item id → ITEM_NOT_FOUND naming it; nothing changes, no entry', () => {
+    const e = editor(); const before = json(e.doc);
+    expect(e.intent({ type: 'moveItems', itemIds: ['v1', 'gone'], deltaMs: 0, trackId: null, newTrack: true, ripple: false })).toEqual({ ok: false, code: 'ITEM_NOT_FOUND', message: "Item 'gone' not found" });
+    expect(json(e.doc)).toBe(before); expect(e.bus.undoStack).toHaveLength(0); expect(e.journal).toHaveLength(0);
   });
 });
 

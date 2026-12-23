@@ -98,8 +98,10 @@ export const FUNCTIONS: Record<string, (x: number) => number> = {
 /** The 15 easing names (order of the "Options:" list is a provisional choice). */
 export const EASINGS = [...Object.keys(BEZIER), ...Object.keys(FUNCTIONS)];
 
-/** Cubic bezier (0,0)-(x1,y1)-(x2,y2)-(1,1) as y(x); x1, x2 in 0…1 keep x(t) monotonic. */
+/** Cubic bezier (0,0)-(x1,y1)-(x2,y2)-(1,1) as y(x). x1 and x2 are clamped to 0…1, which keeps x(t) monotonic: a stored
+ *  document can carry others. Xapp's builder throws there (RC 16.3); a throw in a render would take the editor down. */
 export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
+  x1 = Math.min(1, Math.max(0, x1)); x2 = Math.min(1, Math.max(0, x2));
   const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx, cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
   const X = (t: number) => ((ax * t + bx) * t + cx) * t, Y = (t: number) => ((ay * t + by) * t + cy) * t, dX = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
   return x => {

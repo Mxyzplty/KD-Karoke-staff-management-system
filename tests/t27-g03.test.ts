@@ -8,12 +8,14 @@
 // T27 slice 2 (the last three cases, on the synthetic folder's opt-in variant): c001's refusal before a project opens is replayed
 // and compared (lane A, item 86, 18:00, ruling 1; a later getAgentOverview is a named uncompared row), and each context /
 // viewItemDetails read is compared with g01's compares and marked rebuilt from its note (ruling 2).
+// T27 slice 3 (the last case): the replay runs under PARITY.weightFace 'keep' (Build 1; G-03 decision 1) and restores the switch after.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { G03_FIELDS, G03_FRAME_NAME, G03_IDS, G03_LATE_OVERVIEW, G03_ORDER, G03_PRE_OPEN, G03_READS, G03_REBUILT, writeSyntheticG03, type G03Fault } from '../parity/g03-synthetic';
+import type { ProjectDocument } from '../apps/web/src/store/model';
 
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
 let root: string;
@@ -138,8 +140,10 @@ describe('G-03 call replay (T27 first slice; synthetic stored folder, not Xapp p
       [{ '--tool-field': null }, /Use --golden G-03/, []],
       [{ '--frame-time-unit': 'ms' }, /--frame-time-unit must be frame for G-03/, []],
       [{ '--frame-name': String.raw`^slot(\d{2})-(.+)\.png$` }, /--frame-name does not map/, []],
-      [{}, /--export: unsupported scope for G-03/, ['--export']],
       [{ '--output': path.join(f.ref, 'report') }, /overlap/, []],
+      // T27 slice 3 (C8 assertion-only edit, lane A 13 Dec 06:12, ruling 1): was "--export: unsupported scope for G-03"; --export is
+      // supported now and needs --assets (ruling 4). Moved last so the rows above are checked before it.
+      [{}, /--export needs --assets/, ['--export']],
     ];
     for (const [over, message, extra] of cases) {
       const r = cli([...args(f, over), ...extra]);
@@ -193,5 +197,21 @@ describe('G-03 call replay (T27 first slice; synthetic stored folder, not Xapp p
     expect(steps(report).map(s => s.id)).toEqual([G03_PRE_OPEN, G03_ORDER[0], G03_LATE_OVERVIEW, ...G03_ORDER.slice(1), ...G03_READS]);
     expect(steps(report).find(s => s.id === G03_LATE_OVERVIEW)).toMatchObject({ tool: 'getAgentOverview', status: 'uncompared', replayed: false, compared: false,
       note: expect.stringMatching(/T23/) });
+  }, 120_000);
+
+  it('replays under weightFace "keep": after c013 sets weight 700, s04 keeps the Roboto Regular face, and the switch is restored', async () => {
+    // Imported here, not at the top, so a load failure reddens this case only and not the spawned-CLI cases above.
+    const { runG03 } = await import('../parity/g03'), { PARITY } = await import('../apps/web/src/text/parity-switches'), { resolveFont } = await import('../apps/web/src/text/font-registry');
+    const f = await folder(), seen: { doc: ProjectDocument; weightFace: string }[] = [];
+    const report = await runG03(f.ref, { calls: JSON.parse(await readFile(f.calls, 'utf8')), ...G03_FIELDS, frameName: G03_FRAME_NAME, frameTimeUnit: 'frame', output: f.out,
+      export: async (doc: ProjectDocument) => { seen.push({ doc: structuredClone(doc), weightFace: PARITY.weightFace }); return { diffs: [], summary: {} }; } });
+    expect(report.status).toBe('passed');
+    // The exported state is the replayed one, taken while the replay's switch is still set.
+    expect(seen).toHaveLength(1);
+    expect(seen[0].weightFace).toBe('keep');
+    const regular = resolveFont('Roboto', 'normal', 'normal')!.variant.face, bold = resolveFont('Roboto', '700', 'normal')!.variant.face;
+    expect(regular).not.toBe(bold);
+    expect(seen[0].doc.items.find(i => i.id === report.ids[G03_IDS.s04])?.details.fontFamily).toBe(regular);
+    expect(PARITY.weightFace).toBe('switch');
   }, 120_000);
 });

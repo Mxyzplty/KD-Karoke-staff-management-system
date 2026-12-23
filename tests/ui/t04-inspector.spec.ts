@@ -10,6 +10,8 @@ import { dragSlider, kf, panel, pick, playhead, prop, section, setBusOption, sli
 
 test.beforeEach(async ({ page }) => { await skipTour(page); });
 const itemOf = (doc: any, id: string) => doc.items.find((i: any) => i.id === id);
+/** The accessible names, titles and texts of every control in a scope. */
+const controlNames = (scope: any): Promise<string[]> => scope.locator('button, a, input, select, summary, [role="button"], [role="switch"], [role="slider"], [role="tab"]').evaluateAll((els: Element[]) => els.map(e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.textContent].filter(Boolean).join(' | ')));
 const last = async (page: any) => { const log = await intents(page); return log[log.length - 1]; };
 
 test.describe('sheet structure and accessible names (§46.6 l.383–391)', () => {
@@ -21,8 +23,19 @@ test.describe('sheet structure and accessible names (§46.6 l.383–391)', () =>
     await expect(sliderIn(basic, 'Bright')).toHaveCount(0);
     const speed = await section(page, 'Speed & Time Remap'); await expect(sliderIn(speed, 'Speed')).toBeVisible();
     const tf = await section(page, 'Transform'); for (const n of ['Scale', 'Rotation', 'X', 'Y']) await expect(sliderIn(tf, n)).toBeVisible();
-    const ap = await section(page, 'Appearance'); for (const n of ['Radius', 'Outline Size']) await expect(sliderIn(ap, n)).toBeVisible();
+    const ap = await section(page, 'Appearance'); for (const n of ['Radius', 'Size']) await expect(sliderIn(ap, n)).toBeVisible();
     const sh = await section(page, 'Shadow'); for (const n of ['X', 'Y', 'Blur']) await expect(sliderIn(sh, n)).toBeVisible();
+  });
+  // Xapp's stored inspector text, video and image (lane R raw read, 26 Nov, findings §4; fix queue l.191): Appearance →
+  // Radius → 0px → Outline → Color → Size. "Size" is a slider under an Outline heading, not "Outline Size".
+  const appearanceLabels = (ap: any) => ap.locator('h5, label.row, [role="slider"]').evaluateAll((els: Element[]) =>
+    els.map(e => e.matches('label.row') ? (e.firstChild?.textContent ?? '').trim() : e.getAttribute('aria-label') ?? (e.textContent ?? '').trim()));
+  for (const [id, type] of [['vid', 'video'], ['img', 'image']]) test(`${type}: Appearance reads Radius, then an Outline heading over Color and Size (Xapp stored text)`, async ({ page }) => {
+    await openEditor(page, t04Doc()); await pick(page, id);
+    const ap = await section(page, 'Appearance'); await expect(sliderIn(ap, 'Radius')).toBeVisible();
+    expect(await appearanceLabels(ap)).toEqual(['Radius', 'Outline', 'Color', 'Size']);
+    await expect(ap.getByRole('heading', { name: 'Outline', exact: true })).toBeVisible();
+    await expect(sliderIn(ap, 'Size')).toBeVisible();
   });
   test('slider ranges: Opacity 0–100 %, Volume 0–300 % (§46.6), Speed 0.1–4 (§46.11); Scale 0–500 % is provisional choice, not Xapp parity', async ({ page }) => {
     await openEditor(page, t04Doc()); await pick(page, 'vid');
@@ -179,6 +192,19 @@ test.describe('keyframe diamond, time row, delete link (brief §1, §7; §46.10)
     await basic.getByRole('button', { name: 'Delete Opacity keyframe' }).click(); expect((await last(page)).intent).toMatchObject({ type: 'deleteKeyframe', target: { keyframeId: p.keyframes[0].id } });
     expect(itemOf(await liveDoc(page), 'vid').properties.opacity.keyframes).toEqual([]); await expect(basic.getByRole('button', { name: 'Add Opacity keyframe' })).toBeVisible();
     expect(await undoLabels(page)).toEqual(['Edit items', 'Edit items', 'Edit items']);
+  });
+  test('W2: the time row and its Delete link show only while the playhead is on the keyframe (T04 ticket l.70)', async ({ page }) => {
+    await openEditor(page, t04Doc({ vid: { properties: { opacity: prop(1, [kf('k1', 1000, 1), kf('k2', 3000, 0.5)]) } } })); await pick(page, 'vid'); const basic = await section(page, 'Basic');
+    const row = basic.locator('.kf-time'), del = basic.getByRole('button', { name: 'Delete Opacity keyframe' });
+    await playhead(page, 2000); await expect(row).toContainText('1.00s'); await expect(del).toBeVisible(); // k1: clip start 1.000 s + 1.000 s
+    await playhead(page, 3000); await expect(basic.getByRole('button', { name: 'Add Opacity keyframe' })).toBeEnabled(); await expect(row).toHaveCount(0); await expect(del).toHaveCount(0); // inside the clip, between k1 and k2
+    await playhead(page, 2000); await expect(row).toContainText('1.00s'); await expect(del).toBeVisible();
+  });
+  test('W6: no previous / next keyframe control in the inspector of a clip with keyframes (T04 ticket l.70, §46.10)', async ({ page }) => {
+    await openEditor(page, t04Doc({ vid: { properties: { opacity: prop(1, [kf('k1', 1000, 1), kf('k2', 3000, 0.5)]) } } })); await pick(page, 'vid'); const basic = await section(page, 'Basic');
+    await playhead(page, 2000); await expect(basic.getByRole('button', { name: 'Opacity keyframe at playhead' })).toBeVisible(); await expect(basic.getByRole('button', { name: 'Delete Opacity keyframe' })).toBeVisible();
+    const names = await controlNames(panel(page)); expect(names.some(n => n.includes('Opacity keyframe at playhead'))).toBe(true);
+    expect(names.filter(n => /\b(prev|previous|next)\b/i.test(n))).toEqual([]);
   });
   test('deleteKeyframe with no target is a no-op: {ok:true}, no entry', async ({ page }) => {
     const id = await openEditor(page, clipDoc()); await pick(page, 'vid'); const before = await stored(page, id);
