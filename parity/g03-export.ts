@@ -42,6 +42,8 @@ export type ParitySwitchProof = { served: number; replaced: number[] };
 export type G03Exporter = (doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string) => Promise<{ runs: RangeRun[]; switches: ParitySwitchProof; fonts: { cjk: number } }>;
 
 export const ALPHA_THRESHOLD = 8 / 255, INK = 8;
+/** Frames per ffmpeg decode call: g08-export's ff() reads at most 1 GiB (maxBuffer 1 << 30, l.141); 129 at 1080 × 1920. */
+export const decodeCap = (W: number, H: number) => Math.max(1, Math.floor(2 ** 30 / (W * H * 4)));
 export const TOLERANCES = { positionPx: 1, size: 0.01, alpha: 0.01, offsetPx: 1 };
 const S4_FILE = 'synthetic/S4-black-1080x1920-3s.mp4';
 const CJK_FONT = /NotoSansSC.*\.(ttf|otf|woff2?)$/i;
@@ -139,7 +141,7 @@ function withPlaceholders(doc: ProjectDocument): { doc: ProjectDocument; used: s
   return { doc: out, used: [...used].sort() };
 }
 
-export type G03CompareOptions = { frameName: string; media?: { S4?: string }; store?: string; port?: number; exporter?: G03Exporter };
+export type G03CompareOptions = { frameName: string; media?: { S4?: string }; store?: string; port?: number; maxDecodeFrames?: number; exporter?: G03Exporter };
 export function compareExport(referenceDir: string, o: G03CompareOptions): G03Export {
   return async (doc, at, out) => {
     const fps = fpsOf(doc), plan = exportPlan(doc), store = o.store ?? process.env.CUTFRAME_FIXTURES;
@@ -190,8 +192,9 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
       if (run.error !== undefined || !run.file) { for (const s of want) diff(s, 'export', 'an exported frame', run.error ?? null, undefined, `the export of frames ${a}-${b} failed`); continue; }
       if (run.frames !== b - a + 1) throw Error(`The export of frames ${a}-${b} has ${run.frames} frames`);
       if (!want.length) continue;
-      const exported = decodeFrames(run.file, want.map(s => s.frame - a), W, H);
-      for (const s of want) {
+      let exported = new Map<number, Uint8Array>(); const cap = o.maxDecodeFrames ?? decodeCap(W, H);
+      for (const [j, s] of want.entries()) {
+        if (j % cap === 0) exported = decodeFrames(run.file, want.slice(j, j + cap).map(x => x.frame - a), W, H);
         const png = path.join(folder, s.file), size = videoSize(png), n = graphemesAt(doc, s.frame * 1000 / fps);
         const row: { [key: string]: Json } = { file: s.file, frame: s.frame, slot: s.slot, k: s.k, script: s.script, graphemes: n };
         rows.push(row);
