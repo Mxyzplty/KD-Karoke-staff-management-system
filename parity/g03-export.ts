@@ -20,7 +20,8 @@
 //     the page fetched it through T05's routes (fonts.cjk > 0); else they skip (T05's notice or CJK_UNSERVED): uncompared (ruling 3).
 //     Every other Google Fonts request gets a 404 from a catch-all route, registered first so that T05's two routes win (fix 2).
 // The media: the stored S4 asset id (--assets) is placed as '@S4' and uploaded from --media S4=<file> (SHA-256 recorded, not
-// checked) or from the fixture store (manifest-checked). A missing frames/export/ leaves the export uncompared (own provisional).
+// checked) or from the fixture store (manifest-checked). A missing frames/export/ leaves the export uncompared (own provisional), and so
+// does a missing stored frame: the frames there are compared, but the export never passes on them alone (l.552; main session, item 132).
 // Run by Author on D2 only; implementers test it with an injected exporter (tests/t27-g03-export.test.ts) and the wiring in Chromium.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
@@ -145,7 +146,9 @@ function withPlaceholders(doc: ProjectDocument): { doc: ProjectDocument; used: s
   return { doc: out, used: [...used].sort() };
 }
 
-export type G03CompareOptions = { frameName: string; media?: { S4?: string }; store?: string; port?: number; maxDecodeFrames?: number; exporter?: G03Exporter };
+/** The stored export frames per script (tickets T27 l.549, l.550). `expected` replaces them for a synthetic folder, and the report says so. */
+const FRAMES: Record<Script, number> = { latin: 420, emoji: 400, cjk: 400 };
+export type G03CompareOptions = { frameName: string; media?: { S4?: string }; store?: string; port?: number; maxDecodeFrames?: number; exporter?: G03Exporter; expected?: Record<Script, number> };
 export function compareExport(referenceDir: string, o: G03CompareOptions): G03Export {
   return async (doc, at, out) => {
     const fps = fpsOf(doc), plan = exportPlan(doc), store = o.store ?? process.env.CUTFRAME_FIXTURES;
@@ -157,10 +160,13 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
     // A full export drops a leading gap (§53.8.2), so a stored frame index and a timeline frame could differ: refused, not guessed.
     if (plan.shiftMs > 0) throw Error(`The exported state starts with a ${plan.shiftMs} ms gap, which Cutframe's full export drops (§53.8.2); stored frame indices cannot be placed on the timeline`);
     const stored = storedFrames((await readdir(folder)).filter(n => n.toLowerCase().endsWith('.png')), o.frameName);
-    const count = (s: Script) => stored.filter(x => x.script === s).length;
+    const count = (s: Script) => new Set(stored.filter(x => x.script === s).map(x => x.frame)).size, expected = o.expected ?? FRAMES;
     summary.frames = { latin: count('latin'), emoji: count('emoji'), cjk: count('cjk') };
+    summary.expected = { ...expected, from: o.expected ? 'the expected option' : 'tickets T27' };
     const fontsDir = store ? path.join(store, 'fonts') : undefined, cjkName = fontsDir && existsSync(fontsDir) ? readdirSync(fontsDir).find(f => CJK_FONT.test(f)) : undefined;
     const skipCjk = !cjkName && summary.frames.cjk > 0, diffs: G03FrameDiff[] = [], open: string[] = [];
+    const short = (['latin', 'emoji', 'cjk'] as const).filter(s => count(s) < expected[s]);
+    if (short.length) open.push(`Stored frames are missing from frames/export/ (there: ${short.map(s => `${s} ${count(s)} of ${expected[s]}`).join(', ')}), so the export cannot pass`);
     if (skipCjk) { summary.skipped = { cjk: { frames: summary.frames.cjk, notice: CJK_SKIP } }; open.push(CJK_SKIP); }
     const wanted = stored.filter(s => !(skipCjk && s.script === 'cjk'));
     const diff = (s: Stored, check: string, expected: Json, actual: Json, grapheme?: number, note?: string) => diffs.push({ part: 'frame', path: `frames/export/${s.file}${grapheme === undefined ? '' : `.g${grapheme}`}.${check}`,

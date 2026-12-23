@@ -9,7 +9,8 @@
 // The frame index: --frame-name's group 4 is f and group 3 is t in seconds; f = round(30 × t) is checked on probe names first, so a
 // regex that pairs the wrong group is refused (own provisional reading of the ticket's name layout).
 // The media: the stored S1 and S4 asset ids (--assets) are placed as '@S1' / '@S4' and uploaded from --media (SHA-256 recorded, not
-// checked) or from the fixture store (manifest-checked). A missing frames/export/ leaves the export uncompared (own provisional).
+// checked) or from the fixture store (manifest-checked). A missing frames/export/ leaves the export uncompared (own provisional), and so
+// does a missing stored frame: the frames there are compared, but the export never passes on them alone (l.552; main session, item 132).
 // Run by Author on D2 only; implementers test it with an injected exporter (tests/t27-g04-export.test.ts).
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -60,7 +61,9 @@ function withPlaceholders(doc: ProjectDocument): { doc: ProjectDocument; used: s
   return { doc: out, used: [...used].sort() };
 }
 
-export type G04CompareOptions = { frameName: string; frameTimeUnit: string; media?: { S1?: string; S4?: string }; store?: string; port?: number; exporter?: G04Exporter };
+/** The stored export frames (tickets T27 l.513, l.530). `expected` replaces the count for a synthetic folder, and the report says so. */
+const FRAMES = 70;
+export type G04CompareOptions = { frameName: string; frameTimeUnit: string; media?: { S1?: string; S4?: string }; store?: string; port?: number; exporter?: G04Exporter; expected?: number };
 export function compareExport(referenceDir: string, o: G04CompareOptions): G04Export {
   const mapping = g04FrameMapping(o.frameName, o.frameTimeUnit);
   return async (doc, at, out) => {
@@ -80,6 +83,8 @@ export function compareExport(referenceDir: string, o: G04CompareOptions): G04Ex
     }
     if (!stored.length) throw Error('frames/export/ holds no stored frame');
     stored.sort((a, b) => a.frame - b.frame);
+    const expected = o.expected ?? FRAMES;
+    summary.expected = { frames: expected, from: o.expected === undefined ? 'tickets T27' : 'the expected option' };
     const diffs: G04FrameDiff[] = [], past = stored.filter(s => s.frame >= plan.count), inPlan = stored.filter(s => s.frame < plan.count);
     for (const s of past) diffs.push({ part: 'frame', path: `frames/export/${s.file}`, frame: s.frame, expected: `frame ${s.frame}`, actual: null, note: `past the end of Cutframe's export (${plan.count} frames)` });
 
@@ -113,6 +118,6 @@ export function compareExport(referenceDir: string, o: G04CompareOptions): G04Ex
     }
     const values = rows.map(r => r.ssim).filter((v): v is number => typeof v === 'number');
     Object.assign(summary, { frames: values.length, minSsim: values.length ? Math.min(...values) : null, rows });
-    return { diffs, summary };
+    return { diffs, summary, ...(stored.length < expected ? { uncompared: `Stored frames are missing from frames/export/ (there: ${stored.length} of ${expected}), so the export cannot pass` } : {}) };
   };
 }
