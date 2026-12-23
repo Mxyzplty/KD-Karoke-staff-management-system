@@ -17,6 +17,7 @@ import type { Json } from './normalise';
 import { inside } from './runner';
 import { sha256 } from './fixtures';
 import { clusters, decodeFrames, exportRanges, MIN_SSIM, ssim, storeFile, videoSize, type RangeRun } from './g08-export';
+import { frameSpan } from './g06-export';
 import { exportPlan, fpsOf } from '../apps/web/src/render/model';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 
@@ -93,7 +94,7 @@ export function compareExport(referenceDir: string, o: G04CompareOptions): G04Ex
     }
     summary.media = mediaRows;
     const ranges = clusters(inPlan.map(s => s.frame));
-    const exporter = o.exporter ?? ((d, m, r, dir) => exportRanges(d, m, r, dir, { port: o.port, title: 'G-04 export', persistent: true }));
+    const exporter = o.exporter ?? ((d, m, r, dir) => exportRanges(d, m, r, dir, { port: o.port, title: 'G-04 export', persistent: true, span: frameSpan }));
     const runs = ranges.length ? await exporter(placed.doc, files, ranges, out) : [];
     summary.ranges = runs.map(r => ({ range: r.range, file: r.file ?? null, error: r.error ?? null }));
     const { width: W, height: H } = doc.size ?? { width: 1080, height: 1920 }, rows: { [key: string]: Json }[] = [];
