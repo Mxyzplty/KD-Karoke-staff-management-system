@@ -14,8 +14,8 @@
 // Provisional choices, not Xapp parity: the IoU is the soft IoU Σmin / Σmax of the two coverage planes over the box holding
 // both paths' anchors and handles; a stored item id not learnt from a call is paired by span, else as the only unpaired shape.
 // T27 slice 3 (tickets T27 Build 3, "What is stored for G-04"; lane A's rulings of 13 Dec 05:51 and 06:12). With `export` (--export,
-// parity/g04-export.ts) the state at the exportProject step x001 (the last one), or at the end of the last part, is exported and
-// compared in report.export: a difference there fails the run, an uncompared export leaves it uncompared. The exportProject row
+// parity/g04-export.ts) the state at the last successful exportProject step x001, or at the end of the last part (none listed), is
+// compared in report.export (none succeeded: uncompared): a difference fails the run, uncompared leaves it so. The exportProject row
 // stays uncompared and names report.export. --assets (only with --export) maps the stored S1 and S4 asset ids to the fixtures. The
 // mask steps are then applied, so the exported state carries the masks, but stay uncompared (T12 compares them). Without `export`
 // nothing changes.

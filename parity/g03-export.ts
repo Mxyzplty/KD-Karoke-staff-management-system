@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // `parity --golden G-03 … --export --assets <assets.json> [--media S4=<file>]` (tickets T27 Build 2 and 4; lane A's rulings of
-// 13 Dec 05:51 and 06:12): the replayed project (parity/g03.ts runG03, the state at its exportProject step or at the end) is exported
+// 13 Dec 05:51 and 06:12): the replayed project (parity/g03.ts: the last successful exportProject's state, or the end) is exported
 // by Cutframe's own export in headless Chromium (parity/g08-export.ts exportRanges, one range export per cluster of stored frames)
 // with the parity switches on: weightFace 'keep' and fontChain 'bundled' (apps/web/src/text/parity-switches.ts). The page gets
 // 'keep' from a context route on that module's Vite body: exactly one `weightFace: 'switch'` default is replaced per served body
@@ -16,8 +16,8 @@
 //     SSIM >= 0.98 on the whole frame (A15; parity/runner.ts compareFrames, the global SSIM of the T00 harness).
 //   - Emoji and CJK (timing and motion only, G-03 decision 2): each grapheme's centre offset from its centre in the slot's last
 //     stored frame within ±1 px, and its alpha relative to that frame within ±0.01; never in A15's count.
-//   - CJK frames are compared only when a Noto Sans SC file sits in <store>/fonts (T05's check: tests/ui/t05-text.spec.ts l.303), and
-//     the page then loads it through T05's routes; without it they skip with T05's notice and the export stays uncompared (ruling 3).
+//   - CJK frames are compared only when a Noto Sans SC file sits in <store>/fonts (T05's check: tests/ui/t05-text.spec.ts l.303) and
+//     the page fetched it through T05's routes (fonts.cjk > 0); else they skip (T05's notice or CJK_UNSERVED): uncompared (ruling 3).
 //     Every other Google Fonts request gets a 404 from a catch-all route, registered first so that T05's two routes win (fix 2).
 // The media: the stored S4 asset id (--assets) is placed as '@S4' and uploaded from --media S4=<file> (SHA-256 recorded, not
 // checked) or from the fixture store (manifest-checked). A missing frames/export/ leaves the export uncompared (own provisional).
@@ -192,8 +192,8 @@ export function compareExport(referenceDir: string, o: G03CompareOptions): G03Ex
     type Side = { bands: Band[]; n: number; ok: boolean };
     const seen = new Map<string, { s: Stored; theirs: Side; ours: Side }>(), latinSsim: number[] = [];
     for (const run of runs) {
-      const [a, b] = run.range, want = inPlan.filter(s => s.frame >= a && s.frame <= b && !(unserved && s.script === 'cjk'));
-      if (run.error !== undefined || !run.file) { for (const s of want) diff(s, 'export', 'an exported frame', run.error ?? null, undefined, `the export of frames ${a}-${b} failed`); continue; }
+      const [a, b] = run.range, inRange = inPlan.filter(s => s.frame >= a && s.frame <= b), want = inRange.filter(s => !(unserved && s.script === 'cjk'));
+      if (run.error !== undefined || !run.file) { for (const s of inRange) diff(s, 'export', 'an exported frame', run.error ?? null, undefined, `the export of frames ${a}-${b} failed`); continue; }
       if (run.frames !== b - a + 1) throw Error(`The export of frames ${a}-${b} has ${run.frames} frames`);
       if (!want.length) continue;
       let exported = new Map<number, Uint8Array>(); const cap = o.maxDecodeFrames ?? decodeCap(W, H);

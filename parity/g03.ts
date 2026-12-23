@@ -20,8 +20,8 @@
 // T27 slice 3 (lane A, 13 Dec 05:51 and 06:12). The whole replay runs under the parity switch weightFace 'keep' (apps/web/src/text/
 // parity-switches.ts; restored after the run): a face picked by family stays when a later call changes the weight. --assets maps
 // the stored S4 asset id to the S4 fixture (as G-18's --assets). With `export` (--export, parity/g03-export.ts) the state at the
-// exportProject step (the last one), or at the end of the replay, is exported and compared in report.export: a difference there
-// fails the run, an uncompared export leaves it uncompared. The exportProject row itself stays uncompared and names report.export.
+// last successful exportProject step (no exportProject record read: the end of the replay; none succeeded: uncompared) is compared
+// in report.export: a difference fails the run, uncompared leaves it so; exportProject rows stay uncompared and name report.export.
 // Not in this slice: the preview JPEGs (frames/preview/).
 // Run by Author on D2 only; implementers test it on synthetic folders (parity/g03-synthetic.ts).
 import { mkdir, realpath } from 'node:fs/promises';
