@@ -87,10 +87,10 @@ const store = async (name: string, cjk: boolean) => {
   if (cjk) await writeFile(path.join(dir, 'fonts', 'NotoSansSC-synthetic.otf'), 'not a font: the fake exporter draws no glyphs');
   return dir;
 };
-const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches; fonts?: { cjk: number }; maxDecodeFrames?: number }) => runG03(f.ref, {
+const run = async (f: Folder, o: { store: string; seen?: Seen[]; switches?: Switches; fonts?: { cjk: number }; maxDecodeFrames?: number; exporter?: G03Exporter }) => runG03(f.ref, {
   calls: JSON.parse(await readFile(f.calls, 'utf8')), ...G03_FIELDS, frameName: G03_FRAME_NAME, frameTimeUnit: 'frame', output: f.out,
   assets: JSON.parse(await readFile(f.assets, 'utf8')),
-  export: compareExport(f.ref, { frameName: G03_FRAME_NAME, media: { S4: f.s4 }, store: o.store, maxDecodeFrames: o.maxDecodeFrames, exporter: fake(o.seen ?? [], o.switches, o.fonts) }) });
+  export: compareExport(f.ref, { frameName: G03_FRAME_NAME, media: { S4: f.s4 }, store: o.store, maxDecodeFrames: o.maxDecodeFrames, exporter: o.exporter ?? fake(o.seen ?? [], o.switches, o.fonts) }) });
 /** N = 60 × (slot − 1) + k, slot 61 = 3600 + k (tickets T27 Build 4). */
 const frameOf = (name: string) => { const m = new RegExp(G03_FRAME_NAME).exec(name)!; return 60 * (Number(m[1]) - 1) + Number(m[5]); };
 type FrameDiff = { part: string; path: string; slot: number; frame: number; grapheme?: number; check: string; expected: unknown; actual: unknown };
@@ -229,5 +229,17 @@ describe('G-03 --export (T27 slice 3; synthetic stored folder and an injected ex
       expect(r.status).toBe(1);
       expect(r.stdout).toBe('');
     }
+  }, T);
+
+  it('still fails a failed export of a CJK-only range when the font is in the store but unserved: a skip never hides a fail (fix 3, R1)', async () => {
+    // Frame 330 (slot 6, k30, CJK) is an export range of its own: frames 310 and 359 lie more than CLUSTER_GAP (15) frames away.
+    const seen: Seen[] = [], inner = fake(seen, undefined, { cjk: 0 }), failing = 'synthetic: the export of frames 330-330 failed';
+    const exporter: G03Exporter = async (doc, media, ranges, out) => { const r = await inner(doc, media, ranges, out); return { ...r, runs: r.runs.map(x => x.range[0] === 330 && x.range[1] === 330 ? { range: x.range, error: failing } : x) }; };
+    const f = await folder('cjk-unserved-error'), report = await run(f, { store: await store('store-cjk-unserved-error', true), exporter });
+    expect(seen[0].ranges).toContainEqual([330, 330]);
+    expect(report.export?.status).toBe('failed');
+    expect(report.export).toMatchObject({ fontsServed: { cjk: 0 }, skipped: { cjk: { frames: G03_EXPORT.cjk.length } } });
+    expect(report.export!.diffs).toEqual([expect.objectContaining({ part: 'frame', check: 'export', slot: 6, frame: 330, actual: failing })]);
+    expect(report.status).toBe('failed');
   }, T);
 });
