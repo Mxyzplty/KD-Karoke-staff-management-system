@@ -123,7 +123,7 @@ const watchers = new Set<() => void>();
 function changed() { for (const l of watchers) l(); }
 /** Library → Exports: onRecords gets the records now and again after each completed or released export, so the list shows a new row
  *  and drops a revoked link without a reload (review r2 N2). Only the latest load is passed on. Returns the unsubscribe. */
-export function watchExports(store: Pick<ProjectStore, 'rows'>, onRecords: (records: ExportRecord[]) => void, onError: (e: unknown) => void) {
+export function watchExports(store: Pick<ProjectStore, 'rowsIn'>, onRecords: (records: ExportRecord[]) => void, onError: (e: unknown) => void) {
   let live = true, seq = 0;
   const load = () => {
     const n = ++seq;

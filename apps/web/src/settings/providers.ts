@@ -4,18 +4,20 @@
 // connection's origin, so changing the base URL to another origin drops it. Keyed requests go only to that origin.
 // connectProviders hands the chosen models to repair (T08) and auto-title (T19); T20 and T23 read modelFor.
 import type { ProjectStore } from '../store/database';
+import { CHAT_MAX_TOKENS } from '../chat/outgoing';
 import { setTitleProvider } from '../analysis/title';
 import { replyCode, setRepairModel, systemPrompt, userMessage } from '../mg/repair';
 import type { RepairModel } from '../mg/repair';
 import { countTurn } from './meter';
-import { originOf, runTurn } from './protocols';
+import { originOf, runTurn, unfinished } from './protocols';
 import type { Answer, Protocol, Target, Turn } from './protocols';
 import { getSecret, putSecret, removeSecret, secretOrigin } from './secrets';
 
 export type Job = 'chat' | 'repair' | 'title' | 'reframe';
 export type Connection = { id: string; label: string; protocol: Protocol; baseUrl: string };
 export type ModelChoice = { connection: string; model: string };
-export type ProviderSettings = { connections: Connection[]; fallback: ModelChoice | null; jobs: Partial<Record<Job, ModelChoice>>; speech: 'local' | 'elevenlabs' };
+/** windows: the context window per model, keyed `JSON.stringify([connectionId, model])` (T20 slice 3 plan v2 §5.6, G7b); an old row has none. */
+export type ProviderSettings = { connections: Connection[]; fallback: ModelChoice | null; jobs: Partial<Record<Job, ModelChoice>>; speech: 'local' | 'elevenlabs'; windows?: Record<string, number> };
 export const JOBS: { job: Job; label: string }[] = [{ job: 'chat', label: 'Built-in chat' }, { job: 'repair', label: 'Motion-graphic repair' }, { job: 'title', label: 'Project titles' }, { job: 'reframe', label: 'Reframe guide' }];
 /** Connection presets. Billed by the provider, or by nobody on a local server. Pricing/key pages reached on 4 Nov 2026,
  *  except OpenAI's two, whose canonical URLs returned 403 to an automated fetch and are listed unverified (T21 open question). */
@@ -55,12 +57,13 @@ export async function saveConnection(store: Store, connection: Connection, key?:
   await saveProviders(store, next);
   return next;
 }
-/** Remove: the connection, its key and every model choice that used it. */
+/** Remove: the connection, its key, every model choice that used it and its windows. */
 export async function removeConnection(store: Store, id: string): Promise<ProviderSettings> {
   const settings = await readProviders(store);
   await removeSecret(keyId(id));
   const next: ProviderSettings = { ...settings, connections: settings.connections.filter(c => c.id !== id), fallback: settings.fallback?.connection === id ? null : settings.fallback,
-    jobs: Object.fromEntries(Object.entries(settings.jobs).filter(([, choice]) => choice.connection !== id)) };
+    jobs: Object.fromEntries(Object.entries(settings.jobs).filter(([, choice]) => choice.connection !== id)),
+    ...(settings.windows ? { windows: Object.fromEntries(Object.entries(settings.windows).filter(([key]) => JSON.parse(key)[0] !== id)) } : {}) };
   await saveProviders(store, next);
   return next;
 }
@@ -86,7 +89,8 @@ async function apiNames() {
 }
 const repairModel = (choice: NonNullable<ReturnType<typeof modelFor>>): RepairModel => async request => {
   try {
-    const text = (await complete(choice, { system: systemPrompt(await apiNames()), user: userMessage(request) })).text;
+    const answer = await complete(choice, { system: systemPrompt(await apiNames()), user: userMessage(request), maxTokens: CHAT_MAX_TOKENS }), { text } = answer;
+    if (unfinished(answer, CHAT_MAX_TOKENS)) return { error: 'The model didn\'t finish its answer.' };
     return text.trim() ? { code: replyCode(text) } : { error: 'The model returned no code.' };
   } catch (e) { return { error: (e as Error).message }; }
 };

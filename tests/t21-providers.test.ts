@@ -64,6 +64,13 @@ describe('protocol answers', () => {
   test('Gemini: joins text parts, sees functionCall, reads usageMetadata', () => {
     expect(readAnswer(gemini, { candidates: [{ content: { parts: [{ text: 'x' }, { functionCall: {} }] } }], usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 8 } })).toMatchObject({ text: 'x', toolCalled: true, input: 7, output: 8 });
   });
+  test('Gemini: the thought tokens count as output, as in the chat; a missing count is 0', () => {
+    const output = (counts: object) => readAnswer(gemini, { usageMetadata: { promptTokenCount: 7, ...counts } }).output;
+    expect(output({ candidatesTokenCount: 8, thoughtsTokenCount: 5 })).toBe(13);
+    expect(output({ thoughtsTokenCount: 5 })).toBe(5);
+    expect(output({ candidatesTokenCount: 8 })).toBe(8);
+    expect(output({})).toBe(0);
+  });
   test('an empty or malformed body reads as an empty answer instead of throwing', () => {
     for (const t of [openai, anthropic, gemini]) expect(readAnswer(t, {})).toMatchObject({ text: '', toolCalled: false });
     expect(readAnswer(openai, null)).toMatchObject({ text: '' });

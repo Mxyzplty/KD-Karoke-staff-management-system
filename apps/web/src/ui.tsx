@@ -2,6 +2,7 @@
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { create } from 'zustand';
+import { recordError } from './chat/error-log';
 import { storageError, StoreError } from './store/model';
 type Notice = { id: number; text: string };
 /** The timers of notices added with ms; a manual dismiss clears its timer. */
@@ -16,7 +17,7 @@ const useNotices = create<{ notices: Notice[]; add: (text: string, ms?: number) 
 }));
 /** With ms, the notice is dismissed after ms (T16 W10); without it, it stays until dismissed. */
 export const notify = (text: string, { ms }: { ms?: number } = {}) => useNotices.getState().add(text, ms);
-export function reportError(error: unknown) { const e = storageError(error); notify(`${e instanceof StoreError ? `${e.code}: ` : ''}${e.message}`); }
+export function reportError(error: unknown) { const e = storageError(error), text = `${e instanceof StoreError ? `${e.code}: ` : ''}${e.message}`; recordError(text); notify(text); }
 export const unavailable = (feature: string, owner: string) => notify(`${feature} is not yet implemented (${owner}).`);
 export function Notifications() {
   const { notices, dismiss } = useNotices(), ref = useRef<HTMLElement>(null);

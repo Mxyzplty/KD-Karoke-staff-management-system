@@ -127,6 +127,7 @@ export class ProjectStore {
       await request(settings.delete(IDBKeyRange.bound(`journal:${id}:`, `journal:${id}:\uFFFF`)));
       await request(settings.delete(IDBKeyRange.bound(`chat:${id}:`, `chat:${id}:\uFFFF`)));
       await request(settings.delete(IDBKeyRange.bound(`chatbefore:${id}:`, `chatbefore:${id}:\uFFFF`)));
+      await request(settings.delete(IDBKeyRange.bound(`chatfile:${id}:`, `chatfile:${id}:\uFFFF`)));
       for (const link of await request<AssetLink[]>(tx.objectStore('links').getAll())) if (link.projectId === id) await request(tx.objectStore('links').delete(link.id));
       await request(tx.objectStore('cleanup').put({ id: `project:${id}`, kind: 'project', targetId: id }));
     });

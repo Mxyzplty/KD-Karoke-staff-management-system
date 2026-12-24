@@ -9,6 +9,7 @@ import type { ToolResult } from '../apps/web/src/agent/protocol';
 import { runTurn, type ToolExecutor } from '../apps/web/src/chat/loop';
 import type { ChatEvent, ChatMessage, ChatProvider, ChatRequest, ChatTool } from '../apps/web/src/chat/provider';
 import { streamProvider } from '../apps/web/src/chat/stream';
+import { SYSTEM_TEXT } from '../apps/web/src/chat/system';
 import { CHAT_TOOLS } from '../apps/web/src/chat/tools';
 import { originOf, ProviderError, runTurn as runOne, turnRequest } from '../apps/web/src/settings/protocols';
 import type { Target } from '../apps/web/src/settings/protocols';
@@ -42,14 +43,14 @@ const recorders: { target: Target; requests: Recorded[] }[] = [];
 afterEach(() => {
   for (const { target, requests } of recorders.splice(0)) for (const r of requests) expect(originOf(r.url)).toBe(originOf(target.baseUrl));
 });
-/** Records each request's url, headers and parsed body, and answers it with the next reply. A held reply sends its text as one
+/** Records each request's url, headers and parsed body (without cache marks: t20-cache.test.ts reads those), and answers it with the next reply. A held reply sends its text as one
  *  chunk and stays open; the request's signal then errors the body, as a real fetch does on abort. */
 function recorder(target: Target, replies: Reply[]) {
   const requests: Recorded[] = [];
   recorders.push({ target, requests });
   let next = 0;
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    requests.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()), body: JSON.parse(String(init?.body)) });
+    requests.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers).entries()), body: JSON.parse(String(init?.body), (key, value) => key === 'cache_control' ? undefined : value) });
     const reply = replies[next++];
     if (!reply) throw new Error(`no scripted reply for request ${next}`);
     if ('fail' in reply) throw reply.fail;
@@ -137,10 +138,13 @@ describe('OpenAI-compatible streaming', () => {
     expect(r.headers).toMatchObject(t21Headers(openai));
     expect(r.headers.authorization).toBe('Bearer sk-1');
     expect(r.body).toMatchObject({ model: 'gpt-x', stream: true });
-    expect('stream_options' in r.body).toBe(false);
+    // T20 slice 3 (C8 assertion-only edit): the request now asks for usage, so the old "no stream_options" pin is this positive pin; S21 pins that a non-OpenAI origin sends none (plan v2 Q2 (b), lane A 30 Nov 05:14).
+    expect(r.body.stream_options).toEqual({ include_usage: true });
     expect('max_tokens' in r.body).toBe(false);
     expect(r.body.tools).toEqual([{ type: 'function', function: { name: TOOL.name, description: TOOL.description, parameters: TOOL.inputSchema } }]);
-    const messages: any[] = r.body.messages;
+    // Lane A, 23 Dec 17:10: the system text is the first message; the rest is as before.
+    const [system, ...messages]: any[] = r.body.messages;
+    expect(system).toEqual({ role: 'system', content: SYSTEM_TEXT });
     expect(messages.map((m: { role: string }) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'user']);
     expect(messages[0]).toEqual({ role: 'user', content: 'Clean up the clip.' });
     expect(messages[1].content).toBeNull();
@@ -203,7 +207,7 @@ describe('OpenAI-compatible streaming', () => {
 });
 
 describe('Anthropic Messages streaming', () => {
-  it('the request: /v1/messages, x-api-key, stream true, T21\'s max_tokens (S2), input_schema tools, tool_use blocks, then results, skipped result and guidance in one user message (D-b)', async () => {
+  it('the request: /v1/messages, x-api-key, stream true, the chat\'s max_tokens, input_schema tools, tool_use blocks, then results, skipped result and guidance in one user message (D-b)', async () => {
     const requests = await sent(anthropic, REQUEST);
     expect(requests).toHaveLength(1);
     const [r] = requests;
@@ -211,7 +215,8 @@ describe('Anthropic Messages streaming', () => {
     expect(r.headers).toMatchObject(t21Headers(anthropic));
     expect(r.headers['x-api-key']).toBe('ak-1');
     expect(r.body).toMatchObject({ model: 'claude-x', stream: true });
-    expect(r.body.max_tokens).toBe(JSON.parse(turnRequest(anthropic, { user: 'x' }).init.body as string).max_tokens);
+    // Lane A, 23 Dec 17:10: the chat has its own limit; this replaces S2 (b), T21's number.
+    expect(r.body.max_tokens).toBe(32_000);
     expect(r.body.tools).toEqual([{ name: TOOL.name, description: TOOL.description, input_schema: TOOL.inputSchema }]);
     const messages: any[] = r.body.messages;
     expect(messages.map((m: { role: string }) => m.role)).toEqual(['user', 'assistant', 'user']);
@@ -428,5 +433,26 @@ describe('a loop turn through streamProvider', () => {
       { functionCall: { id: 'g1', name: 'deleteItems', args: { itemIds: ['v1'] } }, thoughtSignature: 'sig-A' },
     ] });
     expect(r.requests[1].body.contents[2].parts[0].functionResponse).toMatchObject({ id: 'g1', name: 'deleteItems' });
+  });
+});
+
+// T20 slice 3 (plan v2 §5.1, §5.2, §8.1, S19-S21): a missing count is 0 (notes l.53), and only OpenAI's own origin asks for
+// usage with stream_options (Q2 (b)). Each row is red against commit 1's stubs at its first expect.
+describe('slice 3: usage counts and stream_options', () => {
+  it('S19 (notes l.53): Gemini, a chunk with usageMetadata but no candidatesTokenCount yields output 0', async () => {
+    const list = await events(gemini, dataLines(parts([{ text: 'Hi.' }], 'STOP', { promptTokenCount: 9 })));
+    expect(list.filter(e => e.type === 'usage')).toEqual([{ type: 'usage', input: 9, output: 0 }]);
+  });
+
+  it('S20 (notes l.53): OpenAI, a usage chunk with no completion_tokens yields output 0', async () => {
+    const list = await events(openai, dataLines(chunk({ content: 'Hi.' }, 'stop'), { choices: [], usage: { prompt_tokens: 9 } }, '[DONE]'));
+    expect(list.filter(e => e.type === 'usage')).toEqual([{ type: 'usage', input: 9, output: 0 }]);
+  });
+
+  it('S21 (Q2 (b)): an openai target at the Ollama base sends no stream_options; at https://api.openai.com/v1 it sends include_usage', async () => {
+    const [local] = await sent({ ...openai, baseUrl: 'http://localhost:11434/v1' }, SIMPLE);
+    expect('stream_options' in local.body).toBe(false);
+    const [hosted] = await sent({ ...openai, baseUrl: 'https://api.openai.com/v1' }, SIMPLE);
+    expect(hosted.body.stream_options).toEqual({ include_usage: true });
   });
 });

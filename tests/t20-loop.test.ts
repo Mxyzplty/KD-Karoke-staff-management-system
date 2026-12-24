@@ -160,7 +160,7 @@ describe('stale-read gate (ticket row 42)', () => {
   });
 });
 
-describe('queue of one (ticket row 15, lane A ruling Q-queue)', () => {
+describe('the queue (ticket row 15)', () => {
   it('a message sent while a call runs is delivered at the next tool boundary as its own user message; the calls after it are skipped', async () => {
     const queue = createQueue();
     const provider = new ScriptedProvider([

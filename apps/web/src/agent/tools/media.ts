@@ -88,26 +88,37 @@ async function importDir(input: Record<string, unknown>, ctx: ToolContext): Prom
 }
 
 // ---- searchExternalMedia / addExternalToProject (no paging; candidates kept in this tab until it reloads).
-type MediaType = StockItem['type'];
+export type MediaType = StockItem['type'];
 const NEEDS: Record<MediaType, Provider[]> = { image: ['pexels', 'unsplash'], video: ['pexels'], audio: ['freesound'] };
 const NAMES: Record<Provider, string> = { pexels: 'Pexels', unsplash: 'Unsplash', freesound: 'Freesound' };
 const SEARCH: Record<MediaType, (keys: StockKeys, query: string, page: number) => Promise<StockPage>> = { image: searchPhotos, video: searchVideos, audio: searchSounds };
 /** Last 500 candidates by id; the id names the provider item, so a repeated search gives the same id. */
 const CANDIDATES = new Map<string, StockItem>(), KEEP = 500;
 const candidateId = (item: StockItem) => `${item.provider}-${item.type}-${item.provider_id}`;
-const remember = (item: StockItem) => { const id = candidateId(item); CANDIDATES.delete(id); CANDIDATES.set(id, item); if (CANDIDATES.size > KEEP) CANDIDATES.delete(CANDIDATES.keys().next().value!); return id; };
-async function searchStock(input: Record<string, unknown>): Promise<ToolResult> {
-  const query = String(input.query ?? ''), type = input.type as MediaType, count = Math.min(10, typeof input.count === 'number' ? input.count : 5);
+export const remember = (item: StockItem) => { const id = candidateId(item); CANDIDATES.delete(id); CANDIDATES.set(id, item); if (CANDIDATES.size > KEEP) CANDIDATES.delete(CANDIDATES.keys().next().value!); return id; };
+/** The candidate a search in this tab gave this id (T20 row 39: a card's stock clip). */
+export const candidate = (id: string): StockItem | undefined => CANDIDATES.get(id);
+/** Asks every provider with a key for `type`, each on its own (`read` gives one of its pages; `index` of `providers` is its place);
+ *  no key, or no provider that answers, is the refusal. Shared with the chat's searchStockMedia. */
+export async function askProviders<T>(type: MediaType, query: string, load: (read: (page: number) => Promise<StockPage>, index: number, providers: number) => Promise<T>):
+  Promise<ToolResult | { called: Provider[]; succeeded: Provider[]; pages: Awaited<T>[]; providerErrors: { provider: Provider; error: string }[] }> {
   const keys = await readKeys(await store());
   if (!NEEDS[type].some(p => keys[p])) {
     const names = NEEDS[type].map(p => NAMES[p]).join(' or ');
     return { success: false, code: 'STOCK_PROVIDER_NOT_CONFIGURED', provider: NEEDS[type][0], error: `No ${names} key is set up for stock ${type}.`, message: `The user can add a free ${names} key in Settings → AI and services.` };
   }
   // RC 8.1 D4: each configured provider is called on its own, so one failing gives `partial`, not a failed search.
-  const called = NEEDS[type].filter(p => keys[p]), settled = await Promise.allSettled(called.map(p => SEARCH[type]({ [p]: keys[p] }, query, 1)));
-  const pages = settled.flatMap(s => s.status === 'fulfilled' ? [s.value.results] : []), succeeded = called.filter((_, i) => settled[i].status === 'fulfilled');
+  const called = NEEDS[type].filter(p => keys[p]), settled = await Promise.allSettled(called.map((p, i) => load(page => SEARCH[type]({ [p]: keys[p] }, query, page), i, called.length)));
+  const pages = settled.flatMap(s => s.status === 'fulfilled' ? [s.value] : []), succeeded = called.filter((_, i) => settled[i].status === 'fulfilled');
   const providerErrors = called.flatMap((provider, i) => { const s = settled[i]; return s.status === 'rejected' ? [{ provider, error: (s.reason as Error)?.message ?? String(s.reason) }] : []; });
   if (!succeeded.length) return { success: false, code: 'STOCK_SEARCH_FAILED', error: `Stock search failed: ${providerErrors.map(e => `${NAMES[e.provider]}: ${e.error}`).join('; ')}`, partial: false, providersCalled: called, providersSucceeded: [], providerErrors };
+  return { called, succeeded, pages, providerErrors };
+}
+async function searchStock(input: Record<string, unknown>): Promise<ToolResult> {
+  const query = String(input.query ?? ''), type = input.type as MediaType, count = Math.min(10, typeof input.count === 'number' ? input.count : 5);
+  const found = await askProviders(type, query, async read => (await read(1)).results);
+  if ('success' in found) return found;
+  const { called, succeeded, pages, providerErrors } = found;
   const merged: StockItem[] = []; // one by one across providers, as the photo panel interleaves them
   for (let i = 0; i < Math.max(...pages.map(p => p.length)); i++) for (const p of pages) if (p[i]) merged.push(p[i]);
   // RC 8.1 D4: snake_case candidates in this order.

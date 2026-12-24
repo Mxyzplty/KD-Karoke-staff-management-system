@@ -63,7 +63,7 @@ export function exportRecord(renderId: string, projectId: string, title: string,
 }
 export const recordExport = (store: Pick<ProjectStore, 'putRow'>, record: ExportRecord) => store.putRow('settings', record);
 /** Newest first. */
-export async function listExports(store: Pick<ProjectStore, 'rows'>): Promise<ExportRecord[]> {
-  return (await store.rows<ExportRecord>('settings')).filter(r => typeof r.id === 'string' && r.id.startsWith(RECORD_PREFIX))
+export async function listExports(store: Pick<ProjectStore, 'rowsIn'>): Promise<ExportRecord[]> {
+  return (await store.rowsIn<ExportRecord>('settings', RECORD_PREFIX, `${RECORD_PREFIX}\uFFFF`))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }

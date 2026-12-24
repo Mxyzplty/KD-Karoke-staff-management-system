@@ -2,10 +2,11 @@
 // The Style presets rail panel (T22; findings part 3 §46.3, part 2 §31): heading, an All chip plus one chip per category that
 // has presets, a 3-column grid. One click places a direct preset at 0 s (each item on its own new overlay track, one "Add
 // items" step), closes the panel and shows `Applied "<name>" — n item(s)`. A motion-graphic preset opens a dialog with an
-// optional customise text first; with text, the AI chat is to receive a message naming the graphic (the chat is T20's: until
-// then a notice names T20). Cutframe's own (plan Q7): My style presets, export / import, and the Save as preset dialog.
+// optional customise text first; with text, the AI chat receives a message naming the graphic (T20 slice 3, sendToChat).
+// Cutframe's own (plan Q7): My style presets, export / import, and the Save as preset dialog.
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { sendToChat } from '../chat/controller';
 import { dispatch } from '../editor/commands';
 import { setView } from '../editor/view';
 import { downloadBlob } from '../library';
@@ -26,13 +27,19 @@ export function applyPreset(p: StylePreset | GraphicPreset): boolean {
   return true;
 }
 
-/** §31's dialog for a motion-graphic preset: Add places it; with customise text the chat gets the message (T20). */
+/** §31's dialog for a motion-graphic preset: Add places it; with customise text the chat gets the message (T20 slice 3). */
 export function CustomiseDialog({ preset, close, done }: { preset: GraphicPreset; close: () => void; done?: () => void }) {
   const [text, setText] = useState('');
   const add = () => {
     close();
     if (!applyPreset(preset)) return;
-    if (text.trim()) dispatch({ type: 'feature', owner: 'T20', label: `Sending "${customiseMessage(preset.name, text)}" to the AI chat` });
+    // T20 slice 3 (plan v2 §7.6): the AI tab opens and the chat gets the message, or holds it in the composer with no model.
+    if (text.trim()) {
+      const message = customiseMessage(preset.name, text);
+      // The shell's COMPACT_QUERY (importing it here makes a cycle): below it there is no AI tab, so nothing could show the text.
+      if (matchMedia('(width < 1024px)').matches) notify(`The AI chat needs a window at least 1024 px wide. Not sent: ${message}`);
+      else { setView({ left: 'ai' }); sendToChat(message); }
+    }
     done?.();
   };
   return <Dialog title={`Add "${preset.name}"`} close={close}>

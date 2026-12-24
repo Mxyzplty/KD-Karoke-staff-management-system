@@ -34,6 +34,15 @@ describe('MotionGraphicParityAdapter (real Vite and Chromium)', () => {
     expect(dir.endsWith(`-${process.pid}`)).toBe(true);
   });
 
+  // The harness page waits for Vite's dependency scan. A scan of the whole app (index.html) took 23 to 30 s in the busy
+  // Ubuntu gate, and page.goto timed out. mediabunny is not in the include list, so the scan itself must still find it.
+  it('pre-bundles only what the harness page imports, not the packages of the app', () => {
+    const { optimized, discovered } = adapter.server.environments.client.depsOptimizer.metadata;
+    const names = [...Object.keys(optimized), ...Object.keys(discovered)];
+    expect(names).toContain('mediabunny');
+    expect(names).not.toContain('zustand');
+  });
+
   it('frame() returns a Float64Array of byte/255 with one RGBA entry per pixel (solid #ff0000, 64x48)', async () => {
     const frame = await adapter.frame(0);
     expect([frame.width, frame.height]).toEqual([64, 48]);

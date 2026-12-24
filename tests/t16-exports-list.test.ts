@@ -16,7 +16,7 @@ import { awaitExport, getExportStatus, releaseExport, startExport, watchExports 
 import type { ExportRecord } from '../apps/web/src/export/job';
 
 const rows = new Map<string, unknown>();
-const store = { putRow: async (_s: string, v: { id: string }) => { rows.set(v.id, v); }, rows: async () => [...rows.values()] };
+const store = { putRow: async (_s: string, v: { id: string }) => { rows.set(v.id, v); }, rowsIn: async () => [...rows.values()] };
 const resultOf = (filename: string) => ({ blob: new Blob([new Uint8Array(8)]), filename, frames: 30, fps: 30, size: { width: 640, height: 360 }, codec: 'avc1', messages: [], sink: 'memory' });
 const tick = () => new Promise(r => setTimeout(r, 0));
 let urls = 0;
@@ -69,7 +69,7 @@ describe('Library → Exports follows completions and releases (review r2 N2)', 
   });
   it('a failed load reaches onError', async () => {
     const errors: unknown[] = [];
-    const stop = watchExports({ rows: async () => { throw new Error('blocked'); } } as never, () => undefined, e => { errors.push(e); });
+    const stop = watchExports({ rowsIn: async () => { throw new Error('blocked'); } } as never, () => undefined, e => { errors.push(e); });
     await tick(); stop();
     expect(errors).toHaveLength(1);
   });

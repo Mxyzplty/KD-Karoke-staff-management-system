@@ -4,11 +4,12 @@
 export type Protocol = 'openai' | 'anthropic' | 'gemini';
 export type Target = { protocol: Protocol; baseUrl: string; model: string; key?: string };
 export type Turn = { system?: string; user: string; maxTokens?: number; tool?: boolean };
-export type Answer = { text: string; toolCalled: boolean; model: string; input: number; output: number };
+/** cut: true when the provider ended the answer before its end (why: UNFINISHED), false when it says the answer is whole, absent when it sends no stop value. */
+export type Answer = { text: string; toolCalled: boolean; model: string; input: number; output: number; cut?: boolean };
 
 /** The Test tool: one optional parameter, because Gemini refuses an object schema with no properties. */
 const PING = { name: 'ping', description: 'Reports that tool calling works.', parameters: { type: 'object', properties: { ok: { type: 'boolean', description: 'Always true.' } } } };
-/** Anthropic's required output cap; T21's Test and T20's chat share it (lane A S2 (b)). */
+/** Anthropic's required output cap for T21's Test. T20's chat has its own, CHAT_MAX_TOKENS (chat/outgoing.ts; lane A, 23 Dec). */
 export const MAX_TOKENS = 4096;
 export const base = (url: string) => url.trim().replace(/\/+$/, '');
 export const originOf = (url: string) => new URL(url).origin;
@@ -30,17 +31,27 @@ export function turnRequest(t: Target, turn: Turn): { url: string; init: Request
     model: t.model, stream: false, messages: [...(turn.system ? [{ role: 'system', content: turn.system }] : []), { role: 'user', content: turn.user }],
     ...(turn.tool ? { tools: [{ type: 'function', function: PING }] } : {}) });
 }
+/** The stop values of an answer that ended before its end, from the three providers' API references (read 23 Dec 2026): by value, as no two protocols give one value two meanings. They are every Gemini finishReason but STOP and the image ones. */
+export const UNFINISHED: Record<string, 'limit' | 'window' | 'refused' | 'badCall' | 'other'> = {
+  length: 'limit', max_tokens: 'limit', MAX_TOKENS: 'limit', CONTINUATION: 'limit', model_context_window_exceeded: 'window',
+  refusal: 'refused', content_filter: 'refused', SAFETY: 'refused', RECITATION: 'refused', BLOCKLIST: 'refused', PROHIBITED_CONTENT: 'refused', SPII: 'refused', ESCALATION: 'refused',
+  MALFORMED_FUNCTION_CALL: 'badCall', UNEXPECTED_TOOL_CALL: 'badCall',
+  LANGUAGE: 'other', OTHER: 'other', TOO_MANY_TOOL_CALLS: 'other', MISSING_THOUGHT_SIGNATURE: 'other', MALFORMED_RESPONSE: 'other', PUP_LIMITED_DISABLED: 'other',
+};
+const cutBy = (stop: string | undefined): { cut?: boolean } => stop ? { cut: !!UNFINISHED[stop] } : {};
+/** The model didn't finish: the provider's stop value decides; only when none came, an output that reaches the limit counts as cut. */
+export const unfinished = (answer: { cut?: boolean; output?: number }, limit: number) => answer.cut ?? (answer.output ?? 0) >= limit;
 export function readAnswer(t: Target, json: any): Answer {
   if (t.protocol === 'anthropic') {
     const blocks: any[] = json?.content ?? [];
-    return { text: blocks.filter(b => b.type === 'text').map(b => b.text).join(''), toolCalled: blocks.some(b => b.type === 'tool_use'), model: json?.model ?? t.model, input: json?.usage?.input_tokens ?? 0, output: json?.usage?.output_tokens ?? 0 };
+    return { text: blocks.filter(b => b.type === 'text').map(b => b.text).join(''), toolCalled: blocks.some(b => b.type === 'tool_use'), model: json?.model ?? t.model, input: json?.usage?.input_tokens ?? 0, output: json?.usage?.output_tokens ?? 0, ...cutBy(json?.stop_reason) };
   }
   if (t.protocol === 'gemini') {
     const parts: any[] = json?.candidates?.[0]?.content?.parts ?? [];
-    return { text: parts.filter(p => typeof p.text === 'string').map(p => p.text).join(''), toolCalled: parts.some(p => p.functionCall), model: json?.modelVersion ?? t.model, input: json?.usageMetadata?.promptTokenCount ?? 0, output: json?.usageMetadata?.candidatesTokenCount ?? 0 };
+    return { text: parts.filter(p => typeof p.text === 'string').map(p => p.text).join(''), toolCalled: parts.some(p => p.functionCall), model: json?.modelVersion ?? t.model, input: json?.usageMetadata?.promptTokenCount ?? 0, output: (json?.usageMetadata?.candidatesTokenCount ?? 0) + (json?.usageMetadata?.thoughtsTokenCount ?? 0), ...cutBy(json?.candidates?.[0]?.finishReason) };
   }
   const message = json?.choices?.[0]?.message;
-  return { text: typeof message?.content === 'string' ? message.content : '', toolCalled: !!message?.tool_calls?.length, model: json?.model ?? t.model, input: json?.usage?.prompt_tokens ?? 0, output: json?.usage?.completion_tokens ?? 0 };
+  return { text: typeof message?.content === 'string' ? message.content : '', toolCalled: !!message?.tool_calls?.length, model: json?.model ?? t.model, input: json?.usage?.prompt_tokens ?? 0, output: json?.usage?.completion_tokens ?? 0, ...cutBy(json?.choices?.[0]?.finish_reason) };
 }
 /** The model-listing request and where each server reports the context window (OpenRouter, vLLM, LM Studio, llama.cpp, Anthropic, Gemini). */
 const windowRequest = (t: Target) => t.protocol === 'gemini' ? `${base(t.baseUrl)}/v1beta/models/${encodeURIComponent(t.model)}`
@@ -57,6 +68,39 @@ export async function contextWindow(t: Target, fetcher: typeof fetch = fetch, si
     const json = await response.json();
     return windowOf(t.protocol === 'openai' ? (json?.data ?? json?.models ?? []).find((m: any) => m.id === t.model || m.model === t.model) : json);
   } catch { return null; }
+}
+/** T20 slice 3 (plan v2 §3.2): the connection's models, each with its window where the listing reports one (windowOf). */
+export async function listModels(t: Target, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<{ model: string; window: number | null }[]> {
+  const get = async (url: string): Promise<any> => {
+    let response: Response;
+    try { response = await fetcher(url, { headers: headers(t), signal }); }
+    catch (e) { if (signal?.aborted) throw e; throw new ProviderError(`Could not reach ${originOf(url)}.`); }
+    if (!response.ok) throw new ProviderError(`${originOf(url)} answered ${response.status}`, response.status);
+    return response.json();
+  };
+  const entry = (model: string, item: any) => ({ model, window: windowOf(item) });
+  if (t.protocol === 'anthropic') {
+    // The API reference: limit 1 to 1000; page on with after_id = last_id while has_more.
+    const out: { model: string; window: number | null }[] = [], first = `${base(t.baseUrl)}/v1/models?limit=1000`;
+    for (let url = first; ;) {
+      const json = await get(url);
+      for (const item of json?.data ?? []) out.push(entry(item.id, item));
+      if (!json?.has_more || !json?.last_id) return out;
+      url = `${first}&after_id=${encodeURIComponent(json.last_id)}`;
+    }
+  }
+  if (t.protocol === 'gemini') {
+    // models.list: pageSize at most 1000; nextPageToken is left out on the last page. Names are `models/{model}`.
+    const out: { model: string; window: number | null }[] = [], first = `${base(t.baseUrl)}/v1beta/models?pageSize=1000`;
+    for (let url = first; ;) {
+      const json = await get(url);
+      for (const item of json?.models ?? []) if (item.supportedGenerationMethods?.includes('generateContent')) out.push(entry(String(item.name).replace(/^models\//, ''), item));
+      if (!json?.nextPageToken) return out;
+      url = `${first}&pageToken=${encodeURIComponent(json.nextPageToken)}`;
+    }
+  }
+  const json = await get(`${base(t.baseUrl)}/models`);
+  return (json?.data ?? json?.models ?? []).map((item: any) => entry(item.id ?? item.model, item));
 }
 export class ProviderError extends Error {
   constructor(message: string, readonly status?: number) { super(message); this.name = 'ProviderError'; }

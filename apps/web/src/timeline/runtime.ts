@@ -23,7 +23,7 @@ import { addEffect, bypassGrade, editColourBlock, editEffectParams, moveEffect, 
 import { addPathKeyframe, drawShape, editShapePath, removeShapePoint } from './shape-tools';
 import { startRemoval } from '../masks/jobs';
 import { editMask } from '../masks/tools';
-import { addLayoutTile, editLayoutCell } from './layouts';
+import { addLayoutTile, editLayoutCell, withCellItems } from './layouts';
 import { addAtCut, editTransition, removeTransition } from './transitions';
 import { addFade, setKeepPitch } from '../audio/edits';
 import { callTool } from './tools';
@@ -48,6 +48,8 @@ export type RuntimeOptions = BusOptions & {
   /** T22: imports a built-in element or sound (`element:<id>` / `sound:<slug>`) into the project and resolves to its asset
    *  and an undo that takes back the project link this call made. */
   addCatalogue?: (id: string) => Promise<{ asset: Asset; undo: () => Promise<void> }>;
+  /** T20 row 39: links an asset to the project, or unlinks it (Undo and Redo of an `addLinks` entry). */
+  linkAsset?: (assetId: string, linked: boolean) => Promise<void>;
   /** The stored project this runtime edits (T18: the agent's asset tools import into it). */
   projectId?: string;
 };
@@ -140,8 +142,11 @@ export function createRuntime(host: Host, options: RuntimeOptions = {}) {
   };
   const handle = (intent: Intent): Outcome | undefined => {
     switch (intent.type) {
-      case 'undo': bus.undo('user'); return { ok: true };
-      case 'redo': bus.redo('user'); return { ok: true };
+      case 'undo': case 'redo': {
+        const entry = intent.type === 'undo' ? bus.undo('user') : bus.redo('user');
+        if (entry?.assetIds) void relink(entry.assetIds, intent.type === 'redo');
+        return { ok: true };
+      }
       case 'deleteItems': return run('Delete items', (doc, tx) => { tx.label = remove(doc, intent.itemIds, { ripple: intent.ripple, path: 'ui' }).label; });
       case 'splitItems': return run('Split items', doc => {
         const hits = intent.itemIds.filter(id => { const i = item(doc, id); return i && i.display.from + EPS < intent.atMs && intent.atMs < i.display.to - EPS; });
@@ -298,8 +303,25 @@ export function createRuntime(host: Host, options: RuntimeOptions = {}) {
     return async () => { for (const key of added) assets.delete(key); await undo(); };
   };
   /** T18: reloads the asset index now, so assets an agent tool just linked resolve by agent id in the next call. */
-  const reloadAssets = async () => { if (options.loadAssets) { const r = await options.loadAssets(); setAssets(r.assets, r.links); } };
-  return { bus, assets, setAssets, reloadAssets, projectId: options.projectId, handle, call, tools, setSetting, addCatalogue, idle: () => pending };
+  const reloadAssets = async (): Promise<void> => {
+    if (!options.loadAssets) return;
+    const r = await options.loadAssets();
+    // T20: the project was left during the read. The motion graphics' link list is the page's one, and another project has it now.
+    if (activeRuntime && activeRuntime.bus !== bus) return;
+    setAssets(r.assets, r.links);
+  };
+  /** T20 row 39: links or unlinks these assets, then reloads the index. An asset that the document still uses, also in a layout
+   *  cell, keeps its link. One call runs after the other, so a quick Undo and Redo end in order. It never rejects: what fails
+   *  does not stop the rest and is told in one notice. */
+  let linking: Promise<void> = Promise.resolve();
+  const relink = (assetIds: string[], linked: boolean): Promise<void> => linking = linking.then(async () => {
+    const used = new Set(linked ? [] : withCellItems(bus.doc.items).map(i => i.metadata?.assetId)), failed = new Set<string>();
+    const attempt = async (step: () => Promise<void> | undefined) => { try { await step(); } catch (e) { failed.add((e as Error).message); } };
+    for (const id of assetIds) if (!used.has(id)) await attempt(() => options.linkAsset?.(id, linked));
+    await attempt(reloadAssets);
+    if (failed.size) notify(`The project's media could not be updated: ${[...failed].join(' ')}`);
+  });
+  return { bus, assets, setAssets, reloadAssets, relink, projectId: options.projectId, handle, call, tools, setSetting, addCatalogue, idle: () => pending };
 }
 
 // ---- Persistence (settings rows of the T01 store).

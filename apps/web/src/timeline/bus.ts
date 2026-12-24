@@ -26,7 +26,9 @@ export type Snapshot = Pick<ProjectDocument, typeof SNAPSHOT_KEYS[number]>;
 /** `source` is Cutframe's user/agent tag (documented improvement; Xapp keeps it only in the journal). 'Restore checkpoint'
  *  is T17's undoable restore step (Cutframe default, SR-16); no command writes it. 'Revert AI turn' is T20's Revert step
  *  (G2), written only by `revertTo`. */
-export type HistoryEntry = { label: Label | 'Restore checkpoint' | 'Revert AI turn'; source: Source; before: Snapshot; after: Snapshot; timestamp: number };
+export type HistoryEntry = { label: Label | 'Restore checkpoint' | 'Revert AI turn'; source: Source; before: Snapshot; after: Snapshot; timestamp: number;
+  /** The project assets an `addLinks` entry linked: Undo unlinks them, Redo links them again (runtime.ts). */
+  assetIds?: string[] };
 export type JournalInput = { source: Source; label: Label | 'Undo' | 'Redo'; items_before: number; items_after: number };
 export type Host = { get(): ProjectDocument; set(doc: ProjectDocument): void };
 /** label may be changed by the command once it knows its kind (e.g. "Ripple group delete"); noop marks a command that wrote nothing. */
@@ -114,6 +116,15 @@ export class CommandBus {
     this.redoStack = [];
     this.emit();
     return entry;
+  }
+  /** T20 row 39: one entry for the project links that one card submit made. The document stays as it is. No journal record, as
+   *  `revertTo`. */
+  addLinks(assetIds: string[]) {
+    const at = snapshot(this.host.get());
+    this.undoStack.push({ label: 'Add media', source: 'user', before: at, after: at, timestamp: (this.options.now ?? Date.now)(), assetIds });
+    if (this.undoStack.length > (this.options.limit ?? 100)) this.undoStack.shift();
+    this.redoStack = [];
+    this.emit();
   }
   clear() { this.undoStack = []; this.redoStack = []; this.emit(); }
   restore(undo: HistoryEntry[], redo: HistoryEntry[]) { this.undoStack = undo.slice(-(this.options.limit ?? 100)); this.redoStack = redo; this.emit(); }

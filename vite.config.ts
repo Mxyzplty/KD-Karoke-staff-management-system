@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { execFileSync } from 'node:child_process';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,5 +30,12 @@ function localModels(): Plugin {
     },
   };
 }
+/** T20 row 29: the app's version and commit for "Report a problem" (chat/report.ts). A copy with no git gets "unknown". */
+function buildInfo() {
+  const { version } = JSON.parse(readFileSync(fileURLToPath(new URL('package.json', import.meta.url)), 'utf8')) as { version: string };
+  let commit = 'unknown';
+  try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git */ }
+  return { __APP_VERSION__: JSON.stringify(version), __APP_COMMIT__: JSON.stringify(commit) };
+}
 // T14: pre-bundle the media libraries and ajv so the dev server never reloads the page when a worker or the page first imports them.
-export default defineConfig({ root: 'apps/web', build: { outDir: '../../dist', emptyOutDir: true }, server: { host: '127.0.0.1' }, optimizeDeps: { include: ['mediabunny', '@mediabunny/ac3', 'exifr', 'ajv'] }, worker: { format: 'es' }, plugins: [localModels()] });
+export default defineConfig({ define: buildInfo(), root: 'apps/web', build: { outDir: '../../dist', emptyOutDir: true }, server: { host: '127.0.0.1' }, optimizeDeps: { include: ['mediabunny', '@mediabunny/ac3', 'exifr', 'ajv'] }, worker: { format: 'es' }, plugins: [localModels()] });

@@ -7,6 +7,7 @@ import { readKeys, saveKey } from '../media/stock';
 import { CAPABILITY_MODELS, UNAVAILABLE } from '../analysis/availability';
 import type { Availability, Capability } from '../analysis/availability';
 import { analysisService } from '../analysis/service';
+import { ChatCap } from '../chat/cap-setting';
 import { projectStore } from '../store/database';
 import { notify, reportError } from '../ui';
 import { formatBytes } from './local';
@@ -79,6 +80,7 @@ function Models({ settings, changed }: { settings: ProviderSettings; changed: (s
     {!settings.fallback && <p className="unavailable">No default model. Editing, export and every manual feature work without one. Built-in chat, motion-graphic repair and generated titles stay off until you choose one.</p>}
     <ModelPicker label="Default model" value={settings.fallback} settings={settings} none="None" change={fallback => save({ ...settings, fallback })} />
     {settings.fallback && <details><summary>Use another model for a job</summary>{JOBS.map(j => <ModelPicker key={j.job} label={j.label} value={settings.jobs[j.job]} settings={settings} none="Default model" change={choice => setJob(j.job, choice)} />)}</details>}
+    <ChatCap />
   </>;
 }
 function Speech({ settings, changed }: { settings: ProviderSettings; changed: (s: ProviderSettings) => void }) {

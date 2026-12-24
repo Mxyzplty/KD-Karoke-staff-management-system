@@ -5,7 +5,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolResult } from '../apps/web/src/agent/protocol';
-import { STATE_UNKNOWN } from '../apps/web/src/agent/ledger';
 import { createChatExecutor } from '../apps/web/src/chat/executor';
 import { createQueue, type ToolExecutor, type TurnQueue } from '../apps/web/src/chat/loop';
 import type { ChatMessage, ChatProvider } from '../apps/web/src/chat/provider';
@@ -245,7 +244,7 @@ describe('interrupted (ticket row 26, lane A Q6 and Q9)', () => {
     expect(provider.requests[0]?.messages).toEqual([
       { role: 'user', text: 'Look at the clip.' },
       { role: 'assistant', text: '', calls: [{ id: 'c1', name: 'context', input: {} }] },
-      { role: 'tool', id: 'c1', result: STATE_UNKNOWN },
+      { role: 'tool', id: 'c1', result: { success: false, code: 'TOOL_EXECUTION_STATE_UNKNOWN', error: 'This operation started previously but its result was not recorded. It was not repeated to avoid a duplicate edit.', message: 'This operation started previously but its result was not recorded. It was not repeated to avoid a duplicate edit.' } },
       { role: 'user', text: 'Are you there?' },
     ]);
   });
@@ -393,7 +392,7 @@ describe('a write after a delivered guidance message (ticket row 28, plan §3)',
       { role: 'user', text: 'Add a title.' },
       { role: 'assistant', text: '', calls: [{ id: 'c1', name: 'context', input: {} }, { id: 'c2', name: 'context', input: {} }] },
       { role: 'tool', id: 'c1', result: expect.objectContaining({ success: true }) },
-      { role: 'tool', id: 'c2', result: { success: false, error: 'Skipped after new guidance from the user.' } },
+      { role: 'tool', id: 'c2', result: { success: false, code: 'SKIPPED', error: 'Skipped after new guidance from the user.', message: 'Skipped after new guidance from the user.' } },
       { role: 'user', text: 'Use the blue title.' },
     ]);
     expect(result.stop).toBe('done');

@@ -54,7 +54,7 @@ export function EditorRoute({ id, navigate, demo }: { id: string; navigate: (pat
         render(n => n + 1);
       }); unbind = local.bindLifecycle();
       unmask = installMasks(projectStore.media, id);
-      uninstall = installRuntime(local, projectStore, id, { maskMarker: mode === 'parity' ? 'both' : 'enter', addStock: async item => (await addStockToProject(projectStore, id, item)).asset, addCatalogue: cid => linkCatalogueAsset(projectStore, id, cid), onAssets: tools => migrateRemovals({ ...tools, origin: 'user' }), ...(mode === 'parity' ? { noOp: 'reference', sliderEntries: 'step' } as const : {}) });
+      uninstall = installRuntime(local, projectStore, id, { maskMarker: mode === 'parity' ? 'both' : 'enter', addStock: async item => (await addStockToProject(projectStore, id, item)).asset, addCatalogue: cid => linkCatalogueAsset(projectStore, id, cid), linkAsset: async (assetId, linked) => { await (linked ? projectStore.attach(id, assetId) : projectStore.detach(id, assetId)); }, onAssets: tools => migrateRemovals({ ...tools, origin: 'user' }), ...(mode === 'parity' ? { noOp: 'reference', sliderEntries: 'step' } as const : {}) });
       setSession(local); setRecord(result.record); setLoad('ready');
       // T22: `templateDefaults` behind the record's binding (a bind whose document write was lost) is derived again. Only
       // that key is written: the document may have changed while the template was read.

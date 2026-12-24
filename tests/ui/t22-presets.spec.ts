@@ -110,7 +110,8 @@ for (const custom of ['', 'make it red']) test(`MG style dialog Add, custom text
   await expect(dialog).toBeVisible(); expect((await liveDoc(page)).items).toEqual(before.items); expect(await runtimeLabels(page)).toEqual([]);
   await dialog.getByRole('textbox', { name: 'Customise', exact: true }).fill(custom); await dialog.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(notices(page)).toContainText('Applied "Side Panel" — 1 item(s)'); expect((await liveDoc(page)).items).toHaveLength(before.items.length + 1);
-  if (custom) { await expect(notices(page)).toContainText('Customise the "Side Panel" preset: make it red'); await expect(notices(page)).toContainText('not yet implemented (T20)'); }
+  // T20 slice 3 (C8 assertion-only edit): Customise now fills the chat's Message box, and the "not yet implemented (T20)" notice is gone (plan v2 Q12, §8.4, lane A 30 Nov 05:14).
+  if (custom) { const chat = page.getByRole('complementary', { name: 'Left panel' }).getByRole('region', { name: 'AI chat' }); await expect(chat.getByRole('textbox', { name: 'Message' })).toHaveValue('Customise the "Side Panel" preset: make it red'); await expect(notices(page)).not.toContainText('not yet implemented (T20)'); }
   else await expect(notices(page)).not.toContainText('not yet implemented (T20)');
 });
 test('MG style dialog Cancel adds nothing', async ({ page }) => {

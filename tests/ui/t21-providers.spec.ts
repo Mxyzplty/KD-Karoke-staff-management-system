@@ -242,7 +242,7 @@ test.describe('usage counters', () => {
       await complete(modelFor({ ...s, fallback: { connection: s.connections[0].id, model: 'gpt-mock' } }, 'chat')!, { user: 'hello', tool: true });
       void origin;
     }, { origin });
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cutframe:usage:v1')!).models)).toEqual({ [await page.evaluate(async () => { const q = '/src/store/database.ts'; const { projectStore } = await import(q); return ((await projectStore.row('settings', 'providers')) as any).connections[0].id as string; })]: { requests: 1, input: 11, output: 3, lastTurn: 14 } });
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cutframe:usage:v1')!).models)).toEqual({ [await page.evaluate(async () => { const q = '/src/store/database.ts'; const { projectStore } = await import(q); return ((await projectStore.row('settings', 'providers')) as any).connections[0].id as string; })]: { requests: 1, input: 11, output: 3, lastTurn: 14, cacheRead: 0, cacheWrite: 0 } });
     await page.reload();
     await expect(page.getByTestId('usage-ai')).toContainText('1 request');
     void row;

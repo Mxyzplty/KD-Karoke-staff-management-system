@@ -141,7 +141,14 @@ describe('B7 / R1 listExports (provisional: only "export:" rows of the settings 
   const row = (renderId: string, created_at: string): ExportRecord => ({
     id: `export:${renderId}`, renderId, projectId: 'p', title: 't', filename: `${renderId}.mp4`, bytes: 1, frames: 1, fps: 30, durationS: 0, width: 1, height: 1, codec: 'c', created_at,
   });
-  const store = (rows: unknown[]) => ({ rows: async (table: string) => { expect(table).toBe('settings'); return rows; } }) as never;
+  // As IndexedDB: string keys inside the bounds, both ends included. The table also holds chat files, so reading all of it is refused.
+  const store = (rows: unknown[]) => ({
+    rows: async () => { throw new Error('the whole settings table was read'); },
+    rowsIn: async (table: string, lower: string, upper: string) => {
+      expect(table).toBe('settings');
+      return (rows as { id?: unknown }[]).filter(({ id }) => typeof id === 'string' && id >= lower && id <= upper);
+    },
+  }) as never;
   it('keeps only export rows and orders them newest first', async () => {
     const rows = [row('old', '2026-11-13T10:00:00.000Z'), { id: 'journal:x', created_at: '2026-11-14T00:00:00.000Z' }, row('new', '2026-11-14T09:00:00.000Z'), { id: 7 }, { theme: 'dark' }, row('mid', '2026-11-14T01:00:00.000Z')];
     expect((await listExports(store(rows))).map(r => r.renderId)).toEqual(['new', 'mid', 'old']);

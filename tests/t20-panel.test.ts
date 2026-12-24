@@ -7,10 +7,12 @@
 // (the cold review's F2-F6 and the empty history title; commit 5b fixes them), and K21 is a pin that passes on both. K-L1 to K-L5, K-L7, K18's canDelete step and K22 are red against commit 6r
 // (commit 5d fixes them); K-L6, K17b, K19b and the last steps of K14 and K19 are pins. K-L8 is red against commit 5d (commit 5d3 fixes it). K23's red is an uncommitted record (Q-R1-T (a));
 // commit 5f fixes it. K24 and K25 are red against commit 7a (commit 7 fixes them); K-L9 to K-L11 and K26 are pins, each red only under its named mutation (an uncommitted record); K27 is red against commit 7c-red (commit 7c fixes it); K26b and K27b are pins, each red only under its named mutation (an uncommitted record).
+// Slice 3 (plan v2: lane E scratch `t20-slice3-plan-v2.md` §8.1, K30-K43) is the last describe; each of its rows is red against
+// slice 3's commit 1 stubs at an expect.
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createChatController,
+  clearHeld, createChatController, sendToChat,
   type ChatController, type ChatControllerDb, type ChatControllerDeps, type ChatState, type HistoryRow, type NotSentView, type TurnView,
 } from '../apps/web/src/chat/controller';
 import { createChatExecutor } from '../apps/web/src/chat/executor';
@@ -18,14 +20,14 @@ import type { ChatRow } from '../apps/web/src/chat/loop';
 import type { ChatProvider } from '../apps/web/src/chat/provider';
 import { conversationKey, createChatStore, type Conversation, type ConversationRow, type StoredTurn } from '../apps/web/src/chat/store';
 import type { TodoTask } from '../apps/web/src/chat/todo';
-import { saveProviders, type Connection, type ProviderSettings } from '../apps/web/src/settings/providers';
+import { readProviders, saveProviders, type Connection, type ProviderSettings } from '../apps/web/src/settings/providers';
 import { ProjectStore, type StoreName } from '../apps/web/src/store/database';
 import type { MediaStore } from '../apps/web/src/store/media';
 import type { Asset, AssetLink } from '../apps/web/src/store/model';
 import { snapshot } from '../apps/web/src/timeline/bus';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { build, mkTrack, resetIds, useIds, video } from './t03-fixtures';
-import { memoryStorage, say, ScriptedProvider, stop, toolCall } from './t20-mock';
+import { memoryStorage, say, ScriptedProvider, stop, toolCall, type Step } from './t20-mock';
 
 // The helpers below are copies of tests/t20-store.test.ts's (a test file is never imported: its tests would register here).
 // LOCAL: t20-store.test.ts:28. world(): :31.
@@ -163,8 +165,8 @@ function holdingGreeting(db: ProjectStore, gate: Promise<void>) {
 type ChatExecutor = NonNullable<ChatControllerDeps['executor']>;
 interface Panel<P extends ChatProvider = ChatProvider> {
   db: ProjectStore; controller: ChatController; executor: ChatExecutor; provider: P;
-  /** `queued` at every call of the controller's subscribe listener: the "Queued" chip comes and goes inside a turn. */
-  queued: (string | null)[];
+  /** `queued` at every call of the controller's subscribe listener: the "Queued" chips come and go inside a turn. */
+  queued: string[][];
 }
 
 // Every gate a test holds is opened, and every controller is at rest and unmounted (its watcher's timer stopped), before the
@@ -212,7 +214,7 @@ async function panel<P extends ChatProvider = ScriptedProvider>(options: {
     provider: { stream: (request, signal) => inner.stream(request, signal) },
   });
   if (options.provider) inner = options.provider(controller);
-  const queued: (string | null)[] = [];
+  const queued: string[][] = [];
   controller.subscribe(() => { queued.push(controller.getState().queued); });
   const p: Panel<P> = { db, controller, executor, provider: inner as P, queued };
   mounted.push(p);
@@ -236,8 +238,8 @@ const link = (assetId: string, n: number): AssetLink => ({
   id: `p1:${assetId}`, projectId: 'p1', assetId, agent_id: `video_${n}`, content_type: 'video', added_at: `2026-11-28T00:00:0${n}Z`, deleted_at: null,
 });
 
-describe('send and the queue of one (ticket rows 3, 15)', () => {
-  it('K1 (rows 3, 15): an idle send starts a turn and clears the composer; a send during the turn is queued and clears it; a third send is refused and the queued text stays', async () => {
+describe('send and the queue (ticket rows 3, 15)', () => {
+  it('K1 (rows 3, 15): an idle send starts a turn and clears the composer; every send during the turn is queued and clears it', async () => {
     const mid: { running?: boolean; second?: boolean; third?: boolean } = {};
     const p = await panel({
       provider: c => new ScriptedProvider([[say('Working.'), () => {
@@ -248,11 +250,11 @@ describe('send and the queue of one (ticket rows 3, 15)', () => {
     });
     expect(p.controller.send('Trim the start.')).toBe(true);
     await done(p, 1);
-    expect(mid).toEqual({ running: true, second: true, third: false });
-    expect(p.queued).toContain('Also trim the end.');
-    expect(p.queued).not.toContain('And the middle.');
-    await vi.waitFor(() => expect(p.controller.getState().notSent.map((n: NotSentView) => n.text)).toEqual(['Also trim the end.']), WAIT);
-    expect(p.controller.getState().queued).toBeNull();
+    expect(mid).toEqual({ running: true, second: true, third: true });
+    expect(p.queued).toContainEqual(['Also trim the end.']);
+    expect(p.queued).toContainEqual(['Also trim the end.', 'And the middle.']);
+    await vi.waitFor(() => expect(p.controller.getState().notSent.map((n: NotSentView) => n.text)).toEqual(['Also trim the end.', 'And the middle.']), WAIT);
+    expect(p.controller.getState().queued).toEqual([]);
     expect(p.controller.getState().running).toBe(false);
     expect(p.provider.requests).toHaveLength(1);
   });
@@ -268,10 +270,10 @@ describe('send and the queue of one (ticket rows 3, 15)', () => {
     expect(p.controller.send('How many clips?')).toBe(true);
     await done(p, 1);
     expect(sent).toEqual([true]);
-    expect(p.queued).toContain('Count the titles too.');
+    expect(p.queued).toContainEqual(['Count the titles too.']);
     const state: ChatState = p.controller.getState(), rows: ChatRow[] = state.turns[0].rows;
     const tool = rows.findIndex((row: ChatRow) => row.kind === 'tool');
-    expect(state.queued).toBeNull();
+    expect(state.queued).toEqual([]);
     expect(tool).toBeGreaterThanOrEqual(0);
     expect(rows[tool + 1]).toEqual({ kind: 'user', text: 'Count the titles too.' });
     expect(state.notSent).toEqual([]);
@@ -286,8 +288,8 @@ describe('send and the queue of one (ticket rows 3, 15)', () => {
     await vi.waitFor(() => expect(held.waiting()).toBe(true), WAIT);
     // endTurn has taken the queue and its write is held: a text queued now would be in no turn and in no not-sent entry.
     expect(p.controller.send('Also trim the end.')).toBe(false);
-    expect(p.controller.getState().queued).toBeNull();
-    expect(p.queued).not.toContain('Also trim the end.');
+    expect(p.controller.getState().queued).toEqual([]);
+    expect(p.queued.flat()).not.toContain('Also trim the end.');
     gate.open();
     await done(p, 1);
     const state: ChatState = p.controller.getState();
@@ -308,8 +310,8 @@ describe('send and the queue of one (ticket rows 3, 15)', () => {
     // beginTurn is held at its first put, the before row: the turn does not exist yet. If its write then failed, a text queued
     // now would be in no turn, in no not-sent entry and not in the composer.
     expect(p.controller.send('Also trim the end.')).toBe(false);
-    expect(p.controller.getState().queued).toBeNull();
-    expect(p.queued).not.toContain('Also trim the end.');
+    expect(p.controller.getState().queued).toEqual([]);
+    expect(p.queued.flat()).not.toContain('Also trim the end.');
     gate.open();
     await done(p, 1);
     const state: ChatState = p.controller.getState();
@@ -1036,7 +1038,8 @@ describe('the controller\'s lifetime (addendum 1)', () => {
     await controller.mount();
     expect(controller.send('How many clips?')).toBe(true);
     await done(p, 1);
-    expect(aborted).toEqual([false, true]);
+    // A Stop now ends the turn at once (chat/stop.ts), while the aborted request starts only after the editor state is read.
+    await vi.waitFor(() => expect(aborted).toEqual([false, true]), WAIT);
     expect(controller.getState().turns[0].stop).toBe('stopped');
   });
 });
@@ -1255,5 +1258,239 @@ describe('the c7cd review\'s pins (lane A 29 Nov, Q-E14 (a))', () => {
     expect(ids()).toEqual([first]);
     gate.open();
     await controller.settled();
+  });
+});
+
+// ---- slice 3 (plan v2 §3-§5, §7.6, §8.1) ----
+// Each test builds the controller as K27b does, with only the slice 3 seams it needs (§8: the seams are off by default).
+const KEY = JSON.stringify(['local', 'scripted']);
+const usage = (input: number, output: number): Step => ({ type: 'usage', input, output });
+/** At most 20 macrotasks, no clock (Q-E14 (a)), for a check that something did not happen. */
+const drain = async () => { for (let n = 0; n < 20; n++) await new Promise<void>(resolve => setImmediate(resolve)); };
+/** One controller built as panel() builds it, plus the slice 3 seams; `providers: null` puts no providers row. */
+async function slice3(options: {
+  db?: ProjectStore; over?: ChatControllerDb; providers?: ProviderSettings | null; provider?: ChatProvider; replies?: Step[][];
+  seams?: Pick<ChatControllerDeps, 'listModels' | 'detectWindow' | 'count'>; mount?: boolean;
+} = {}): Promise<Panel> {
+  const db = options.db ?? setup();
+  if (options.providers !== null) await saveProviders(db, options.providers ?? PROVIDERS);
+  const editor = createEditor(world());
+  const executor = createChatExecutor({ current: () => editor.runtime, storage: memoryStorage(), ui: () => ({ selection: [], playheadMs: 0 }) });
+  const provider = options.provider ?? new ScriptedProvider(options.replies ?? []);
+  const controller = createChatController({ projectId: 'p1', db: options.over ?? db, runtime: () => editor.runtime, executor, provider, ...options.seams });
+  const p: Panel = { db, controller, executor, provider, queued: [] };
+  mounted.push(p);
+  if (options.mount !== false) await controller.mount();
+  return p;
+}
+const meter = (p: Panel) => p.controller.getState().meter;
+
+describe('slice 3: the model picker, billing, the meter and the window, the presets hook (plan v2 §3-§5, §7.6)', () => {
+  // sendToChat's held text is module state: no test leaves one for the next.
+  afterEach(() => { clearHeld(); });
+
+  it('K30 (rows 1, 14): with a model the picker is enabled; it is disabled while a turn runs and while a change of the open conversation is pending; New chat\'s rule is unchanged', async () => {
+    const db = setup(), greet = hold(), gate = hold(), held = holdingGreeting(db, greet.promise);
+    const p = await slice3({ db, over: held.db, provider: readingProvider(new ScriptedProvider([[say('Trimmed the start.'), stop('end')]]), () => gate.promise) });
+    const picker = () => { const s: ChatState = p.controller.getState(); return { model: s.model, canPickModel: s.canPickModel, canNewChat: s.canNewChat, canOpenHistory: s.canOpenHistory }; };
+    const model = { connection: 'local', model: 'scripted' };
+    expect(picker()).toEqual({ model, canPickModel: true, canNewChat: true, canOpenHistory: true });
+    expect(p.controller.send('Trim the start.')).toBe(true);
+    expect(picker()).toEqual({ model, canPickModel: false, canNewChat: false, canOpenHistory: true });
+    gate.open();
+    await done(p, 1);
+    // newChat() runs to the greeting's read, which is held, so the controller is locked (as in K17).
+    held.arm();
+    const opening = p.controller.newChat();
+    await vi.waitFor(() => expect(held.waiting()).toBe(true), WAIT);
+    expect(picker()).toEqual({ model, canPickModel: false, canNewChat: true, canOpenHistory: true });
+    greet.open();
+    await opening;
+    expect(picker()).toEqual({ model, canPickModel: true, canNewChat: true, canOpenHistory: true });
+  });
+
+  it('K31 (row 14): listModels() calls the seam once with the chat model and fills the list; a second call while the list is ready sends nothing', async () => {
+    const gate = hold(), calls: unknown[] = [];
+    const p = await slice3({ seams: { listModels: async model => { calls.push(model); await gate.promise; return [{ model: 'scripted', window: null }, { model: 'm2', window: 8000 }]; } } });
+    expect(p.controller.getState().models).toEqual({ state: 'idle', names: [], error: null });
+    const listing = p.controller.listModels();
+    expect(p.controller.getState().models).toEqual({ state: 'loading', names: [], error: null });
+    expect(calls).toEqual([{ connection: LOCAL, model: 'scripted' }]);
+    gate.open();
+    await listing;
+    expect(p.controller.getState().models).toEqual({ state: 'ready', names: ['scripted', 'm2'], error: null });
+    await p.controller.listModels();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('K32 (row 14): a rejected list sets the error text "Couldn\'t list models: <message>" and keeps the model', async () => {
+    const p = await slice3({ seams: { listModels: async () => { throw new Error('https://api.openai.com answered 403: Missing bearer authentication.'); } } });
+    await p.controller.listModels();
+    const state: ChatState = p.controller.getState();
+    expect(state.models).toEqual({ state: 'error', names: [], error: 'Couldn\'t list models: https://api.openai.com answered 403: Missing bearer authentication.' });
+    expect(state.model).toEqual({ connection: 'local', model: 'scripted' });
+  });
+
+  it('K33 (row 14): pickModel writes the chat job\'s choice and the state follows; while a turn runs it writes nothing', async () => {
+    const gate = hold();
+    const p = await slice3({ provider: readingProvider(new ScriptedProvider([[say('Trimmed the start.'), stop('end')]]), () => gate.promise) });
+    await p.controller.pickModel('m2');
+    expect((await readProviders(p.db)).jobs.chat).toEqual({ connection: 'local', model: 'm2' });
+    expect(p.controller.getState().model).toEqual({ connection: 'local', model: 'm2' });
+    expect(p.controller.send('Trim the start.')).toBe(true);
+    await p.controller.pickModel('m3');
+    expect((await readProviders(p.db)).jobs.chat).toEqual({ connection: 'local', model: 'm2' });
+    expect(p.controller.getState().model).toEqual({ connection: 'local', model: 'm2' });
+    gate.open();
+    await done(p, 1);
+  });
+
+  it('K34 (row 14, promise 5): billing names the OpenAI preset with its pricing page, nobody on a local server, and a custom remote server by its label', async () => {
+    const billing = async (connection: Connection) => (await slice3({
+      providers: { connections: [connection], fallback: null, jobs: { chat: { connection: connection.id, model: 'm' } }, speech: 'local' },
+    })).controller.getState().billing;
+    expect(await billing({ id: 'oa', label: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1' })).toEqual({ billedBy: 'OpenAI', pricing: 'https://openai.com/api/pricing/' });
+    expect(await billing(LOCAL)).toEqual({ billedBy: null });
+    expect(await billing({ id: 'team', label: 'Team server', protocol: 'openai', baseUrl: 'https://llm.example.com/v1' })).toEqual({ billedBy: 'Team server' });
+  });
+
+  it('K35 (row 13, G7b): before the first turn the number is hidden; after a turn the meter shows input + output; with a stored window of 1000 it shows 12 %', async () => {
+    const p = await slice3({ replies: [[say('Trimmed the start.'), usage(100, 20), stop('end')]] });
+    expect(meter(p)).toEqual({ used: null, window: null, percent: null });
+    expect(p.controller.send('Trim the start.')).toBe(true);
+    await done(p, 1);
+    expect(meter(p)).toEqual({ used: 120, window: null, percent: null });
+    // A later mount() reads the providers again (plan 2b §5.8), so it reads the stored window.
+    await saveProviders(p.db, { ...PROVIDERS, windows: { [KEY]: 1000 } });
+    await p.controller.mount();
+    expect(meter(p)).toEqual({ used: 120, window: 1000, percent: 12 });
+  });
+
+  it('K36 (rows 13, 28): a new controller over the same database shows the same meter; New chat hides the number; a Revert of the last turn gives the previous figure, and of the only turn hides it', async () => {
+    const db = setup();
+    const p = await slice3({ db, replies: [[say('One.'), usage(100, 20), stop('end')], [say('Two.'), usage(300, 50), stop('end')]] });
+    expect(p.controller.send('First.')).toBe(true);
+    await done(p, 1);
+    expect(p.controller.send('Second.')).toBe(true);
+    await done(p, 2);
+    expect(meter(p)).toEqual({ used: 350, window: null, percent: null });
+    const again = await slice3({ db, providers: null });
+    expect(meter(again)).toEqual({ used: 350, window: null, percent: null });
+    await again.controller.newChat();
+    expect(meter(again)).toEqual({ used: null, window: null, percent: null });
+    p.controller.askRevert(p.controller.getState().turns[1].id);
+    await p.controller.confirmRevert();
+    expect(meter(p)).toEqual({ used: 120, window: null, percent: null });
+    p.controller.askRevert(p.controller.getState().turns[0].id);
+    await p.controller.confirmRevert();
+    expect(meter(p)).toEqual({ used: null, window: null, percent: null });
+  });
+
+  it('K37 (row 13): during a turn the meter follows each step\'s usage, after request 1 and then after request 2', async () => {
+    const gate = hold();
+    const scripted = new ScriptedProvider([[...toolCall('c1', 'context', {}), usage(100, 10), stop('tool_calls')], [say('One clip.'), usage(150, 20), stop('end')]]);
+    const p = await slice3({ provider: readingProvider(scripted, n => n === 1 ? gate.promise : Promise.resolve()) });
+    expect(p.controller.send('How many clips?')).toBe(true);
+    await vi.waitFor(() => expect(meter(p)).toEqual({ used: 110, window: null, percent: null }), WAIT);
+    expect(p.controller.getState().running).toBe(true);
+    gate.open();
+    await done(p, 1);
+    expect(meter(p)).toEqual({ used: 170, window: null, percent: null });
+  });
+
+  it('K38 (G7b): setWindow stores a whole number of tokens under the model\'s key; 0, 1.5 and NaN are refused and store nothing; null removes it', async () => {
+    const p = await slice3();
+    await p.controller.setWindow(1000);
+    expect((await readProviders(p.db)).windows).toEqual({ [KEY]: 1000 });
+    expect(meter(p)).toEqual({ used: null, window: 1000, percent: null });
+    expect(p.controller.getState().windowError).toBeNull();
+    for (const refused of [0, 1.5, NaN]) {
+      await p.controller.setWindow(refused);
+      expect(p.controller.getState().windowError).toBe('Enter a whole number of tokens.');
+      expect((await readProviders(p.db)).windows).toEqual({ [KEY]: 1000 });
+    }
+    await p.controller.setWindow(null);
+    expect((await readProviders(p.db)).windows).toEqual({});
+    expect(meter(p)).toEqual({ used: null, window: null, percent: null });
+    expect(p.controller.getState().windowError).toBeNull();
+  });
+
+  it('K39 (G7b, Q7 (a)): mount() with no stored window calls detectWindow once and stores its number; a stored value means no call; a null result stores nothing', async () => {
+    const calls: unknown[] = [];
+    const p = await slice3({ seams: { detectWindow: async model => { calls.push(model); return 32000; } } });
+    await vi.waitFor(async () => expect((await readProviders(p.db)).windows).toEqual({ [KEY]: 32000 }), WAIT);
+    expect(calls).toEqual([{ connection: LOCAL, model: 'scripted' }]);
+    await vi.waitFor(() => expect(meter(p)).toEqual({ used: null, window: 32000, percent: null }), WAIT);
+    const later: unknown[] = [];
+    await slice3({ db: p.db, providers: null, seams: { detectWindow: async model => { later.push(model); return 64000; } } });
+    await drain();
+    expect(later).toEqual([]);
+    const none: unknown[] = [];
+    const q = await slice3({ seams: { detectWindow: async model => { none.push(model); return null; } } });
+    await vi.waitFor(() => expect(none).toHaveLength(1), WAIT);
+    await drain();
+    expect((await readProviders(q.db)).windows).toBeUndefined();
+  });
+
+  it('K40 (row 17, Q6 (a)): count runs once per model request with its last usage; a stream stopped after its usage event still counts', async () => {
+    const counted: [string, number, number][] = [];
+    let c!: ChatController;
+    const p = await slice3({
+      replies: [
+        [...toolCall('c1', 'context', {}), usage(100, 5), usage(100, 10), stop('tool_calls')],
+        [say('One clip.'), usage(150, 20), stop('end')],
+        [say('Partly'), usage(200, 7), () => { c.stop(); }, say(' more')],
+      ],
+      seams: { count: (connection, input, output) => { counted.push([connection, input, output]); } },
+    });
+    c = p.controller;
+    expect(p.controller.send('How many clips?')).toBe(true);
+    await done(p, 1);
+    expect(counted).toEqual([['local', 100, 10], ['local', 150, 20]]);
+    expect(p.controller.send('Write a summary.')).toBe(true);
+    await done(p, 2);
+    expect(p.controller.getState().turns[1].stop).toBe('stopped');
+    expect(counted).toEqual([['local', 100, 10], ['local', 150, 20], ['local', 200, 7]]);
+  });
+
+  it('K41 (§7.6): sendToChat with no mounted controller holds the text; the next mount() with a model starts a turn with it; clearHeld drops it', async () => {
+    const text = 'Customise the "Side Panel" preset: make it red';
+    const scripted = new ScriptedProvider([[say('Made it red.'), stop('end')]]);
+    const p = await slice3({ provider: scripted, mount: false });
+    expect(sendToChat(text)).toBe(false);
+    await p.controller.mount();
+    const state: ChatState = p.controller.getState();
+    expect(state.running).toBe(true);
+    expect(state.pending ?? state.turns.at(-1)?.user).toBe(text);
+    await done(p, 1);
+    expect(scripted.requests[0].messages.at(-1)).toEqual({ role: 'user', text });
+    // closeChat calls clearHeld (commit 5): a held text never reaches the next mounted chat.
+    p.controller.unmount();
+    expect(sendToChat('Make it blue.')).toBe(false);
+    clearHeld();
+    const q = await slice3({ db: p.db, providers: null });
+    expect(q.controller.getState()).toMatchObject({ running: false, pending: null, returnedText: null });
+  });
+
+  it('K42 (§7.6): a mounted controller with no model refuses sendToChat and hands the text to the composer', async () => {
+    const text = 'Customise the "Side Panel" preset: make it red';
+    const scripted = new ScriptedProvider([]);
+    const p = await slice3({ providers: null, provider: scripted });
+    expect(p.controller.getState().noModel).toBe('Connect a model to use the AI chat.');
+    expect(sendToChat(text)).toBe(false);
+    const state: ChatState = p.controller.getState();
+    expect(state.returnedText).toBe(text);
+    expect(state.running).toBe(false);
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it('K43 (§7.6; lane A 05:14, item 6 (i)): the same text returned twice keeps returnedText and raises returnedCount by 2', async () => {
+    const p = await slice3({ providers: null });
+    const returned = () => { const s: ChatState = p.controller.getState(); return [s.returnedText, s.returnedCount]; };
+    expect(returned()).toEqual([null, 0]);
+    expect(sendToChat('X')).toBe(false);
+    expect(returned()).toEqual(['X', 1]);
+    expect(sendToChat('X')).toBe(false);
+    expect(returned()).toEqual(['X', 2]);
   });
 });
