@@ -10,8 +10,8 @@
 //   "EC §12" = error codes §12 row CONTAINER_CODEC_MISMATCH: matched on the text "cannot be contained within"; user_error, user_fixable;
 //              dialog text "The chosen file format cannot hold this video codec. Export as MP4 instead."
 //   "K5"     = T16 plan K5: WebM audio is Opus; AAC in WebM makes CONTAINER_CODEC_MISMATCH reachable.
-//   "EC §12 table" = `Cutframe error codes (C).md` §12 l.313ff, one row per code: category and kind are the literals in EC12 below; the dialog
-//              text is the table's text (EXPORT_FAILURES in apps/web/src/export/errors.ts, imported); the dialog shows the message and Close
+//   "EC §12 table" = `Cutframe error codes (C).md` §12 l.313ff, one row per code: category and kind are FAILURE_TABLE
+//              (tests/t16a-failure-table.ts, copied by hand from §12); the dialog text is the table's text (EXPORT_FAILURES in apps/web/src/export/errors.ts, imported); the dialog shows the message and Close
 //              (l.39, l.315), with no code and no "Try again" (lane A, 07:58, from Xapp's client).
 //   "Chromium text" = blink third_party/blink/renderer/modules/webcodecs/reclaimable_codec.cc l.192 at aba14550ed0b4620deb59e7c5f551cbde8970fb3:
 //              a reclaimed codec fails with a QuotaExceededError "Codec reclaimed due to inactivity."
@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EXPORT_FAILURES } from '../../apps/web/src/export/errors';
 import { ffmpegAvailable, media } from '../media-fixtures';
+import { FAILURE_TABLE, type FailureCode } from '../t16a-failure-table';
 import { notices, openEditor, skipTour } from './t02-support';
 import { grayscale } from './t10-failures-support';
 import { imageDoc, makeAudioClip, makeClip, mkDoc, runExport, setup, type Run } from './t16a-support';
@@ -50,24 +51,12 @@ test('A20 CONTAINER_CODEC_MISMATCH: WebM with AAC audio (no Opus encoder) fails 
 });
 
 // ---- W10 ---------------------------------------------------------------------------------------------------------------------------
-/** "EC §12 table": category and kind per code as literals. EC gives no kind for UNRESOLVED_MEDIA and LOCAL_STORAGE_UNAVAILABLE ("generic
- *  fallback"): their kinds are the product's (provisional, errors.ts); the dialog text is the table's text for every code. */
-const EC12: Record<string, { category: string; kind: string }> = {
-  OOM: { category: 'system_error', kind: 'user_fixable' },
-  CODEC_RECLAIMED: { category: 'system_error', kind: 'user_fixable' },
-  WEBGL_UNSUPPORTED: { category: 'precondition', kind: 'user_fixable' },
-  CANVAS_TAINTED: { category: 'system_error', kind: 'our_bug' },
-  LOCAL_STORAGE_UNAVAILABLE: { category: 'precondition', kind: 'retry' },
-  UNRESOLVED_MEDIA: { category: 'precondition', kind: 'user_fixable' },
-  MISSING_LOCAL_FILES: { category: 'precondition', kind: 'user_fixable' },
-  ASSETS_STILL_UPLOADING: { category: 'precondition', kind: 'retry' },
-  UNSUPPORTED_INPUT: { category: 'system_error', kind: 'our_bug' },
-  DECODE_ERROR: { category: 'system_error', kind: 'our_bug' },
-};
+/** "EC §12 table": category and kind per code are FAILURE_TABLE's (its comments name the two kinds that are ours, not EC's); the dialog text is
+ *  the table's text for every code. */
 const textOf = (code: string) => EXPORT_FAILURES.find(r => r.code === code)!.text;
-const failed = (run: Run, code: string, detail?: string) => {
+const failed = (run: Run, code: FailureCode, detail?: string) => {
   expect(run.status, 'the export should have failed').toBe('failed');
-  expect(run.error, JSON.stringify(run.error)).toMatchObject({ code, ...EC12[code], message: textOf(code) });
+  expect(run.error, JSON.stringify(run.error)).toMatchObject({ code, ...FAILURE_TABLE[code], message: textOf(code) });
   if (detail) expect(run.error!.detail ?? '').toContain(detail);
   return run.error!;
 };
@@ -172,9 +161,9 @@ async function pressExport(page: Page) {
   await dialogOf(page).getByRole('button', { name: 'Export', exact: true }).click();
 }
 /** The "Export failed" dialog (EC §12 l.39, l.315; lane A, from Xapp's client): the text and Close; no code shown, no "Try again". */
-async function expectDialog(page: Page, code: string, shown = textOf(code)) {
+async function expectDialog(page: Page, code: FailureCode, shown = textOf(code)) {
   const dialog = failedOf(page); await expect(dialog).toBeVisible({ timeout: 90_000 });
-  const { kind } = EC12[code], error = dialog.getByTestId('export-error');
+  const { kind } = FAILURE_TABLE[code], error = dialog.getByTestId('export-error');
   await expect(error).toHaveText(shown);
   await expect(error).toHaveAttribute('data-code', code);
   await expect(error).toHaveAttribute('data-kind', kind);
@@ -187,7 +176,7 @@ async function expectDialog(page: Page, code: string, shown = textOf(code)) {
 const assetName = (page: Page, id: string) => page.evaluate(async id => { const p = '/src/store/database.ts', { projectStore } = await import(p); return (await projectStore.library()).assets.find((a: { id: string }) => a.id === id)!.name as string; }, id);
 /** open() returns a name the dialog must not show: the precheck dialogs show the fixed §12 row text, with no names (EC §12 l.319,
  *  l.320, l.323; lane A 08:21, pick 3; lane R a5). MISSING_LOCAL_FILES opens the relink dialog instead (its own test below). */
-const cases: { code: string; name: string; open: (page: Page) => Promise<string | void> }[] = [
+const cases: { code: FailureCode; name: string; open: (page: Page) => Promise<string | void> }[] = [
   { code: 'LOCAL_STORAGE_UNAVAILABLE', name: 'R2: store.media.read of the live store throws a plain Error (stubbed after the editor opened); the row text, no file name', open: async page => {
     const { assets } = await imageProject(page);
     await page.evaluate(async () => { const p = '/src/store/database.ts', { projectStore } = await import(p); projectStore.media.read = async () => { throw new Error('disk exploded'); }; });

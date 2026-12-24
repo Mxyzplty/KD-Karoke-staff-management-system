@@ -8,9 +8,11 @@ export type Answer = { text: string; toolCalled: boolean; model: string; input: 
 
 /** The Test tool: one optional parameter, because Gemini refuses an object schema with no properties. */
 const PING = { name: 'ping', description: 'Reports that tool calling works.', parameters: { type: 'object', properties: { ok: { type: 'boolean', description: 'Always true.' } } } };
-const base = (url: string) => url.trim().replace(/\/+$/, '');
+/** Anthropic's required output cap; T21's Test and T20's chat share it (lane A S2 (b)). */
+export const MAX_TOKENS = 4096;
+export const base = (url: string) => url.trim().replace(/\/+$/, '');
 export const originOf = (url: string) => new URL(url).origin;
-const headers = (t: Target): Record<string, string> => {
+export const headers = (t: Target): Record<string, string> => {
   const json = { 'content-type': 'application/json' };
   if (t.protocol === 'anthropic') return { ...json, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true', ...(t.key ? { 'x-api-key': t.key } : {}) };
   if (t.protocol === 'gemini') return { ...json, ...(t.key ? { 'x-goog-api-key': t.key } : {}) };
@@ -19,7 +21,7 @@ const headers = (t: Target): Record<string, string> => {
 export function turnRequest(t: Target, turn: Turn): { url: string; init: RequestInit } {
   const send = (url: string, body: unknown) => ({ url, init: { method: 'POST', headers: headers(t), body: JSON.stringify(body) } });
   if (t.protocol === 'anthropic') return send(`${base(t.baseUrl)}/v1/messages`, {
-    model: t.model, max_tokens: turn.maxTokens ?? 4096, ...(turn.system ? { system: turn.system } : {}), messages: [{ role: 'user', content: turn.user }],
+    model: t.model, max_tokens: turn.maxTokens ?? MAX_TOKENS, ...(turn.system ? { system: turn.system } : {}), messages: [{ role: 'user', content: turn.user }],
     ...(turn.tool ? { tools: [{ name: PING.name, description: PING.description, input_schema: PING.parameters }] } : {}) });
   if (t.protocol === 'gemini') return send(`${base(t.baseUrl)}/v1beta/models/${encodeURIComponent(t.model)}:generateContent`, {
     ...(turn.system ? { systemInstruction: { parts: [{ text: turn.system }] } } : {}), contents: [{ role: 'user', parts: [{ text: turn.user }] }],

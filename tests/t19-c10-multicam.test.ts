@@ -38,7 +38,7 @@ const row = (id: string, words: Rec[] | null) => ({ id, status: 'complete', tran
 const asset = (id: string, durationMs: number, extra: Rec = {}) =>
   ({ id, name: `${id}.bin`, type: 'video', durationMs, processing_status: 'ready', processing_steps: { transcription: 'complete' }, last_error_code: null, ...extra }) as unknown as Asset;
 
-type Rig = { xapp?: boolean; offset?: number; confidence?: number; items?: Rec[]; assets?: Asset[]; rows?: Rec; sync?: (doc: { set(items: Rec[]): void }) => Promise<unknown> | unknown; place?: (a: Rec) => Rec };
+type Rig = { offset?: number; confidence?: number; items?: Rec[]; assets?: Asset[]; rows?: Rec; sync?: (doc: { set(items: Rec[]): void }) => Promise<unknown> | unknown; place?: (a: Rec) => Rec };
 /** Base item 'base' 2–12 s on V1, trim.from 5 s, asset 20 s; second camera 'video_2' / asset-src 10 s; place echoes its arguments. */
 function rig(o: Rig = {}) {
   const baseItems = [mkItem('base', 'V1', 2000, 12000, { trim: { from: 5000, to: 15000 }, sourceDuration: 20000, metadata: { assetId: 'asset-base' } }),
@@ -57,7 +57,7 @@ function rig(o: Rig = {}) {
   const place = vi.fn((args: Rec) => o.place?.(args) ?? ({ success: true, data: { echo: args }, timelineChanges: 'x' }));
   const reads: string[] = [];
   const ctx = { doc: () => doc, asset: (id: string) => byId.get(id), store: { row: async (s: string, id: string) => { reads.push(`${s}:${id}`); return rows[s]?.[id]; } },
-    service: { syncOffset: syncOffsetFn }, place, ...(o.xapp ? { xapp: true } : {}) } as unknown as SwapContext;
+    service: { syncOffset: syncOffsetFn }, place } as unknown as SwapContext;
   return { ctx, place, sync: syncOffsetFn, reads, items: baseItems };
 }
 const INPUT = { sourceAssetId: 'video_2', targetItemId: 'base', trackId: 'V2', from: 4, to: 8 };
@@ -73,18 +73,6 @@ describe('T19 C10 syncAndSwap: placement', () => {
   it('b. offset −7.5 → the start moves so the part stays in sync: timelineStart 4.5, trim 0–3.5', async () => {
     const r = rig({ offset: -7.5 }); await run(r);
     expect(placed(r)).toEqual({ assetId: 'video_2', trackId: 'V2', timelineStart: 4.5, trimStart: 0, trimEnd: 3.5 });
-  });
-  it('c. xapp: timelineStart = from, trim = [max(0, from + offset), to + offset]', async () => {
-    const r = rig({ xapp: true }); await run(r);
-    const a = placed(r); expect(a).toMatchObject({ assetId: 'video_2', trackId: 'V2', timelineStart: 4 });
-    expect(a.trimStart).toBeCloseTo(5.234, 9); expect(a.trimEnd).toBeCloseTo(9.234, 9);
-    const n = rig({ xapp: true, offset: -7.5 }); await run(n);
-    expect(placed(n)).toMatchObject({ timelineStart: 4, trimStart: 0 }); expect(placed(n).trimEnd).toBeCloseTo(0.5, 9);
-  });
-  it('xapp does not check the base clip speed; Cutframe mode does', async () => {
-    const fast = [mkItem('base', 'V1', 2000, 12000, { trim: { from: 5000, to: 15000 }, playbackRate: 2, metadata: { assetId: 'asset-base' } })];
-    const v = rig({ xapp: true, items: fast }); expect((await run(v)).success).toBe(true); expect(v.place).toHaveBeenCalledTimes(1);
-    const d = rig({ items: fast }); expect(await run(d)).toMatchObject({ success: false, code: 'INVALID_TOOL_INPUT' }); expect(d.place).not.toHaveBeenCalled();
   });
   it('the source asset resolves by its stored id too; the result carries the id as given', async () => {
     const r = rig(); await run(r, { sourceAssetId: 'asset-src' });

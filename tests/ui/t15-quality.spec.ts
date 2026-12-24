@@ -43,10 +43,11 @@ test.describe('large display (1600 x 2400 css px, dpr 2: display >= 1)', () => {
   // The frame rate is painted / seconds over a 3 s window of in-page wall time (performance.now around a setTimeout) that starts after the size has settled and the clock
   // runs (playhead > 0), so the start wait is not in it; playbackStats is reset at the start of the window; the canvas size is read inside the window, at its end, and asserted.
   // The measured size, fps and skipped per quality are logged and put in the annotation.
+  // Audit F5: painted counts a frame before its paint, so notReady (a draw with no picture) and failed (the grey picture) must be 0 in each window.
   test('playing at Full, 1/2 and 1/4: each renders its own canvas size, the frame rate is within +-2 of Full and no frame is skipped', async ({ page }) => {
     await open(page, 6);
     const want = { full: { width: 1080, height: 1920 }, half: { width: 540, height: 960 }, quarter: { width: 270, height: 480 } };
-    const fps: Record<string, number> = {}, skipped: Record<string, number> = {}, skips: Record<string, string> = {}, size: Record<string, { width: number; height: number }> = {};
+    const fps: Record<string, number> = {}, skipped: Record<string, number> = {}, skips: Record<string, string> = {}, unpainted: Record<string, { notReady: number; failed: number }> = {}, size: Record<string, { width: number; height: number }> = {};
     for (const q of ['full', 'half', 'quarter'] as const) {
       await setQuality(page, q); await seekMs(page, 0); await play(page);
       await playingSize(page);
@@ -56,18 +57,19 @@ test.describe('large display (1600 x 2400 css px, dpr 2: display >= 1)', () => {
         resetPlaybackStats(); const t0 = performance.now();
         await new Promise(done => setTimeout(done, 3000));
         const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement;
-        return { painted: playbackStats.painted as number, skipped: playbackStats.skipped as number, seconds: (performance.now() - t0) / 1000, width: c.width, height: c.height,
+        return { painted: playbackStats.painted as number, skipped: playbackStats.skipped as number, notReady: playbackStats.notReady as number, failed: playbackStats.failed as number, seconds: (performance.now() - t0) / 1000, width: c.width, height: c.height,
           skips: `skippedAt ${JSON.stringify(playbackStats.skippedAt)}, maxRafGapMs ${playbackStats.maxRafGapMs} at clock ${playbackStats.maxRafGapAtMs} ms` };
       });
       await pause(page);
-      fps[q] = r.painted / r.seconds; skipped[q] = r.skipped; skips[q] = r.skips; size[q] = { width: r.width, height: r.height };
+      fps[q] = r.painted / r.seconds; skipped[q] = r.skipped; skips[q] = r.skips; unpainted[q] = { notReady: r.notReady, failed: r.failed }; size[q] = { width: r.width, height: r.height };
     }
-    console.log(`T15 quality fps ${JSON.stringify(fps)} skipped ${JSON.stringify(skipped)} canvas ${JSON.stringify(size)}`);
-    test.info().annotations.push({ type: 'measured', description: `fps ${JSON.stringify(fps)}; skipped ${JSON.stringify(skipped)}; canvas ${JSON.stringify(size)}` });
+    console.log(`T15 quality fps ${JSON.stringify(fps)} skipped ${JSON.stringify(skipped)} unpainted ${JSON.stringify(unpainted)} canvas ${JSON.stringify(size)}`);
+    test.info().annotations.push({ type: 'measured', description: `fps ${JSON.stringify(fps)}; skipped ${JSON.stringify(skipped)}; unpainted ${JSON.stringify(unpainted)}; canvas ${JSON.stringify(size)}` });
     expect(size, 'the canvas size measured inside each 3 s window').toEqual(want);
     expect(fps.full, 'Full plays at the project rate (30 fps +-2), so a relative check cannot pass on zero paints').toBeGreaterThanOrEqual(28);
     for (const q of ['half', 'quarter'] as const) expect(Math.abs(fps[q] - fps.full), `fps at ${q} (${fps[q].toFixed(2)}) vs Full (${fps.full.toFixed(2)})`).toBeLessThanOrEqual(2);
     for (const q of ['full', 'half', 'quarter'] as const) expect(skipped[q], `skipped at ${q}: ${skips[q]}`).toBe(0);
+    for (const q of ['full', 'half', 'quarter'] as const) expect(unpainted[q], `draws without a picture at ${q}`).toEqual({ notReady: 0, failed: 0 });
   });
 });
 

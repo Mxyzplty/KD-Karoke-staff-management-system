@@ -22,7 +22,7 @@ test.afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); })
 
 async function connected(page: Page) {
   const configDir = mkdtempSync(join(tmpdir(), 't12-helper-'));
-  const helper = await startHelper({ port: 0, log: () => {}, configDir, quietMs: 100 });
+  const helper = await startHelper({ port: 0, log: () => {}, configDir, allowOrigins: [new URL(process.env.CUTFRAME_T12_URL!).origin], quietMs: 100 });
   cleanups.push(() => helper.close(), () => rmSync(configDir, { recursive: true, force: true }));
   projectId = await createProject(page, videoDoc([{ id: 'c', from: 0, to: 1000, trim: 2000, sourceDuration: 30000 }]), 'T12 helper');
   await linkClip(page, projectId, await uploadAsset(page, projectId, readFileSync(CLIP2), 'clip2.mp4', 'video/mp4'), 'c');

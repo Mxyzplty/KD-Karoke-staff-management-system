@@ -38,4 +38,29 @@ describe('preview forgets finished chunks', () => {
     expect((audio as unknown as { chunks: unknown[] }).chunks.length).toBe(1);
     audio.stop();
   });
+  // start() throws once: for chunk 2 (start 3, scheduled as soon as it is rendered) or for chunk 0 (start 1, scheduled when begin() fixes the mapping).
+  it.each([['in render()', 3, 2], ['in settle()', 1, 0]] as const)('a chunk whose node fails to start %s is one silent chunk; the others play and are forgotten', async (_where, failing, silent) => {
+    const doc = mkDoc([mkTrack('a1')], [mkClip('c1', 'a1', 0, 4000, { sourceDuration: 5000 })]);
+    const nodes: { connected: boolean; started: boolean; strayStop: boolean }[] = [];
+    const ctx = Object.assign(stubContext(128 * 400), { createBufferSource: () => {
+      const s = { connected: false, started: false, strayStop: false }, call = nodes.push(s);
+      return { buffer: null, connect() { s.connected = true; }, disconnect() { s.connected = false; }, start() { if (call === failing) throw new Error('start failed'); s.started = true; }, stop() { if (!s.started) s.strayStop = true; } };
+    } });
+    const failed = vi.fn(), audio = new PreviewAudio(ctx as unknown as typeof ctx & AudioContext, synthSource({ c1: sine(440, 0.5) }, 5), () => doc, { failed });
+    const chunks = () => (audio as unknown as { chunks: { k: number; buffer: unknown; node: unknown; when: number }[] }).chunks;
+    await audio.prime(0);
+    vi.spyOn(performance, 'now').mockReturnValue(1000);
+    audio.begin();
+    await drain();
+    expect(chunks().map(c => c.k)).toEqual([0, 1, 2, 3]);
+    expect(chunks().filter(c => !c.buffer && !c.node && Number.isFinite(c.when)).map(c => c.k)).toEqual([silent]);
+    expect(chunks().filter(c => c.node).length).toBe(3);
+    expect(nodes.filter(n => n.connected && !n.started).length).toBe(0);
+    for (let step = 0; step < 24; step++) { ctx.currentTime += 12000 / FS; audio.pump(); await drain(2); } // as above
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(nodes.filter(n => n.started).length).toBe(15); // 16 chunks of 250 ms, one silent
+    expect(chunks().length).toBe(1);
+    audio.stop();
+    expect(nodes.filter(n => n.connected || n.strayStop).length).toBe(0);
+  });
 });

@@ -7,6 +7,7 @@ import { mediaError } from '../media/codes';
 import { mediaKind, mimeFor } from '../media/files';
 import { lockNames, tryLock, withLock } from '../media/locks';
 import { Sha256 } from '../media/sha256';
+import { SaveChannel } from '../versions/crosstab';
 
 // Version 2 (T14) adds the media caches and records; the upgrade only creates missing stores.
 // Version 3 (T19) adds the per-asset analysis records (keyed by asset id) and the project `title_source`.
@@ -42,7 +43,8 @@ export class ProjectStore {
       };
       r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); this.connection = undefined; }; resolve(r.result); };
       r.onerror = () => { this.connection = undefined; reject(storageError(r.error)); };
-      r.onblocked = () => { this.connection = undefined; reject(new Error('Close older Cutframe tabs to upgrade browser storage.')); };
+      // A refused open can still succeed once the older tabs close: nobody holds that connection, so close it at once.
+      r.onblocked = () => { this.connection = undefined; r.onsuccess = () => r.result.close(); reject(new Error('Close older Cutframe tabs to upgrade browser storage.')); };
     }).catch(e => { this.connection = undefined; throw storageError(e); });
   }
   async close() { if (this.connection) (await this.connection).close(); this.connection = undefined; }
@@ -123,6 +125,8 @@ export class ProjectStore {
       const settings = tx.objectStore('settings');
       await request(settings.delete(`checkpoints:${id}`)); await request(settings.delete(`history:${id}`));
       await request(settings.delete(IDBKeyRange.bound(`journal:${id}:`, `journal:${id}:\uFFFF`)));
+      await request(settings.delete(IDBKeyRange.bound(`chat:${id}:`, `chat:${id}:\uFFFF`)));
+      await request(settings.delete(IDBKeyRange.bound(`chatbefore:${id}:`, `chatbefore:${id}:\uFFFF`)));
       for (const link of await request<AssetLink[]>(tx.objectStore('links').getAll())) if (link.projectId === id) await request(tx.objectStore('links').delete(link.id));
       await request(tx.objectStore('cleanup').put({ id: `project:${id}`, kind: 'project', targetId: id }));
     });
@@ -220,6 +224,8 @@ export class ProjectStore {
   }  /** Generic row access for the T14 stores (thumbnails, waveforms, preparations, references, dirs, settings). */
   async row<T>(store: StoreName, key: string): Promise<T | undefined> { return this.transaction([store], 'readonly', tx => request<T | undefined>(tx.objectStore(store).get(key))); }
   async rows<T>(store: StoreName): Promise<T[]> { return this.transaction([store], 'readonly', tx => request<T[]>(tx.objectStore(store).getAll())); }
+  /** Range read for the T20 chat store (keys from lower to upper). */
+  async rowsIn<T>(store: StoreName, lower: string, upper: string): Promise<T[]> { return this.transaction([store], 'readonly', tx => request<T[]>(tx.objectStore(store).getAll(IDBKeyRange.bound(lower, upper)))); }
   async putRow<T>(store: StoreName, value: T): Promise<void> { await this.transaction([store], 'readwrite', tx => request(tx.objectStore(store).put(value))); }
   async deleteRow(store: StoreName, key: string): Promise<void> { await this.transaction([store], 'readwrite', tx => request(tx.objectStore(store).delete(key))); }
   /** Read-modify-write of one asset in one transaction; resolves to the stored row (undefined when it is gone). */
@@ -285,7 +291,9 @@ export class ProjectStore {
       }
     });
   }
-  private async removeAssets(tx: IDBTransaction, ids: string[]) {
+  /** Returns the projects whose document changed, with their new rev: announce them once the transaction has committed. */
+  private async removeAssets(tx: IDBTransaction, ids: string[]): Promise<{ projectId: string; rev: number }[]> {
+    const changed: { projectId: string; rev: number }[] = [];
     const removed = new Set(ids), links = await request<AssetLink[]>(tx.objectStore('links').getAll());
     for (const id of ids) {
       await request(tx.objectStore('assets').delete(id));
@@ -302,32 +310,41 @@ export class ProjectStore {
       if (gone.size) {
         const items = row.document.items.filter(i => !gone.has(i.id));
         const document = { ...row.document, items, transitions: row.document.transitions.filter(t => !gone.has(t.fromId) && !gone.has(t.toId)), rev: row.document.rev + 1 };
-        await request(tx.objectStore('documents').put({ ...row, document }));
+        await request(tx.objectStore('documents').put({ ...row, document })); changed.push({ projectId: row.projectId, rev: document.rev });
         const record = await request<ProjectRecord | undefined>(tx.objectStore('projects').get(row.projectId));
         if (record) await request(tx.objectStore('projects').put({ ...record, updated_at: this.stamp() }));
       }
     }
+    return changed;
+  }
+  /** Tells the editors that have these projects open in other tabs, with the message of a save (versions/crosstab.ts). */
+  private announce(changed: { projectId: string; rev: number }[]) {
+    for (const { projectId, rev } of changed) { const channel = new SaveChannel(projectId); channel.post(rev); channel.close(); }
   }
   async deleteAssets(ids: string[]): Promise<void> {
-    await this.transaction(['assets', 'links', 'documents', 'projects', 'cleanup', ...assetCaches], 'readwrite', tx => this.removeAssets(tx, ids));
+    const changed = await this.transaction(['assets', 'links', 'documents', 'projects', 'cleanup', ...assetCaches], 'readwrite', tx => this.removeAssets(tx, ids));
+    this.announce(changed);
     await this.retryCleanup();
   }
   async deleteFolder(id: string, everything: boolean): Promise<void> {
-    await this.transaction(['folders', 'assets', 'links', 'documents', 'projects', 'cleanup', ...assetCaches], 'readwrite', async tx => {
+    const changed = await this.transaction(['folders', 'assets', 'links', 'documents', 'projects', 'cleanup', ...assetCaches], 'readwrite', async tx => {
       const folders = await request<Folder[]>(tx.objectStore('folders').getAll()), folder = folders.find(f => f.id === id);
-      if (!folder) return;
+      if (!folder) return [];
       const assets = await request<Asset[]>(tx.objectStore('assets').getAll());
       if (everything) {
         const tree = new Set([id]);
         for (let before = -1; before !== tree.size;) { before = tree.size; for (const f of folders) if (f.parentId && tree.has(f.parentId)) tree.add(f.id); }
-        await this.removeAssets(tx, assets.filter(a => a.folderId && tree.has(a.folderId)).map(a => a.id));
+        const changed = await this.removeAssets(tx, assets.filter(a => a.folderId && tree.has(a.folderId)).map(a => a.id));
         for (const key of tree) await request(tx.objectStore('folders').delete(key));
+        return changed;
       } else {
         for (const a of assets) if (a.folderId === id) await request(tx.objectStore('assets').put({ ...a, folderId: folder.parentId }));
         for (const f of folders) if (f.parentId === id) await request(tx.objectStore('folders').put({ ...f, parentId: folder.parentId }));
         await request(tx.objectStore('folders').delete(id));
+        return [];
       }
     });
+    this.announce(changed);
     await this.retryCleanup();
   }
   /** Called with the project id after each attach in this tab (T19 C9: an empty project's auto title waits for its first

@@ -20,7 +20,7 @@ import type { Json } from './normalise';
 import type { Diff } from './g01';
 import { inside } from './runner';
 import { sha256 } from './fixtures';
-import { clusters, decodeFrames, exportRanges, matchExportFrames, MIN_SSIM, ssim, storeFile, TIME_UNITS, videoSize, type MediaFiles, type TimeUnit } from './g08-export';
+import { clusters, decodeFrames, exportRanges, frameSpan, matchExportFrames, MIN_SSIM, ssim, storeFile, TIME_UNITS, videoSize, type MediaFiles, type TimeUnit } from './g08-export';
 import { exportPlan, fpsOf } from '../apps/web/src/render/model';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 
@@ -83,7 +83,7 @@ export function compareExport(referenceDir: string, o: ExportCompareOptions): G1
     const past = stored.filter(s => s.frame >= plan.count), inPlan = stored.filter(s => s.frame < plan.count);
     for (const s of past) diffs.push({ part: 'frame', path: `frames/export/${s.mode}/${s.file}`, expected: `frame ${s.frame}`, actual: null, note: `past the end of Cutframe's export (${plan.count} frames)` });
     const placed = withPlaceholders(doc), media = await mediaFiles(placed.used, o.media ?? {}, o.store ?? process.env.CUTFRAME_FIXTURES);
-    const runs = await exportRanges(placed.doc, media.files, clusters([...new Set(inPlan.map(s => s.frame))]), out, { port: o.port, title: 'G-18 export' });
+    const runs = await exportRanges(placed.doc, media.files, clusters([...new Set(inPlan.map(s => s.frame))]), out, { port: o.port, title: 'G-18 export', span: frameSpan });
     const { width: W, height: H } = doc.size ?? { width: 1080, height: 1920 }, rows: { [key: string]: Json }[] = [];
     for (const run of runs) {
       const [a, b] = run.range, want = inPlan.filter(s => s.frame >= a && s.frame <= b);

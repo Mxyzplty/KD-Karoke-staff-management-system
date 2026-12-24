@@ -22,6 +22,7 @@
 // the stored S4 asset id to the S4 fixture (as G-18's --assets). With `export` (--export, parity/g03-export.ts) the state at the
 // last successful exportProject step (no exportProject record read: the end of the replay; none succeeded: uncompared) is compared
 // in report.export: a difference fails the run, uncompared leaves it so; exportProject rows stay uncompared and name report.export.
+// The export comparison also gets both sides' drawnBox of each item's last transformItem (emoji and CJK motion, parity/g03-export.ts).
 // Not in this slice: the preview JPEGs (frames/preview/).
 // Run by Author on D2 only; implementers test it on synthetic folders (parity/g03-synthetic.ts).
 import { mkdir, realpath } from 'node:fs/promises';
@@ -29,7 +30,7 @@ import path from 'node:path';
 import { atomicJson, inside, resolvedDestination } from './runner';
 import type { Json } from './normalise';
 import { callResult, compareContext, compareDetails, contextL, contextOf, detailsOf, IdMap, isObj, learnContext, learnDetails, loadStored, type Diff } from './g01';
-import type { G03Export, G03ExportResult, G03FrameDiff } from './g03-export';
+import type { DrawnBox, DrawnBoxes, G03Export, G03ExportResult, G03FrameDiff } from './g03-export';
 import { validate } from '../apps/helper/src/schemas';
 import { preOpenRefusal } from '../apps/web/src/agent/guides/pre-open';
 import { PARITY } from '../apps/web/src/text/parity-switches';
@@ -118,6 +119,12 @@ function learn(map: IdMap, v: Json | undefined, o: Json | undefined, known: Set<
   else if (isObj(v) && isObj(o)) for (const k of Object.keys(v)) if (k in o) learn(map, v[k], o[k], known, `${at}.${k}`, k);
 }
 
+/** transformItem's data.drawnBox (canvas px before rotation), if the result has one. */
+function drawnBox(r: Rec): DrawnBox | undefined {
+  const b = isObj(r.data) ? r.data.drawnBox : undefined;
+  return isObj(b) && [b.x, b.y, b.width, b.height].every(v => typeof v === 'number') ? b as DrawnBox : undefined;
+}
+
 // ---- Reads (T27 slice 2): each compared as G-01 compares it, after learning any id the read pairs by position.
 const READS = new Set(['context', 'viewItemDetails']);
 function compareRead(tool: string, blocks: string[], args: Json, doc: ProjectDocument, map: IdMap, diffs: Diff[]): boolean {
@@ -153,8 +160,8 @@ export async function runG03(referenceDir: string, o: G03Options) {
   const steps: StepReport[] = [], missing: { id: string; file: string }[] = [];
   const e = createEditor(undefined, o.assets ? s4Assets(o.assets) : {}), map = new IdMap(), known = new Set<string>();
   const remember = () => [...e.doc.tracks, ...e.doc.items].forEach(x => known.add(String(x.id)));
-  let n = 0, opened = false, exported: { doc: ProjectDocument; at: string } | undefined, ex: (G03ExportResult & { at: string }) | undefined;
-  const refusedExports: string[] = [];
+  let n = 0, opened = false, exported: { doc: ProjectDocument; at: string; boxes: DrawnBoxes } | undefined, ex: (G03ExportResult & { at: string }) | undefined;
+  const refusedExports: string[] = [], boxes: DrawnBoxes = new Map();
   const face = PARITY.weightFace;
   PARITY.weightFace = 'keep';
   try {
@@ -176,7 +183,7 @@ export async function runG03(referenceDir: string, o: G03Options) {
       steps.push(step);
       const overview = tool === 'getAgentOverview';
       if (overview && opened) { step.note = 'not replayed: getAgentOverview after the first replayed call needs the open project and its store (template state, memory, project rows; T23), which the direct-call harness does not have; only its refusal before a project opens is replayed'; continue; }
-      if (tool === 'exportProject' && o.export) { const ok = hasOutcome(r) && callResult(stored.blocks(id))?.success === true; if (ok) exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)` }; else refusedExports.push(id); step.note = ok ? EXPORT_OK : EXPORT_NOT_OK; continue; }
+      if (tool === 'exportProject' && o.export) { const ok = hasOutcome(r) && callResult(stored.blocks(id))?.success === true; if (ok) exported = { doc: structuredClone(e.doc), at: `step ${id} (exportProject)`, boxes: new Map(boxes) }; else refusedExports.push(id); step.note = ok ? EXPORT_OK : EXPORT_NOT_OK; continue; }
       if (!TOOLS[tool] && !READS.has(tool) && !overview) { step.note = `not replayed: '${tool}' has no direct-call route (its adapter is later T27 work)`; continue; }
       const args = map.input(input) as RecordData;
       step.replayed = true;
@@ -195,7 +202,11 @@ export async function runG03(referenceDir: string, o: G03Options) {
         else {
           step.compared = true; step.stored = trio(v);
           compareCall(v, ours, step.diffs);
-          if (v.success === true && ours.success === true) learn(map, v, ours, known);
+          if (v.success === true && ours.success === true) {
+            learn(map, v, ours, known);
+            // The export comparison needs both text boxes. A transformItem without a stored box leaves none: an older one no longer fits.
+            if (tool === 'transformItem') { const s = drawnBox(v), d = drawnBox(ours); if (s && d) boxes.set(String(args.itemId), { stored: s, ours: d }); else boxes.delete(String(args.itemId)); }
+          }
         }
       }
       if (!overview) opened = true;
@@ -205,7 +216,7 @@ export async function runG03(referenceDir: string, o: G03Options) {
   } finally { setIdSource(null); }
   if (o.export) {
     if (!exported && refusedExports.length) { const at = `no successful exportProject step (${refusedExports.join(', ')} did not succeed)`; ex = { at, diffs: [], summary: { at }, uncompared: `${at}: no exported state is known, so the export is not compared (fail closed: uncompared, never passed)` }; }
-    else { const x = exported ?? { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)' }; ex = { at: x.at, ...await o.export(x.doc, x.at, out) }; }
+    else { const x = exported ?? { doc: structuredClone(e.doc), at: 'the end of the replay (no exportProject step)', boxes }; ex = { at: x.at, ...await o.export(x.doc, x.at, out, x.boxes) }; }
   }
   } finally { PARITY.weightFace = face; }
   const count = (s: StepReport['status']) => steps.filter(x => x.status === s).length;

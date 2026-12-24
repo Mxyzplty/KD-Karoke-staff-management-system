@@ -201,10 +201,13 @@ describe('T15 stacking (formula oracle: drawTracks / trackItems / isVisible; §5
 describe('T15 preview runs (written-spec oracle: §53.5.5)', () => {
   const V = (id: string): Tr => ({ id, kind: 'video' });
   const mk = (id: string, type = 'video') => mkItem(`i_${id}`, type, id);
-  it('consecutive video tracks share one run; an overlay with a caption item ends it (T05: a text overlay is a canvas track and no longer does)', () => {
+  // T31 (Author, 14 Nov 22:2x: "preview = export for blend modes … for every item type"; 14 Nov 23:31: "caption tracks are drawn into the
+  // stage's canvas runs; a non-canvas track no longer splits the blend"): a caption track is a canvas track and no track kind splits a run, so
+  // every visible non-audio draw track with items is in one run. Replaces §53.5.5's split, as the export blends across all tracks (§53.6.2).
+  it('consecutive video tracks share one run; an overlay with a caption item joins it (T31, Author 14 Nov 22:2x / 23:31)', () => {
     const tracks = [V('V1'), V('V2'), { id: 'O1', kind: 'overlay' }, V('V3')];
     const P = mkProject(1080, 1920, tracks, [mk('V1'), mk('V2'), mk('O1', 'caption'), mk('V3')]);
-    expect(app.previewRuns(A(P)).map(r => r.trackIds)).toEqual([['V1', 'V2'], ['V3']]);
+    expect(app.previewRuns(A(P)).map(r => r.trackIds)).toEqual([['V1', 'V2', 'O1', 'V3']]);
   });
   it('an overlay with a text item does NOT end the run: a text is a canvas draw now (T05), like MG and shapes (render/model.ts preview-run rule)', () => {
     const tracks = [V('V1'), V('V2'), { id: 'O1', kind: 'overlay' }, V('V3')];
@@ -218,10 +221,20 @@ describe('T15 preview runs (written-spec oracle: §53.5.5)', () => {
     const hid = mkProject(1080, 1920, [V('V1'), { ...V('V2'), hidden: true }, V('V3')], [mk('V1'), mk('V2'), mk('V3')]);
     expect(app.previewRuns(A(hid)).map(r => r.trackIds)).toEqual([['V1', 'V3']]);
   });
-  it('no items, no runs; a caption track with items splits the video tracks around it', () => {
+  it('no items, no runs; a caption track with items is in the one run with the video tracks around it (T31, Author 14 Nov 22:2x / 23:31)', () => {
     expect(app.previewRuns(A(mkProject(1080, 1920, [V('V1')], [])))).toEqual([]);
     const P = mkProject(1080, 1920, [V('V1'), { id: 'C1', kind: 'caption' }, V('V2')], [mk('V1'), mk('C1', 'caption'), mk('V2')]);
-    expect(app.previewRuns(A(P)).map(r => r.trackIds)).toEqual([['V1'], ['V2']]);
+    expect(app.previewRuns(A(P)).map(r => r.trackIds)).toEqual([['V1', 'C1', 'V2']]);
+  });
+  it('no track kind splits a run: an overlay with an image and a caption track between video tracks are one run (T31 Build 3, Author 14 Nov 23:31)', () => {
+    const tracks = [V('V1'), { id: 'O1', kind: 'overlay' }, { id: 'C1', kind: 'caption' }, V('V2')];
+    const P = mkProject(1080, 1920, tracks, [mk('V1'), mk('O1', 'image'), mk('C1', 'caption'), mk('V2')]);
+    expect(app.previewRuns(A(P)).map(r => r.trackIds)).toEqual([['V1', 'O1', 'C1', 'V2']]);
+  });
+  it('no track kind splits a run, whatever its items: an overlay holding only an audio item stays in the one run (T31 Build 3, Author 14 Nov 23:31)', () => {
+    // A fix that only adds item types to a canvas-track list would end the run here: no type of O1's items is a picture type.
+    const P = mkProject(1080, 1920, [V('V1'), { id: 'O1', kind: 'overlay' }, V('V2')], [mk('V1'), mk('O1', 'audio'), mk('V2')]);
+    expect(app.previewRuns(A(P)).map(r => r.trackIds)).toEqual([['V1', 'O1', 'V2']]);
   });
 });
 
@@ -364,7 +377,7 @@ describe('T15 frame plan and the pending list (provisional: notes "Deferrals" an
   });
 });
 
-describe('T15 stored transitions are listed as pending on T11 inside their window (written-spec oracle: findings part 5 §55.2 table l.1041-1054; results §11 decision 1: the preview renders them, so until T11 they are "not rendered yet")', () => {
+describe('T15 stored transitions are drawn inside their window, tagged with the record\'s id, and nothing is pending on T11 (written-spec oracle: findings part 5 §55.2 table l.1041-1054; results §11 decision 1: the preview renders them)', () => {
   const tracks: Tr[] = [{ id: 'V1', kind: 'video' }, { id: 'V2', kind: 'video' }];
   // outgoing clip [0, 3000) and incoming clip [3000, 6000) on V1: the cut is 3000.
   const withTransition = (record: Record<string, any>) => A(mkProject(1080, 1920, tracks,
@@ -405,7 +418,7 @@ describe('T15 stored transitions are listed as pending on T11 inside their windo
   });
   it('a transition whose incoming clip is missing is not listed', () => { expect(listed(withTransition({ toId: 'gone' }), 3000)).toEqual([]); });
   // T11 (C8 assertion-only edit): inside the window both clips are drawn, outgoing first; outside it the cut stays hard.
-  it('the draws stay a hard cut: the outgoing clip before the cut, the incoming one from the cut (§53.5.3 visibility is half-open)', () => {
+  it('the draws: both clips inside the window, the outgoing one first; only the outgoing clip before it and only the incoming one after it (§53.5.3 visibility is half-open)', () => {
     const doc = withTransition({ alignment: 0.5 });
     for (const [t, ids] of [[2499, ['out']], [2500, ['out', 'in']], [2999, ['out', 'in']], [3000, ['out', 'in']], [3499, ['out', 'in']], [3500, ['in']]] as const) expect(app.framePlan(doc, t).draws.map(d => d.item.id), `t ${t}`).toEqual(ids);
   });

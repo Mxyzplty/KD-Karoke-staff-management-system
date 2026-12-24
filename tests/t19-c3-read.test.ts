@@ -98,6 +98,9 @@ describe('T19 C3 placement', () => {
   });
 });
 
+/** Two segments partly inside a 2.5–6 s trim: seg 0 has no word that starts inside; in seg 1 "Four" starts inside and ends after the trim, "five" starts at its end. */
+const PARTLY = tr([seg(0, 0, 3, 'One two three', 1, [w('One', 0, 0.5), w('two', 1, 1.5), w('three', 2, 3)]), seg(1, 5, 8, 'Four five', 0, [w('Four', 5, 6.5), w('five', 6, 8)])]);
+
 describe('T19 C3 transcription (include=transcript)', () => {
   const t = tr([
     seg(0, 0, 3, 'One two three', 1, [w('One', 0, 0.5), w('two', 1, 1.5), w('three', 2, 3)]),
@@ -118,6 +121,12 @@ describe('T19 C3 transcription (include=transcript)', () => {
     expect(out.segments[1].words.map(x => x.word)).toEqual(['Four']);
     const edge = transcription(t, placement(0, { from: 3000, to: 5000 }));
     expect(edge).toBeUndefined(); // seg 0 ends exactly at from, seg 1 starts exactly at to
+  });
+  it('a segment partly inside: full text, start and end not cut; words cut by start, their ends not cut; no words left → words []', () => {
+    expect(transcription(PARTLY, placement(10000, { from: 2500, to: 6000 }))!.segments).toEqual([ // timeline = source + 7.5
+      { id: 0, start: 7.5, end: 10.5, text: 'One two three', speaker: 1, words: [] },
+      { id: 1, start: 12.5, end: 15.5, text: 'Four five', speaker: 0, words: [w('Four', 12.5, 14)] },
+    ]);
   });
   it('times go through p.at and are rounded to 3 decimals', () => {
     const out = transcription(tr([seg(0, 0.0004, 1.23456, 'x', 0, [w('x', 0.0004, 1.23456)])]), { from: -Infinity, to: Infinity, at: s => s + 10 })!;
@@ -221,6 +230,19 @@ describe('T19 C3 transcriptDetail (context)', () => {
   it('the item rate scales the placement: rate 2 halves the source distances', () => {
     const fast = transcriptDetail(item, t, placement(5000, { from: 1000, to: 9000 }, 2))!;
     expect(fast.segments[1]).toMatchObject({ text: 'One', start: 5.5, end: 6.5 });
+  });
+  it('a segment partly inside: full text, start and end not cut, times at the item rate', () => {
+    expect(transcriptDetail(item, PARTLY, placement(5000, { from: 2500, to: 6000 }, 2))!.segments).toEqual([ // timeline = 5 + (source − 2.5) / 2
+      { text: 'One two three', start: 3.75, end: 5.25, speaker: 1 },
+      { text: 'Four five', start: 6.25, end: 7.75, speaker: 0 },
+    ]);
+  });
+  it('words: true drops a segment with no words left; the others keep full text, uncut times and uncut word ends', () => {
+    const out = transcriptDetail(item, PARTLY, placement(5000, { from: 2500, to: 6000 }, 2), { words: true })!;
+    expect(out.segments).toEqual([
+      { text: 'Four five', start: 6.25, end: 7.75, speaker: 0, words: [w('Four', 6.25, 7)] },
+    ]);
+    expect(out.transcript).toBe('One two three Four five'); // the joined text keeps the dropped segment
   });
   it('speechSections only when present (dead air or a speaker change)', () => {
     expect(transcriptDetail(item, tr([seg(0, 0, 1, 'Solo', 0, [w('Solo', 0, 1)])]), SOURCE)).not.toHaveProperty('speechSections');

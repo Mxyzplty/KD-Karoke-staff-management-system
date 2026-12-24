@@ -38,7 +38,8 @@ function doc(graphics: G[], extra: Record<string, unknown> = {}) {
     transitions: [], markers: [], tracks: [track], layerOrder: [{ type: 'track', id: 'o1' }], items, ...extra };
 }
 
-/** The frame the counter shows in `box` of run 0 (bit k = the block centre is bright), or null when the box centre is transparent. */
+/** The frame the counter shows in `box` of run 0 (bit k = the block centre is bright), or null when a block centre is not opaque:
+ *  since T31 every painted pixel is opaque (black backdrop), so null now means the run canvas is not painted yet. */
 const readFrame = (page: Page, box: Box = BOX) => page.evaluate(({ box }) => {
   const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, ctx = c.getContext('2d')!, s = c.width / 540;
   let frame = 0;
@@ -49,11 +50,12 @@ const readFrame = (page: Page, box: Box = BOX) => page.evaluate(({ box }) => {
   }
   return frame;
 }, { box });
-/** Bounding box of all non-transparent pixels of run 0, and how many pixels are non-transparent. */
+/** Bounding box of all pixels of run 0 that are not the backdrop's black (T31: the bottom run starts as opaque black), and how many
+ *  there are. Callers wait for the paint (shown / data-frame) first: an unpainted canvas also reads as none. */
 const painted = (page: Page) => page.evaluate(() => {
   const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
   let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1, n = 0;
-  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 0) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; if (d[i] | d[i + 1] | d[i + 2]) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
   return n ? { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n } : null;
 });
 /** Seek to timeline frame `n` (a project frame) and wait for the exact picture. */
@@ -64,7 +66,19 @@ test.describe('paused preview draws the export\'s graphic frame', () => {
     await openEditor(page, doc([{}]), 'T08 box');
     await showAt(page, 15); // 500 ms
     expect(await readFrame(page)).toBe(15);
-    expect(await painted(page)).toEqual({ x: 100, y: 200, w: 200, h: 100, n: 200 * 100 });
+    // T31: frame 15 lights blocks 0-3 (x 100..200); blocks 4-7 are black on the black backdrop, so the box's right edge is not
+    // visible here (test 5 proves the full 200 x 100 box). Outside the box every pixel is the backdrop, opaque black.
+    expect(await painted(page)).toEqual({ x: 100, y: 200, w: 100, h: 100, n: 100 * 100 });
+    const outside = await page.evaluate(({ box }) => {
+      const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      let bad = 0;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) continue;
+        const i = (y * c.width + x) * 4; if (d[i] || d[i + 1] || d[i + 2] || d[i + 3] !== 255) bad++;
+      }
+      return bad;
+    }, { box: BOX });
+    expect(outside, 'pixels outside the box that are not opaque black').toBe(0);
     await expect(runCanvas(page)).toHaveAttribute('data-exact', 'true');
     const size = await runCanvas(page).evaluate((c: HTMLCanvasElement) => [c.width, c.height]);
     expect(size).toEqual([W, H]);
@@ -166,7 +180,7 @@ test.describe('paused preview draws the export\'s graphic frame', () => {
       const at = (u: number, v: number) => Array.from(x.getImageData(box.x + u, box.y + v, 1, 1).data);
       return { tl: at(50, 25), tr: at(150, 25), bl: at(50, 75), br: at(150, 75), outside: Array.from(x.getImageData(box.x - 5, box.y - 5, 1, 1).data) };
     }, { box: BOX });
-    expect(quad).toEqual({ tl: [255, 0, 0, 255], tr: [0, 255, 0, 255], bl: [0, 0, 255, 255], br: [255, 255, 0, 255], outside: [0, 0, 0, 0] });
+    expect(quad).toEqual({ tl: [255, 0, 0, 255], tr: [0, 255, 0, 255], bl: [0, 0, 255, 255], br: [255, 255, 0, 255], outside: [0, 0, 0, 255] }); // T31: outside the graphic is the opaque black backdrop
   });
 
   test('8. a graphic that throws at frame >= 30 draws at frame 10 and draws nothing at frame 40 (data-exact false, nothing thrown in the page)', async ({ page }) => {

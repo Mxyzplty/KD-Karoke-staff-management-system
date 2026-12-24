@@ -239,6 +239,13 @@ describe('t18 context with stored analysis (Loaded): summaries, transcripts, rhy
     const l = loaded(); l.analyses = new Map();
     expect(itemC(data(doc, { include: 'content', types: 'video' }, l), 'v2').content.summary).toBe('Video: market-walk-with-a-very-long-f') // file name cut to 30 characters;
   });
+  it('an uploading asset: content carries assetStillAdding, SOURCE_STILL_ADDING and the message with the progress phrase', () => {
+    const l = loaded(); l.assets!.set('asset-vid1', { ...l.assets!.get('asset-vid1')!, processing_status: 'uploading' });
+    const v1 = itemC(data(fixture(), { include: 'content', types: 'video' }, l), 'v1');
+    expect(v1.content).toMatchObject({ assetStillAdding: true, warning: 'SOURCE_STILL_ADDING',
+      warningMessage: "'v1' is still being added (Preparing this clip), so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes." });
+    for (const k of ['assetStillAdding', 'warning', 'warningMessage']) expect(v1, k).not.toHaveProperty(k);
+  });
   it('layout C + transcript: a transcriptDetail on the audio item; transcript text with the trimmed markers', () => {
     const doc = build({ tracks: [mkTrack('A1', 'audio')], items: [mkItem('a1', 'A1', 0, 5000, { type: 'audio', trim: { from: 0, to: 5000 }, metadata: { assetId: 'asset-aud1' } })] });
     const a1 = itemC(data(doc, { include: 'content,transcript', types: 'audio' }, loaded()), 'a1');

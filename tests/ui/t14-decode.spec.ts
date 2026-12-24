@@ -178,6 +178,61 @@ for (const name of ['ac3-51.mp4', 'eac3-51.mp4']) test(`T14 audit F-13 ${name}: 
     }
   }
 });
+test('T14 audit F-10: audio that starts 0.5 s after the video decodes to 0.5 s of silence, then the sound, WebCodecs and WASM', async ({ page }) => {
+  // Made here, not in MEDIA (t14-probe.test.ts loops over it). PCM has no priming, and Matroska's 1 ms time base rounds the start of every 1024-sample packet.
+  const file = test.info().outputPath('late-audio.mkv');
+  const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=1.5', '-itsoffset', '0.5', '-f', 'lavfi', '-i', 'anoisesrc=d=1:c=pink:r=48000:a=0.3:seed=7',
+    '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', file]);
+  if (made.status !== 0) throw new Error(String(made.stderr));
+  const start = (type: string) => Number(ffprobe(file).streams.find(s => s.codec_type === type)!.start_time);
+  expect([start('video'), start('audio')]).toEqual([0, 0.5]);
+  const reference = ffmpegPcm(file), late = 24000; expect(reference.length).toBe(48000); // ffmpeg writes the sound alone, without the silence before it
+  await page.goto('/'); const url = await serve(page, file);
+  for (const forceWasm of [false, true]) {
+    const ours: { rate: number; channels: number; data: number[]; source: string; peaks: number[] } = await page.evaluate(async ({ url, forceWasm }) => {
+      const p = '/src/media/decode.ts', w = '/src/media/work.ts'; const { decodeAudio } = await import(p), { makeWaveform } = await import(w);
+      const blob = await (await fetch(url)).blob(), pcm = await decodeAudio(blob, { forceWasm }), wave = await makeWaveform(blob, { forceWasm });
+      return { rate: pcm.sampleRate, channels: pcm.channels, data: Array.from(pcm.data[0]), source: pcm.source, peaks: Array.from(wave.peaks) };
+    }, { url, forceWasm });
+    expect([ours.rate, ours.channels, ours.source]).toEqual([48000, 1, forceWasm ? 'wasm' : 'webcodecs']);
+    const first = ours.data.findIndex(v => v !== 0); console.log(`late-audio.mkv (${ours.source}): first sound at sample ${first}, ${ours.data.length} samples`);
+    expect(Math.abs(first - late), 'the first sound is 0.5 s in').toBeLessThanOrEqual(48);
+    // The sound's lag against 0.5 s, same window and bound as the AC-3 test above.
+    let best = -Infinity, bestLag = 0;
+    for (let lag = -2048; lag <= 2048; lag++) { let s = 0; for (let i = 4800; i < 4800 + 9600; i++) s += (ours.data[late + i + lag] ?? 0) * reference[i]; if (s > best) { best = s; bestLag = lag; } }
+    expect(Math.abs(bestLag)).toBeLessThanOrEqual(48);
+    if (forceWasm) {
+      // Frames follow each other: the rounded packet times leave no gap or overlap (WebCodecs places each chunk at its rounded time).
+      let e = 0, n = 0; for (let i = 4800; i < reference.length - 4800; i++) { e += ((ours.data[late + i + bestLag] ?? 0) - reference[i]) ** 2; n++; }
+      expect(10 * Math.log10(e / n + 1e-20)).toBeLessThanOrEqual(-50);
+    }
+    // The streamed path (openAudio): 100 buckets a second, two values each. Silent for 0.49 s, then sound.
+    expect(Math.max(...ours.peaks.slice(0, 98).map(Math.abs))).toBe(0); expect(Math.max(...ours.peaks.slice(100))).toBeGreaterThan(0.05);
+  }
+});
+test('T14 audit F-10: the WASM path keeps the start of a file whose first frame loses priming samples', async ({ page }) => {
+  // Guards AVCodecContext_pkt_timebase_s in libav.ts. AC-3 in MP4: the first packet is at -256 and FFmpeg cuts 256 of its 1536 samples. Without that
+  // line the frame keeps -256, so its first 256 real samples are dropped. (AAC's priming is one whole frame, dropped whole, so it would not show this.)
+  const file = test.info().outputPath('priming.mp4');
+  const made = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anoisesrc=d=1:c=pink:r=48000:a=0.3:seed=7', '-c:a', 'ac3', '-b:a', '192k', file]);
+  if (made.status !== 0) throw new Error(String(made.stderr));
+  const packets = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'packet=pts', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  expect(parseInt(packets.stdout, 10), 'the first packet starts 256 samples before 0').toBe(-256);
+  const reference = ffmpegPcm(file);
+  await page.goto('/'); const url = await serve(page, file);
+  const ours: { rate: number; data: number[]; source: string } = await page.evaluate(async url => {
+    const p = '/src/media/decode.ts'; const { decodeAudio } = await import(p);
+    const pcm = await decodeAudio(await (await fetch(url)).blob(), { forceWasm: true });
+    return { rate: pcm.sampleRate, data: Array.from(pcm.data[0]), source: pcm.source };
+  }, url);
+  expect([ours.rate, ours.source]).toEqual([48000, 'wasm']);
+  // The first 4800 samples, which the AC-3 test above leaves out, with its lag and residual limits.
+  let best = -Infinity, bestLag = 0;
+  for (let lag = -2048; lag <= 2048; lag++) { let s = 0; for (let i = 0; i < 4800; i++) s += (ours.data[i + lag] ?? 0) * reference[i]; if (s > best) { best = s; bestLag = lag; } }
+  let e = 0; for (let i = 0; i < 4800; i++) e += ((ours.data[i + bestLag] ?? 0) - reference[i]) ** 2;
+  const residualDb = 10 * Math.log10(e / 4800 + 1e-20); console.log(`priming.mp4 (wasm): lag ${bestLag} samples, residual ${residualDb.toFixed(1)} dBFS over the first 4800`);
+  expect(Math.abs(bestLag)).toBeLessThanOrEqual(48); expect(residualDb).toBeLessThanOrEqual(-50);
+});
 /** Tone-mapped frame k vs the independent CPU reference on 8 × 4 test-pattern patches (mean colour per patch). */
 async function hdrDeltaE(page: Page, file: string, transfer: 'pq' | 'hlg', k: number) {
   const url = await serve(page, file), raw = ffmpegFrame(file, k, 'yuv420p10le');

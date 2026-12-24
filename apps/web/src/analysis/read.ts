@@ -92,7 +92,7 @@ export function speechSections(segments: { start: number; end: number; text: str
 }
 
 /** The `context` transcript detail of one item (timeline s; `p` from `placement` with the item's rate). Sentence view by
- *  default; `words` (only with a bounded `from`/`to`, which the caller enforces) adds the words that start in [from, to).
+ *  default; `words` (only with a bounded `from`/`to`, which the caller enforces) adds the words that start in [from, to) and drops a segment with none.
  *  `transcript` joins the kept sentences, marked where spoken content lies outside the range or the trim. */
 export function transcriptDetail(item: { id: string; type: string; startMs: number; endMs: number }, t: Transcript, p: Placement, options: { words?: boolean; from?: number; to?: number } = {}) {
   const lo = options.from ?? -Infinity, hi = options.to ?? Infinity;
@@ -103,6 +103,6 @@ export function transcriptDetail(item: { id: string; type: string; startMs: numb
   const segments = kept.map(s => ({ text: s.text, start: r3(p.at(s.start)), end: r3(p.at(s.end)), speaker: s.speaker,
     ...(options.words ? { words: s.words.filter(inside).map(w => ({ word: w.word, start: r3(p.at(w.start)), end: r3(p.at(w.end)) })) } : {}) }));
   const sections = speechSections(segments);
-  return { id: item.id, type: item.type, timelineStart: r3(item.startMs / 1000), timelineEnd: r3(item.endMs / 1000), segments,
+  return { id: item.id, type: item.type, timelineStart: r3(item.startMs / 1000), timelineEnd: r3(item.endMs / 1000), segments: segments.filter(s => s.words?.length !== 0),
     transcript: [earlier ? EARLIER : '', ...kept.map(s => s.text), later ? LATER : ''].filter(Boolean).join(' '), ...(sections ? { speechSections: sections } : {}) };
 }

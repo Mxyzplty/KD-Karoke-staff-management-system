@@ -29,11 +29,16 @@
 // opacity × the slot's keyframed opacity), on black. Slot 61: opacity 0.2 at 120 s to 1 at 121.9 s (c015, linear); the split's right
 // piece replays the pop from 121.5 s. Not Cutframe's render: the frames test the comparator, never the renderer. `exportFault`
 // writes one stored frame wrong (G03_EXPORT_FAULTS, Build 5's seeded frame faults); the frames a test exporter returns stay clean.
+// Two more rows centre s05 and s06 and store their drawnBox (canvas px), as the reference's transformItem results do. `cjk` gives slot 6
+// another preset and draws it with two different fonts, as in the real run (Xapp's system font against ours): the stored frames
+// with STORED_GLYPHS, the test exporter's with its own glyphs in Cutframe's text box (drawCjkFrame; anti-aliased, every preset). The
+// frame names keep 'pop'.
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { writeContext, writeDetails } from './g01-synthetic';
-import { graphemes, textChannels } from './oracle/text';
+import { apply, boxMatrix, invert } from './oracle/item';
+import { applyTextChannels, graphemes, graphemeStates, textChannels } from './oracle/text';
 import { createEditor } from '../apps/web/src/timeline/harness';
 import { setIdSource } from '../apps/web/src/timeline/model';
 import { PARITY } from '../apps/web/src/text/parity-switches';
@@ -54,6 +59,9 @@ export const G03_PRE_OPEN = 'c001-getAgentOverview', G03_LATE_OVERVIEW = 'syn-la
 export const G03_READS = ['syn-read-context', 'syn-read-details'] as const;
 /** The `exportFrames` rows (last) and the stored S4 asset id assets.json names. */
 export const G03_EXPORT_ROWS = ['syn-video-track', 'syn-s4-addMedia'] as const, G03_S4_ASSET = 'syn-asset-s4';
+/** The `exportFrames` rows that centre s05 and s06, with the stored drawnBox of their two 90 px glyphs. */
+export const G03_CENTRED = ['s05-transformItem-center', 's06-transformItem-center'] as const;
+const BOX_210 = { x: 435, y: 900, width: 210, height: 120 };
 export const G03_EXPORT_STEPS = { ok: 'syn-export-ok', refused: 'syn-export-refused' } as const;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -100,7 +108,7 @@ function readResults(rows: Row[]) {
 }
 
 // ---- The export frames (T27 slice 3).
-export type G03ExportFault = 'box-2px' | 'size-2pct' | 'alpha-0.02' | 'late-1-frame' | 'below-ssim';
+export type G03ExportFault = 'box-2px' | 'size-2pct' | 'alpha-0.02' | 'late-1-frame' | 'below-ssim' | 'emoji-alpha-0.02';
 type Script = 'latin' | 'emoji' | 'cjk';
 const FW = 1080, FH = 1920, BOX_W = 90, BOX_H = 120, GAP = 30;
 /** The slots the frames sample: s04 at 6 s is slot 4, s05 slot 5, s06 slot 6, s61 slot 61 (slot = start / 2 + 1). */
@@ -122,6 +130,7 @@ export const G03_EXPORT_FAULTS: Record<G03ExportFault, { slot: number; check: st
   'alpha-0.02': { slot: 4, check: 'alpha', frame: 239, grapheme: 1 }, // the first box 5 / 255 darker
   'late-1-frame': { slot: 5, check: 'offset', frame: 245, grapheme: 1 }, // frame 245 stored as frame 244
   'below-ssim': { slot: 61, check: 'ssim', frame: 3659 }, // the bottom fifth (rows 1536–1919) grey 128
+  'emoji-alpha-0.02': { slot: 5, check: 'alpha', frame: 270, grapheme: 2 }, // the emoji's box 5 / 255 darker, in a frame at rest
 };
 type Box = { x0: number; x1: number; y0: number; y1: number };
 /** One box per non-whitespace grapheme, 90 × 120 px, 30 px apart, the row centred on the canvas and scaled about its centre. */
@@ -154,6 +163,32 @@ function storedFrame(f: number, fault?: G03ExportFault): Buffer {
   return draw(f, (g, b, v) => g !== want.grapheme ? [b, v] : fault === 'box-2px' ? [{ ...b, x0: b.x0 + 2, x1: b.x1 + 2 }, v]
     : fault === 'size-2pct' ? [{ ...b, x1: b.x1 + 2 }, v] : [b, v - 5]);
 }
+// ---- Slot 6 in two fonts (review Major 2).
+/** `speed` 1 by default; `gap` between the stored glyphs (px); `drawnAs` [f, g]: the stored frame f shows frame g. */
+export type G03Cjk = { preset: string; speed?: number; gap?: number; drawnAs?: [number, number] };
+/** One font: glyphs `width` × 120 px, `gap` px apart, their row `dy` px below the middle of the text box `box` (canvas px). */
+export type Glyphs = { width: number; gap: number; dy: number; box: { x: number; y: number; width: number; height: number } };
+/** Xapp's side: a 192 px high box (Cutframe's is 159 px; agent tool results, G-03, transformItem). */
+export const STORED_GLYPHS: Glyphs = { width: 110, gap: 60, dy: 12, box: { x: 400, y: 864, width: 280, height: 192 } };
+/** Frame f of slot 6 (8-bit RGB, 1080 × 1920): each glyph a filled box, moved by the oracle's channels and drop as a fraction of
+ *  `box`; a pixel's coverage comes from 4 × 4 samples. */
+export function drawCjkFrame(f: number, o: G03Cjk, g: Glyphs): Buffer {
+  const out = Buffer.alloc(FW * FH * 3), a = { version: 1 as const, preset: o.preset, speed: o.speed ?? 1 }, tau = f * 1000 / 30 - 10_000, ch = textChannels(a, tau);
+  const b = applyTextChannels({ ...g.box, scaleX: 1, scaleY: 1, rotation: 0, skewX: 0, opacity: 1 }, ch);
+  const m = boxMatrix({ x: b.x, y: b.y, W: b.width, H: b.height, sx: b.scaleX, sy: b.scaleY, rotation: b.rotation, skew: b.skewX, flipX: false, flipY: false }), back = invert(m);
+  graphemeStates(a, SLOTS[6].text, tau).forEach((s, i, all) => {
+    const v = s.visible ? 255 * ch.opacity * s.opacity : 0, step = g.width + g.gap;
+    const x0 = (g.box.width - all.length * step + g.gap) / 2 + i * step, y0 = (g.box.height - BOX_H) / 2 + g.dy + s.drop * g.box.height, x1 = x0 + g.width, y1 = y0 + BOX_H;
+    const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => apply(m, x, y)), xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+    for (let y = Math.max(0, Math.floor(Math.min(...ys))); y < Math.min(FH, Math.max(...ys)); y++) for (let x = Math.max(0, Math.floor(Math.min(...xs))); x < Math.min(FW, Math.max(...xs)); x++) {
+      let hit = 0;
+      for (let k = 0; k < 16; k++) { const [px, py] = apply(back, x + (k % 4 + .5) / 4, y + ((k >> 2) + .5) / 4); if (px >= x0 && px < x1 && py >= y0 && py < y1) hit++; }
+      const p = (y * FW + x) * 3, value = Math.round(v * hit / 16);
+      if (value > out[p]) out.fill(value, p, p + 3);
+    }
+  });
+  return out;
+}
 /** An 8-bit RGB PNG (filter 0, no interlace). */
 export function png8(width: number, height: number, rgb: Uint8Array): Buffer {
   const chunk = (type: string, data: Buffer) => {
@@ -169,10 +204,11 @@ export function png8(width: number, height: number, rgb: Uint8Array): Buffer {
 
 /** Writes `<dir>/results/<id>.json` per row and `<dir>/calls.json` (one ordered block); returns the block. With `exportFrames`, also
  *  the S4 rows, `<dir>/assets.json` and `<dir>/frames/export/*.png`. */
-export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preOpenAndReads?: boolean; exportFrames?: boolean; exportFault?: G03ExportFault; exportSteps?: 'ok-then-refused' | 'refused' } = {}) {
+export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preOpenAndReads?: boolean; exportFrames?: boolean; exportFault?: G03ExportFault; exportSteps?: 'ok-then-refused' | 'refused'; cjk?: G03Cjk } = {}) {
   if (o.fault && VARIANT_FAULTS.includes(o.fault) && !o.preOpenAndReads) throw Error(`synthetic G-03: the '${o.fault}' fault needs {preOpenAndReads: true}`);
   if (o.exportFault && !o.exportFrames) throw Error(`synthetic G-03: the '${o.exportFault}' fault needs {exportFrames: true}`);
   if (o.exportSteps && !o.exportFrames) throw Error('synthetic G-03: exportSteps needs {exportFrames: true}');
+  if (o.cjk && !o.exportFrames) throw Error('synthetic G-03: cjk needs {exportFrames: true}');
   const { track, s04, s05, s06, s61, s61Right } = G03_IDS;
   const rows: Row[] = [
     { id: 'c007-manageTrack', tool: 'manageTrack', input: { action: 'create', kind: 'overlay' }, ts: at(0),
@@ -181,7 +217,7 @@ export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preO
       result: { success: true, data: { itemId: s04, type: 'text', trackId: track } } },
     { id: 's05-addText', tool: 'addText', input: { ...TEXT, trackId: track, textContent: 'A\u{1F469}\u{1F3FD}‍\u{1F4BB}', timelineStart: 8 }, ts: at(20),
       result: { success: true, data: { itemId: s05, type: 'text', trackId: track } } },
-    { id: 's06-addText', tool: 'addText', input: { ...TEXT, trackId: track, textContent: '中文', timelineStart: 10 }, ts: at(30),
+    { id: 's06-addText', tool: 'addText', input: { ...TEXT, trackId: track, textContent: '中文', timelineStart: 10, ...o.cjk ? { textAnimation: { preset: o.cjk.preset, speed: o.cjk.speed ?? 1 } } : {} }, ts: at(30),
       result: { success: true, data: { itemId: s06, type: 'text', trackId: track } } },
     { id: 's61-addText', tool: 'addText', input: { ...TEXT, trackId: track, textContent: 'CD', timelineStart: 120 }, ts: at(40),
       result: { success: true, data: { itemId: s61, type: 'text', trackId: track } } },
@@ -222,14 +258,16 @@ export async function writeSyntheticG03(dir: string, o: { fault?: G03Fault; preO
     rows.push({ id: G03_EXPORT_ROWS[0], tool: 'manageTrack', input: { action: 'create', kind: 'video', position: 'bottom' }, ts: at(95),
       result: { success: true, data: { track: { id: 'syn-track-video', kind: 'video' } } } },
     { id: G03_EXPORT_ROWS[1], tool: 'addMedia', input: { trackId: 'syn-track-video', timelineStart: 0, items: [{ assetId: G03_S4_ASSET }] }, ts: at(96),
-      result: { success: true, data: { addedItemIds: ['syn-item-s4'] } } });
+      result: { success: true, data: { addedItemIds: ['syn-item-s4'] } } },
+    ...([[G03_CENTRED[0], s05, BOX_210], [G03_CENTRED[1], s06, o.cjk ? STORED_GLYPHS.box : BOX_210]] as const).map(([id, itemId, drawnBox]) => ({ id, tool: 'transformItem', input: { itemId, center: true }, ts: at(96.5),
+      result: { success: true, data: { itemId, drawnBox: { ...drawnBox } } }, note: REBUILT })));
     if (o.exportSteps) rows.push(...(o.exportSteps === 'refused' ? [] : [{ id: G03_EXPORT_STEPS.ok, tool: 'exportProject', input: {}, ts: at(97), result: { success: true } }]),
       { id: G03_EXPORT_STEPS.refused, tool: 'exportProject', input: {}, ts: at(98), result: { success: false, error: 'a refused export (synthetic)', code: 'SEEDED' } });
     await mkdir(path.join(dir, 'frames', 'export'), { recursive: true });
     await writeFile(path.join(dir, 'assets.json'), JSON.stringify({ [G03_S4_ASSET]: 'S4' }, null, 2));
     for (const [slot, s] of Object.entries(SLOTS)) for (const k of s.ks) {
       const f = 60 * (Number(slot) - 1) + k;
-      await writeFile(path.join(dir, 'frames', 'export', frameName(Number(slot), s.script, k)), png8(FW, FH, storedFrame(f, o.exportFault)));
+      await writeFile(path.join(dir, 'frames', 'export', frameName(Number(slot), s.script, k)), png8(FW, FH, o.cjk && slot === '6' ? drawCjkFrame(f === o.cjk.drawnAs?.[0] ? o.cjk.drawnAs[1] : f, o.cjk, { ...STORED_GLYPHS, gap: o.cjk.gap ?? STORED_GLYPHS.gap }) : storedFrame(f, o.exportFault)));
     }
   }
   await mkdir(path.join(dir, 'results'), { recursive: true });

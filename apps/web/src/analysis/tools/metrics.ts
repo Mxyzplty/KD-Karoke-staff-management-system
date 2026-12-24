@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { median } from '../audio';
 import { normalWord } from '../sync';
-import { wordsOf, type Transcript } from '../types';
+import { wordsOf, type SearchResponse, type Transcript, type VisualAnalysis } from '../types';
 import { normalizeEnglish } from './whisper-normalizer';
 
 /** Levenshtein traceback, including substitutions, insertions and deletions. */
@@ -101,4 +101,44 @@ export function speakerAgreement(reference: { startMs: number; endMs: number; sp
   const purity = units ? predictions.reduce((s, label) => s + Math.max(...refs.map(ref => count(ref, label))), 0) / units : 0;
   const coverage = units ? refs.reduce((s, ref) => s + Math.max(0, ...predictions.map(label => count(ref, label))), 0) / units : 0;
   return { agreement: units ? correct / units : 0, correct, units, purity, coverage, referenceSpeakers: refs.length, predictedLabels: predictions.length, scorableCues, evidenced: scorableCues >= MIN_SPEAKER_CUES, scored };
+}
+/** `TR-P07` for one clip: contiguous timed descriptions, tags, a summary and the aspect ratio of the corpus clips. */
+export function footageShape(analysis: VisualAnalysis, duration: number) {
+  const contiguous = analysis.segments[0]?.start === 0 && analysis.segments.at(-1)?.end === duration && analysis.segments.every((s, i) => s.end > s.start && (i === 0 || analysis.segments[i - 1].end === s.start));
+  return { contiguous, pass: contiguous && analysis.aspectRatio === 1280 / 534 && !!analysis.summary && analysis.tags.length >= 5 && analysis.tags.length <= 6 };
+}
+/** D24 (Q11): the FS-P03/FS-P04 gates count only tags/summary/description hits. */
+export const gatedRows = (response: SearchResponse) => response.results.filter(r => r.embeddingType !== 'transcript');
+/** Xapp's results per query exist only as the OT-3 key's `xappReference` text, which names the clip of
+ * every returned row (clip n = the key's n-th clip). Recall uses our own definition (review m3). */
+function xappOf(q: any, clips: readonly string[]) {
+  const wave = Number(q.id.slice(1)) <= 20 ? 'wave 2' : 'W3-RF-10', text = String(q.xappReference).split(';').map(s => s.trim()).find(s => s.startsWith(wave)) ?? '';
+  return { source: text, filenames: [...new Set([...text.matchAll(/clip (\d)/g)].map(m => clips[Number(m[1]) - 1] + '.mp4'))] };
+}
+/** `FS-P03 <id>` for one query of the OT-3 key: `pass` is the row's verdict (null: report only), `noMatchPass` the query's part of `FS-P04`. */
+export function footageRecall(q: any, response: SearchResponse, clips: readonly string[]) {
+  const gated = gatedRows(response);
+  const relevant = Object.keys(q.clipGrade).filter(name => q.clipGrade[name] > 0), found = new Set(gated.slice(0, 5).map(r => r.filename));
+  const recall = relevant.length ? relevant.filter(name => found.has(name)).length / relevant.length : Number(gated.length === 0);
+  // D24 (Q12): FS-P03 scores only the first-20 queries that should find something; a no-match query is
+  // scored in FS-P04 alone and is excluded from the mean and from the per-query comparison with Xapp.
+  const scorable = Number(q.id.slice(1)) <= 20 && !q.noMatch && relevant.length > 0;
+  const xapp = xappOf(q, clips), xappFound = new Set(xapp.filenames.slice(0, 5));
+  const xappRecall = relevant.length ? relevant.filter(name => xappFound.has(name)).length / relevant.length : Number(xapp.filenames.length === 0);
+  return { gated, relevant, recall, scorable, xapp, xappRecall, pass: scorable ? recall >= xappRecall : null, noMatchPass: !(q.noMatch && gated.length) };
+}
+/** The verdict of `FS-P03 mean`; `notWorse`: no scored query is below Xapp. */
+export const meanRecallPass = (mean: number, notWorse: boolean) => mean >= 0.8 && notWorse;
+/** The verdict of `FS-P06`. */
+export const searchTimePass = (latencies: number[]) => median(latencies) <= 1 && Math.max(...latencies) <= 3;
+/** One query's part of `FS-P07`: every row of a stricter threshold is in the looser one's. */
+export function thresholdsNest(low: SearchResponse, medium: SearchResponse, high: SearchResponse) {
+  const identity = (r: SearchResponse['results'][number]) => JSON.stringify([r.assetId, r.source, r.embeddingType, r.chunkText, r.startTime, r.endTime]);
+  const l = new Set(low.results.map(identity)), m = new Set(medium.results.map(identity));
+  return medium.results.every(r => l.has(identity(r))) && high.results.every(r => m.has(identity(r)));
+}
+/** The verdict of `FS-P01`: the search response's shape for one query. */
+export function searchShapePass(response: SearchResponse, query: string) {
+  const keys = (value: object, wanted: string) => Object.keys(value).sort().join() === wanted;
+  return keys(response, 'metadata,query,results') && keys(response.metadata, 'sources,totalResults') && keys(response.metadata.sources, 'embedding,filename') && response.query === query && response.results.length > 0 && response.results.every(r => !('vector' in r) && ['filename', 'embedding'].includes(r.source) && Array.isArray(r.surroundingContext));
 }

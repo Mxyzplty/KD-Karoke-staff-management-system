@@ -9,6 +9,7 @@ import { useSyncExternalStore } from 'react';
 import type { ProjectStore } from '../store/database';
 import type { Asset, ProjectDocument, RecordData } from '../store/model';
 import { resolveSource, usesProxy } from '../media/resolver';
+import { isStackedAlpha } from '../render/model';
 import { span } from '../timeline/model';
 import { remapKeyframes, sorted, sourceTime } from '../timeline/properties';
 import type { RemapCacheMessage, RemapCacheRequest } from './remap-cache.worker';
@@ -28,7 +29,7 @@ export function remapFrameTimes(item: RecordData, fps: number): number[] {
   for (let k = 0; k <= n + 1; k++) { const s = sourceTime(item, Math.min(k * step, length)); lo = Math.min(lo, s); hi = Math.max(hi, s); }
   return Array.from({ length: Math.floor((hi - lo) / step + 1e-9) + 1 }, (_, j) => lo + j * step);
 }
-const fingerprint = (item: RecordData, fps: number) => JSON.stringify([item.metadata?.assetId, usesProxy(item), fps, span(item), item.sourceDuration,
+const fingerprint = (item: RecordData, fps: number) => JSON.stringify([item.metadata?.assetId, usesProxy(item), isStackedAlpha(item), fps, span(item), item.sourceDuration,
   sorted(remapKeyframes(item)).map(k => [k.time, k.value, k.easing, k.inHandle, k.outHandle])]);
 const cached = (item: RecordData) => item.type === 'video' && remapKeyframes(item).length > 0;
 

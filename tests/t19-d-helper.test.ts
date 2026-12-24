@@ -139,6 +139,16 @@ describe('T19 D through the helper: syncAndSwap', () => {
     expect(r.onTrack('V2')).toHaveLength(0); expect(r.editor.runtime.bus.undoStack).toHaveLength(0);
     expect(r.service.syncOffset).not.toHaveBeenCalled();
   });
+  it('the placement goes through the position and trim of the base item, and no input reaches the Xapp placement: an extra xapp: true is refused by the schema', async () => {
+    const r = await rig(), input = { ...INPUT, targetItemId: 'v2', from: 4, to: 6 }; // v2: 4–8 s on the timeline, trim from 2 s
+    const refused = invalid('syncAndSwap', [{ path: '$.xapp', code: 'ADDITIONALPROPERTIES', message: 'must NOT have additional properties' }]);
+    expect(await r.call('syncAndSwap', { ...input, xapp: true })).toEqual(refused); expect(await r.mcp('syncAndSwap', { ...input, xapp: true })).toEqual(refused);
+    expect(r.received).toHaveLength(0); expect(r.onTrack('V2')).toHaveLength(0);
+    r.service.syncOffset.mockResolvedValueOnce({ offset: -2.5, confidence: 0.8, matches: [{}, {}, {}, {}] });
+    expect(await r.call('syncAndSwap', input)).toMatchObject({ success: true, syncOffset: -2.5 });
+    // At 4 s the base shows its 2 s, so the second camera would be at -0.5 s: placed from 4.5 s. Xapp's would be 4–6 s, trim 1.5–3.5 s.
+    expect(r.onTrack('V2')).toHaveLength(1); expect(r.onTrack('V2')[0]).toMatchObject({ display: { from: 4500, to: 6000 }, trim: { from: 0, to: 1500 }, metadata: { assetId: 'asset-vid2' } });
+  });
   it('through MCP: sync fields and the placed item', async () => {
     const r = await rig();
     expect(await r.mcp('syncAndSwap', INPUT)).toMatchObject({ success: true, syncOffset: 1, syncConfidence: 0.8, syncMatches: 4 });

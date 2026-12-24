@@ -311,7 +311,8 @@ test.describe('CJK render (skips without the Noto Sans SC subset in the fixture 
     await setViewState(page, { playheadMs: 500 });
     const lit = () => page.evaluate(() => {
       const runs = [...document.querySelectorAll<HTMLCanvasElement>('canvas.run')]; let n = 0;
-      for (const c of runs) { const d = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data; if (d) for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; }
+      // T31: the bottom run is opaque black where nothing is drawn, so lit = not black (the text is #ffffff); unpainted reads 0 too.
+      for (const c of runs) { const d = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data; if (d) for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 0) n++; }
       return n;
     });
     await expect.poll(lit, { timeout: 15000 }).toBeGreaterThan(200);

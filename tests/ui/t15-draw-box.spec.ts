@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T15 (deferred from T03): transformItem's data.drawnBox against the rendered picture.
 // Written-spec oracle (findings part 2 §41b, l.592): "drawnBox equals the rendered bounding box within 1 px". drawnBox is in canvas px,
-// before rotation. A solid red PNG image item on a 400 x 300 project is drawn on the paused stage (clear backdrop); the opaque
-// bounding box is measured on the canvas (clipped to the canvas, so an off-canvas part is not measured) and compared with
+// before rotation. A solid red PNG image item on a 400 x 300 project is drawn on the paused stage (opaque black backdrop since T31,
+// so the red channel over black is the coverage); the red bounding box is measured on the canvas (clipped to the canvas, so an off-canvas part is not measured) and compared with
 // drawnBox intersected with the canvas.
 import { test, expect, type Page } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
@@ -21,8 +21,10 @@ test.beforeEach(async ({ page }) => { await skipTour(page); });
 const W = 400, H = 300;
 function redPng(): string {
   const dir = path.join(tmpdir(), 'cutframe-t15-media'); mkdirSync(dir, { recursive: true });
-  const out = path.join(dir, 'red-64x64.png');
-  if (!existsSync(out)) { const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1', '-frames:v', '1', out]); expect(r.status, `ffmpeg: ${r.stderr?.toString().slice(-300)}`).toBe(0); }
+  // T31: red is now read over the black backdrop, so the PNG must be exactly (255, 0, 0). lavfi's color source goes through YUV
+  // unless rgb24 is asked for (the old red-64x64.png decodes to 253, 0, 0); a new name keeps the old cached file from being reused.
+  const out = path.join(dir, 'red-rgb24-64x64.png');
+  if (!existsSync(out)) { const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1,format=rgb24', '-frames:v', '1', out]); expect(r.status, `ffmpeg: ${r.stderr?.toString().slice(-300)}`).toBe(0); }
   return out;
 }
 async function open(page: Page) {
@@ -31,11 +33,11 @@ async function open(page: Page) {
   await openWithVideos(page, d, { im: { path: redPng(), type: 'image/png' } }, 'T15 drawn box');
   await expect(runCanvas(page)).toBeVisible();
 }
-/** Bounding box [x0, y0, x1, y1) of the pixels with alpha > 127 on the stage canvas, or null when none. */
+/** Bounding box [x0, y0, x1, y1) of the pixels with red > 127 on the stage canvas (red over the black backdrop = coverage x 255), or null when none. */
 const bbox = (page: Page) => page.evaluate(() => {
   const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
   let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
-  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 127) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4] > 127) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
   return x1 < 0 ? null : [x0, y0, x1 + 1, y1 + 1] as number[];
 });
 const clipped = (b: { x: number; y: number; width: number; height: number }) => [Math.max(0, b.x), Math.max(0, b.y), Math.min(W, b.x + b.width), Math.min(H, b.y + b.height)];
@@ -44,7 +46,8 @@ const expectRendered = async (page: Page, want: number[], label: string) => {
   await expect.poll(async () => { const b = await bbox(page); return b ? b.map((v, k) => Math.abs(v - want[k]) <= 1).every(Boolean) ? 'match' : `rendered ${b} vs drawnBox ${want}` : 'nothing drawn'; }, { message: label, timeout: 15000 }).toBe('match');
 };
 
-// A 4 x 4 opaque image at positionX 10.25 (20 x 4 project), rows x = [9, 10, 11, 13, 14, 15] of the alpha channel.
+// A 4 x 4 opaque image at positionX 10.25 (20 x 4 project), rows x = [9, 10, 11, 13, 14, 15] of the red channel (over the black
+// backdrop, T31: red = coverage x 255, the value the alpha channel held over the old clear backdrop).
 // Oracle labels: written-spec (part 5 §53.2.2, no snap) for the matrix; measurement for the edge. The oracle's coverage edge would be
 // [0, 191, 255, 255, 64, 0] (tests/oracle-item.test.ts, §53.2.4); whether the preview must show that soft edge or Chromium's hard one is
 // Author's Q13, and the l.162 export check belongs to T16a. Probe (bare Chromium 2D canvas, setTransform(1,0,0,1,10.25,0)): drawImage gives
@@ -58,12 +61,12 @@ test('a 4 x 4 image at positionX 10.25: the matrix is unsnapped and the item cov
   await openWithVideos(page, d, { im: { path: redPng(), type: 'image/png' } }, 'T15 soft edge');
   await expect(runCanvas(page)).toBeVisible();
   const xs = [9, 10, 11, 13, 14, 15];
-  const row = () => page.evaluate(xs => { const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, g = c.getContext('2d')!; return xs.map(x => g.getImageData(x, 2, 1, 1).data[3]); }, xs);
+  const row = () => page.evaluate(xs => { const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, g = c.getContext('2d')!; return xs.map(x => g.getImageData(x, 2, 1, 1).data[0]); }, xs);
   // (ii) first: poll until the item is on the canvas (pixel 12 opaque), then read the row once.
   await expect.poll(async () => (await row())[2], { message: 'the image is drawn', timeout: 15000 }).toBe(255);
   const a = await row();
-  console.log(`T15 positionX 10.25 alpha at x ${JSON.stringify(xs)}: ${JSON.stringify(a)} (oracle coverage [0,191,255,255,64,0])`);
-  test.info().annotations.push({ type: 'measured', description: `alpha at x ${JSON.stringify(xs)} = ${JSON.stringify(a)}; oracle coverage [0,191,255,255,64,0]` });
+  console.log(`T15 positionX 10.25 red over black at x ${JSON.stringify(xs)}: ${JSON.stringify(a)} (oracle coverage [0,191,255,255,64,0])`);
+  test.info().annotations.push({ type: 'measured', description: `red over black at x ${JSON.stringify(xs)} = ${JSON.stringify(a)}; oracle coverage [0,191,255,255,64,0]` });
   expect(a[0], 'x 9 is empty').toBe(0);
   expect(a[5], 'x 15 is empty').toBe(0);
   expect(a[1], 'x 10 is at least the soft-edge value').toBeGreaterThanOrEqual(191 - 2);

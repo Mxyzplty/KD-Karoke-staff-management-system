@@ -5,9 +5,8 @@ import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { verifyFixtures, sha256 } from '../../../../../parity/fixtures';
 import { AnalysisEngine, syncOffset, snapCuts, planSilenceRemoval, wordsOf, type Pcm, type Frame, type Transcript, type TranscriptionResult, type VisualAnalysis, type SearchResponse, type BeatAnalysis, type Word } from '../engine';
-import { detectBeats } from '../beats';
 import { median } from '../audio';
-import { wordAlignment, normalizedWer, timingScore, speakerAgreement, beatScore, MIN_SPEAKER_CUES, ASR_CONDITIONS, asrTotals, asrSummary, asrVerdict, rejudgeAsrRow, type AsrCondition, type AsrSummary } from './metrics';
+import { wordAlignment, normalizedWer, timingScore, speakerAgreement, beatScore, MIN_SPEAKER_CUES, ASR_CONDITIONS, asrTotals, asrSummary, asrVerdict, rejudgeAsrRow, searchShapePass, footageShape, gatedRows, footageRecall, meanRecallPass, searchTimePass, thresholdsNest, type AsrCondition, type AsrSummary } from './metrics';
 import { MODEL_IDS } from '../models';
 import { FootageIndex, SEARCH_THRESHOLDS, VISUAL_THRESHOLD, visualCalibration } from '../search';
 import { cosine, resample } from '../audio';
@@ -308,7 +307,7 @@ async function beatChecks() {
     row('BEAT-P02 whole-file reference (from 3.8 s, D24 Q9)', { ...score, from, referenceBeats: beats.length, scoredReferenceBeats: times.length, referenceSpan: [Math.min(...all), Math.max(...all)], clipSeconds, unitsLookLikeMilliseconds: Math.max(...all) > clipSeconds * 10 }, 'F>=.85 at70ms; reference in seconds for this 40 s asset', score.f >= 0.85);
   } else row('BEAT-P02 whole-file Xapp', 'awaiting reference — clean-room research agent (D24 Q5)', 'F>=.85 at70ms from 3.8 s (D24 Q9) vs the stored whole-file beats; --beat-reference <json>', null);
   let refusal = '';
-  try { detectBeats(creditAudio, 'video', true); } catch (e) { refusal = (e as { code: string }).code; }
+  try { await engine.beats(creditAudio, { type: 'video', filename: clips[2] + '.mp4' }); } catch (e) { refusal = (e as { code: string }).code; }
   row('BEAT-P03', refusal, 'BEATS_NOT_AUDIO', refusal === 'BEATS_NOT_AUDIO');
   // SYNC-P01 on engine output (review M1; plan pre-registered in the T19a notes): the cut plan is
   // fixed lengths from the first detected downbeat, snapped with the detected rhythm only; the truth
@@ -333,36 +332,21 @@ async function footageChecks() {
     analyses.set(clip, analysis); await save(clip + '-analysis.json', analysis);
     const transcript = await getTranscript(clip);
     await engine.footage.add({ id: clip, filename: clip + '.mp4', type: 'video', duration, projectIds: ['corpus'] }, analysis, transcript.transcript);
-    const contiguous = analysis.segments[0]?.start === 0 && analysis.segments.at(-1)?.end === duration && analysis.segments.every((s, i) => s.end > s.start && (i === 0 || analysis.segments[i - 1].end === s.start));
-    row(`TR-P07 ${clip}`, { width: analysis.width, height: analysis.height, aspectRatio: analysis.aspectRatio, tags: analysis.tags, segments: analysis.segments.length, contiguous }, 'contiguous timed descriptions, tags and summary; aspect ratio from1280x534 pixels', contiguous && analysis.aspectRatio === 1280 / 534 && !!analysis.summary && analysis.tags.length >= 5 && analysis.tags.length <= 6);
+    const { contiguous, pass } = footageShape(analysis, duration);
+    row(`TR-P07 ${clip}`, { width: analysis.width, height: analysis.height, aspectRatio: analysis.aspectRatio, tags: analysis.tags, segments: analysis.segments.length, contiguous }, 'contiguous timed descriptions, tags and summary; aspect ratio from1280x534 pixels', pass);
   }
   const request = (query: string, threshold: 'low' | 'medium' | 'high' = 'medium') => ({ query, projectId: 'corpus', mode: 'general' as const, options: { threshold, limit: 30 } });
   const key = await json('fixtures/OT-3 search relevance key (C).json'), latencies: number[] = [], recalls: number[] = [], searches: Record<string, SearchResponse> = {};
   let notWorse = true, noMatch = true, monotone = true;
-  // D24 (Q11): the FS-P03/FS-P04 gates count only tags/summary/description hits. The transcript channel
-  // is reported in its own ungated rows below, so it can move neither gate.
-  const gatedRows = (response: SearchResponse) => response.results.filter(r => r.embeddingType !== 'transcript');
+  // The transcript channel is reported in its own ungated rows below, so it can move neither gate.
   const transcriptRecalls: number[] = [], excluded: string[] = [];
-  // Xapp's results per query exist only as the key's `xappReference` text, which names the clip of
-  // every returned row (clip n = the key's n-th clip). Recall uses our own definition (review m3).
   if (Object.keys(key.clips).join() !== clips.map(c => c + '.mp4').join()) throw Error('OT-3 clip order changed; Xapp clip numbers cannot be mapped');
-  const xappOf = (q: any) => {
-    const wave = Number(q.id.slice(1)) <= 20 ? 'wave 2' : 'W3-RF-10', text = String(q.xappReference).split(';').map(s => s.trim()).find(s => s.startsWith(wave)) ?? '';
-    return { source: text, filenames: [...new Set([...text.matchAll(/clip (\d)/g)].map(m => clips[Number(m[1]) - 1] + '.mp4'))] };
-  };
   for (const q of key.queries) {
     const start = performance.now(), result = await engine.footage.search(request(q.query)); latencies.push((performance.now() - start) / 1000); searches[q.id] = result;
-    const gated = gatedRows(result);
-    const relevant = Object.keys(q.clipGrade).filter(name => q.clipGrade[name] > 0), found = new Set(gated.slice(0, 5).map(r => r.filename));
-    const recall = relevant.length ? relevant.filter(name => found.has(name)).length / relevant.length : Number(gated.length === 0);
-    // D24 (Q12): FS-P03 scores only the first-20 queries that should find something; a no-match query is
-    // scored in FS-P04 alone and is excluded from the mean and from the per-query comparison with Xapp.
-    const scorable = Number(q.id.slice(1)) <= 20 && !q.noMatch && relevant.length > 0;
+    const { gated, relevant, recall, scorable, xapp, xappRecall, pass, noMatchPass } = footageRecall(q, result, clips);
     if (scorable) recalls.push(recall); else if (Number(q.id.slice(1)) <= 20) excluded.push(q.id);
-    const xapp = xappOf(q), xappFound = new Set(xapp.filenames.slice(0, 5));
-    const xappRecall = relevant.length ? relevant.filter(name => xappFound.has(name)).length / relevant.length : Number(xapp.filenames.length === 0);
     if (scorable && recall < xappRecall) notWorse = false;
-    if (q.noMatch && gated.length) noMatch = false;
+    if (!noMatchPass) noMatch = false;
     // Ungated transcript-channel report: the rows the gates now ignore, and the recall the old
     // all-channel rule would have given for this query.
     if (Number(q.id.slice(1)) <= 20) {
@@ -372,20 +356,18 @@ async function footageChecks() {
       row(`FS-P03 transcript-channel ${q.id}`, { query: q.query, transcriptRows: result.results.length - gated.length, recallAt5AllChannels: allRecall, recallAt5Gated: recall, scoredInFsP03: scorable }, 'report only (D24 Q11): transcript hits cannot move FS-P03 or FS-P04', null);
     }
     const low = await engine.footage.search(request(q.query, 'low')), high = await engine.footage.search(request(q.query, 'high'));
-    const identity = (r: SearchResponse['results'][number]) => JSON.stringify([r.assetId, r.source, r.embeddingType, r.chunkText, r.startTime, r.endTime]);
-    const l = new Set(low.results.map(identity)), m = new Set(result.results.map(identity));
-    if (!result.results.every(r => l.has(identity(r))) || !high.results.every(r => m.has(identity(r)))) monotone = false;
+    if (!thresholdsNest(low, result, high)) monotone = false;
     // parked: D41 (FS-P03 Q09 only, at T8's .5 after F19 failed; nothing waived, that row stays red)
-    row(`FS-P03 ${q.id}`, { query: q.query, recallAt5: recall, relevantAssets: relevant.length, rows: gated.length, xappRecall, xappSource: xapp.source, noMatch: !!q.noMatch }, 'first20 that should find something: per-query recall>=Xapp; mean>=.8; OT-3 asset-level clipGrade>0; tags/summary/description channels only; Q21+ and no-match report only (D24 Q11/Q12)', scorable ? recall >= xappRecall : null);
+    row(`FS-P03 ${q.id}`, { query: q.query, recallAt5: recall, relevantAssets: relevant.length, rows: gated.length, xappRecall, xappSource: xapp.source, noMatch: !!q.noMatch }, 'first20 that should find something: per-query recall>=Xapp; mean>=.8; OT-3 asset-level clipGrade>0; tags/summary/description channels only; Q21+ and no-match report only (D24 Q11/Q12)', pass);
   }
   await save('searches.json', searches);
   const mean = recalls.reduce((a, b) => a + b, 0) / recalls.length;
   // parked: D41 (FS-P03 mean at T8's .52 after F19 failed; nothing waived, row stays red)
-  row('FS-P03 mean', { meanRecallAt5: mean, queriesScored: recalls.length, queriesExcluded: excluded, notWorsePerQuery: notWorse }, 'mean>=.8 and per-query>=Xapp over the scored first20 (no-match excluded, D24 Q12); no dedup before top5', mean >= 0.8 && notWorse);
+  row('FS-P03 mean', { meanRecallAt5: mean, queriesScored: recalls.length, queriesExcluded: excluded, notWorsePerQuery: notWorse }, 'mean>=.8 and per-query>=Xapp over the scored first20 (no-match excluded, D24 Q12); no dedup before top5', meanRecallPass(mean, notWorse));
   row('FS-P03 transcript-channel mean', { meanRecallAt5AllChannels: transcriptRecalls.reduce((a, b) => a + b, 0) / transcriptRecalls.length, queries: transcriptRecalls.length }, 'report only (D24 Q11): the mean the old all-channel rule would have given over the same scored queries', null);
   row('FS-P04', { noMatchQueries: key.queries.filter((q: any) => q.noMatch).map((q: any) => ({ query: q.query, count: gatedRows(searches[q.id]).length, transcriptRows: searches[q.id].results.length - gatedRows(searches[q.id]).length })) }, 'every no-match query returns0 in the tags/summary/description channels (D24 Q11)', noMatch);
   const one = searches.Q11;
-  row('FS-P01', { keys: Object.keys(one), metadata: one.metadata }, 'request/response fields, local row shape, no exposed vectors', one.query === 'This is pretty freaky' && one.results.every(r => !('vector' in r) && ['filename', 'embedding'].includes(r.source) && Array.isArray(r.surroundingContext)));
+  row('FS-P01', { keys: Object.keys(one), metadata: one.metadata }, 'exact request/response fields, at least one row, local row shape, no exposed vectors', searchShapePass(one, 'This is pretty freaky'));
   const red = await engine.footage.search(request('red')), upper = await engine.footage.search(request('TOS-ACTION')), absent = await engine.footage.search(request('nonexistent-qzxfilename'));
   row('FS-P02', { red: red.results.filter(r => r.source === 'filename').map(r => r.assetId), uppercase: upper.results.filter(r => r.source === 'filename').map(r => r.assetId), absent: absent.results.filter(r => r.source === 'filename').length }, 'filename exact substring, any case, listed first', red.results[0]?.source === 'filename' && red.results[0]?.assetId === clips[2] && upper.results[0]?.assetId === clips[1] && absent.results.filter(r => r.source === 'filename').length === 0);
   let phrasePass = true;
@@ -393,7 +375,7 @@ async function footageChecks() {
     const result = await engine.footage.search(request(query)), hit = result.results.some(r => r.assetId === clip && r.startTime !== undefined && r.endTime !== undefined && Math.abs(r.startTime - from) <= 0.5 && Math.abs(r.endTime - to) <= 0.5);
     phrasePass &&= hit; row(`FS-P05 ${query}`, { hit, ranges: result.results.filter(r => r.assetId === clip).map(r => [r.startTime, r.endTime]) }, 'spoken hit within+/-0.5s of reference range', hit);
   }
-  row('FS-P06', { medianSeconds: median(latencies), maxSeconds: Math.max(...latencies) }, 'median<=1s; max<=3s (prepared index)', median(latencies) <= 1 && Math.max(...latencies) <= 3);
+  row('FS-P06', { medianSeconds: median(latencies), maxSeconds: Math.max(...latencies) }, 'median<=1s; max<=3s (prepared index)', searchTimePass(latencies));
   row('FS-P07', { monotone }, 'low contains medium contains high', monotone);
   const duration = 45, repeat = await engine.describe(frames(path.join(store!, 'corpus', clips[0] + '.mp4'), duration).slice(0, 1), duration);
   const repeat2 = await engine.describe(frames(path.join(store!, 'corpus', clips[0] + '.mp4'), duration).slice(0, 1), duration);

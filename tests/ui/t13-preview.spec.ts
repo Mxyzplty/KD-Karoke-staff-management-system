@@ -260,3 +260,17 @@ test('(c) preview = export for a layout cell at 150 % and 2×: the Web Audio out
   await openAndIngest(page, id);
   expectPreviewEqualsExport(await playAndCompare(page), ' (layout cell)');
 });
+
+// ---- (d) the capture and gates of (b) over the speed paths (landed audit T13, F11): one second each of a remap ramp 1× → 4× (the curve of
+// t13-speed.test.ts: end slopes 0.4 and 1.6 of the mean speed 2.5), a −1× remap section and a keep-pitch 1.5× clip, end to end at volume 1.5.
+test('(d) preview = export for a 1× → 4× remap, a −1× section and a keep-pitch 1.5× clip: the Web Audio output of a play equals renderAudio (the gates of (b))', async ({ page }) => {
+  await installTap(page);
+  const wav = makeWav(48000), DURATION = 3000, kf = (id: string, time: number, value: number, easing: unknown = 'linear') => ({ id, time, value, easing });
+  const items = [
+    Object.assign(clip('remap', 0, 1000, 0, 1.5), { timeRemap: { defaultValue: 0, keyframes: [kf('r1', 0, 0, { type: 'bezier', points: [0.5, 0.2, 0.75, 0.6] }), kf('r2', 1000, 2500)] } }),
+    Object.assign(clip('reverse', 1000, 2000, 0, 1.5), { timeRemap: { defaultValue: 0, keyframes: [kf('v1', 0, 3000), kf('v2', 1000, 2000)] } }),
+    Object.assign(clip('keep', 2000, DURATION, 4000, 1.5), { trim: { from: 4000, to: 5500 }, playbackRate: 1.5, keepPitch: true }),
+  ];
+  await openWith(page, wav, items, DURATION);
+  expectPreviewEqualsExport(await playAndCompare(page), ' (remap, reverse, keep pitch)');
+});

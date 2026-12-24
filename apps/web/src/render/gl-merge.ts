@@ -37,9 +37,10 @@ function setup(): GL | null {
   return { gl, canvas, tex, u };
 }
 /** Merges the current picture of `frame` (both halves, width × height px) into `out` (resized to the half). False when
- *  WebGL2 is unavailable; the caller then falls back to the merge pool. */
+ *  WebGL2 is unavailable or its context was lost (a GPU reset); the caller then falls back to the merge pool. After a loss
+ *  the next call sets up a new context; if that can't be made, the call after it tries again (T15 audit F13, review L2). */
 export function glMergeInto(frame: TexImageSource, width: number, height: number, out: OffscreenCanvas): boolean {
-  if (shared === undefined) shared = setup();
+  shared ??= setup();
   if (!shared) return false;
   const { gl, canvas, tex, u } = shared, w = width >> 1, { colourX, alphaX } = halves(width);
   if (canvas.width !== w || canvas.height !== height) { canvas.width = w; canvas.height = height; }
@@ -48,6 +49,7 @@ export function glMergeInto(frame: TexImageSource, width: number, height: number
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, frame);
   gl.uniform1i(u.src, 0); gl.uniform1i(u.colourX, colourX); gl.uniform1i(u.alphaX, alphaX); gl.uniform1i(u.channel, STACKED_ALPHA.channel); gl.uniform1i(u.rows, height);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (gl.isContextLost()) { shared = undefined; return false; } // lost before this call or during it: nothing was drawn
   if (out.width !== w || out.height !== height) { out.width = w; out.height = height; }
   const ctx = out.getContext('2d')!;
   ctx.clearRect(0, 0, w, height); ctx.drawImage(canvas, 0, 0);

@@ -238,14 +238,11 @@ test.describe('C1 analysis badge and Retry', () => {
     const tile = page.locator('article.asset', { hasText: 'proxy.png' }); await expect(tile).toBeVisible();
     await expect(tile.getByText(/Analysis failed/)).toHaveCount(0); await expect(tile.getByRole('button', { name: /^Retry/ })).toHaveCount(0);
   });
-  test('Retry re-runs preparation for that asset (manual): a preparation record or a changed asset row appears', async ({ page }) => {
+  test('Retry starts a new preparation of that asset: a preparation record that was not there before the click', async ({ page }) => {
     await page.goto('/assets'); const asset = await libraryAsset(page, 'bad.png', 'GEMINI_FAILED'); await page.reload();
-    const before = await page.evaluate(async ([store, id]) => { const { projectStore } = await import(store); const a = await projectStore.row('assets', id); return { updated: a.updated_at ?? null, status: a.processing_status, code: a.last_error_code }; }, [STORE, asset]);
-    expect(before).toMatchObject({ status: 'ready', code: 'GEMINI_FAILED' });
+    const before = await page.evaluate(async ([store, id]) => { const { projectStore } = await import(store); const a = await projectStore.row('assets', id); return { status: a.processing_status, code: a.last_error_code, prepared: !!await projectStore.row('preparations', id) }; }, [STORE, asset]);
+    expect(before).toEqual({ status: 'ready', code: 'GEMINI_FAILED', prepared: false });
     await page.locator('article.asset', { hasText: 'bad.png' }).getByRole('button', { name: 'Retry bad.png' }).click();
-    await expect.poll(() => page.evaluate(async ([store, id, updated]) => {
-      const { projectStore } = await import(store); const rec = await projectStore.row('preparations', id), a = await projectStore.row('assets', id);
-      return !!rec || a.processing_status !== 'ready' || a.last_error_code !== 'GEMINI_FAILED' || (a.updated_at ?? null) !== updated;
-    }, [STORE, asset, before.updated]), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => page.evaluate(async ([store, id]) => { const { projectStore } = await import(store); return !!await projectStore.row('preparations', id); }, [STORE, asset]), { timeout: 30_000 }).toBe(true);
   });
 });

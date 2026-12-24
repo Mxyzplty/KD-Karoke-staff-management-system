@@ -43,7 +43,9 @@ export const stagePixels = (page: Page) => page.evaluate(() => {
   const c = document.querySelector('canvas.run[data-run="0"]') as HTMLCanvasElement, d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
   let s = ''; for (let k = 0; k < d.length; k += 0x8000) s += String.fromCharCode(...d.subarray(k, k + 0x8000)); return btoa(s);
 }).then(b64 => Uint8Array.from(Buffer.from(b64, 'base64')));
-export const maxAlpha = (px: Uint8Array) => { let m = 0; for (let i = 3; i < px.length; i += 4) m = Math.max(m, px[i]); return m; };
+/** The largest R, G or B byte: 0 = only the backdrop's opaque black (T31), so nothing drawn. Read after the paint (shown /
+ *  data-frame): an unpainted canvas also reads 0. */
+export const maxRgb = (px: Uint8Array) => { let m = 0; for (let i = 0; i < px.length; i += 4) m = Math.max(m, px[i], px[i + 1], px[i + 2]); return m; };
 
 export type Captured = { result: Record<string, any>; frames: Record<string, any>[]; images: { base64: string; mean: number; max: number; spread: number }[]; body: Record<string, any> | null }; // T18 (C8 assertion-only edit): body = the parsed text block (RC 10.4 C2 warnings)
 /** captureFrame(env, args) in the page (as t15-capture.spec.ts); each JPEG block decoded to its mean, max and max |R−G|, |G−B|.

@@ -198,6 +198,7 @@ for (const remux of [false, true]) {
     const flash = flashAt(run.file!), tone = onset(decodePcm(run.file!).left, 0.5, 1.5), base = onset(decodePcm(src).left, 0.5, 1.5);
     test.info().annotations.push({ type: 'A/V', description: `export flash frames ${JSON.stringify(flash)}, tone onset ${tone.toFixed(4)} s (source ${base.toFixed(4)} s)` });
     expect(flash, 'one white frame').toHaveLength(1); expect(Math.abs(flash[0] - 30), 'flash frame vs 30').toBeLessThanOrEqual(1);
+    expect(flash[0], 'source and export are 30 fps and the clip starts at 0: the flash is on frame 30 exactly').toBe(30);
     expect(tone, 'a tone burst was found').toBeGreaterThan(0);
     expect(Math.abs(tone - flash[0] / 30), `tone onset ${tone.toFixed(4)} s vs flash ${(flash[0] / 30).toFixed(4)} s`).toBeLessThanOrEqual(1 / 30);
   });

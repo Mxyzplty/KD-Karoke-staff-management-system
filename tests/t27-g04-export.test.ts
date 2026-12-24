@@ -137,13 +137,15 @@ describe('G-04 --export (T27 slice 3; synthetic stored folder and an injected ex
     expect(report.status).toBe('uncompared');
   }, T);
 
-  it('refuses --export without its required flags and a --media other than S1 or S4, before anything runs', async () => {
+  it('refuses --export without its required flags, a --media other than S1 or S4 and a --frame-name that pairs the wrong time, before anything runs', async () => {
     const f = await folder('cli');
     const base = ['--golden', 'G-04', '--xapp-ref', f.dir, '--calls', path.join(f.dir, 'calls.json'), '--tool-field', f.toolField, '--input-field', f.inputField, '--output', f.out];
     const full = ['--export', '--frame-name', G04_FRAME_NAME, '--frame-time-unit', 'frame', '--assets', f.assets];
     const cases: [string[], RegExp[]][] = [
       [['--export'], [/--frame-name/, /--frame-time-unit/, /--assets/]],
       [[...full, '--media', `S2c=${f.s1}`], [/--media takes S1=<file> or S4=<file>/]],
+      // Group 3 stops at the decimal point, so t0.5s gives 0 and not frame 15 (tickets T27 Build 4; review Minor 7).
+      [['--export', '--frame-name', String.raw`^ex-(s|m|mm|m2)-(.+)-t(\d+)(?:\.\d+)?s-f(\d+)\.png$`, '--frame-time-unit', 'frame', '--assets', f.assets], [/--frame-name does not map/, /want 15/]],
     ];
     for (const [extra, messages] of cases) {
       const r = spawnSync(process.execPath, [TSX, 'parity/cli.ts', ...base, ...extra], { encoding: 'utf8', timeout: 120_000 });

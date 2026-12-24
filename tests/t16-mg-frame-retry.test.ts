@@ -84,7 +84,7 @@ vi.stubGlobal('VideoFrame', class { close() {} });
 
 const { runExport } = await import(process.env.T16_PIPELINE ?? '../apps/web/src/export/pipeline') as typeof import('../apps/web/src/export/pipeline');
 const { graphicBitmap } = await import('../apps/web/src/export/graphic');
-const run = () => runExport({ store: {} as never, doc: { items: [] } as unknown as ProjectDocument, remux: false });
+const run = () => runExport({ store: {} as never, doc: { groups: {}, items: [], tracks: [], layerOrder: [] } as unknown as ProjectDocument, remux: false });
 const tags = (sources: unknown[]) => sources.map(s => (s as { image: { tag: string } }).image.tag);
 
 beforeEach(() => {

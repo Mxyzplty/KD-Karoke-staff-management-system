@@ -13,7 +13,7 @@ async function dirty(page: Page, fps: number) {
 }
 test('empty wizard creates exactly one schema-4 empty project and navigates without a message handover or provider', async ({ page }) => {
   const external: string[] = []; page.on('request', r => { if (!['127.0.0.1', 'localhost'].includes(new URL(r.url()).hostname)) external.push(r.url()); });
-  await page.goto('/?no-provider=1'); await page.getByRole('button', { name: '＋ New Video', exact: true }).click();
+  await page.goto('/'); await page.getByRole('button', { name: '＋ New Video', exact: true }).click();
   await expect(page.getByLabel('Step 1 of 2')).toBeVisible(); await expect(page.getByRole('heading', { name: 'Project Setup', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await page.getByRole('button', { name: 'Continue', exact: true }).click(); await expect(page.getByLabel('Step 2 of 2')).toBeVisible();
@@ -22,6 +22,41 @@ test('empty wizard creates exactly one schema-4 empty project and navigates with
   expect(result.projects).toHaveLength(1); expect(result.projects[0].title).toBe('Untitled Project');
   expect(result.saved.document).toEqual({ schemaVersion: 4, rev: 0, layerOrder: [], groups: {}, duration: 1000, fps: 30, size: { width: 1080, height: 1920 }, background: { type: 'color', value: 'transparent' }, tracks: [], items: [], transitions: [], markers: [] });
   expect(result.keys.some((key: string) => /message|model|chat/i.test(key))).toBe(false); expect(external).toEqual([]);
+});
+/** Every stored record of the page as "place key" → JSON text: all IndexedDB databases and stores, localStorage and sessionStorage. */
+const storedRecords = (page: Page) => page.evaluate(async () => {
+  const done = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+  const records: Record<string, string> = {};
+  for (const { name } of await indexedDB.databases()) {
+    const db = await done(indexedDB.open(name!));
+    for (const store of db.objectStoreNames) {
+      const table = db.transaction(store).objectStore(store), [keys, values] = await Promise.all([done(table.getAllKeys()), done(table.getAll())]);
+      keys.forEach((key, i) => { records[`${name}/${store} ${JSON.stringify(key)}`] = JSON.stringify(values[i]); });
+    }
+    db.close();
+  }
+  for (const [place, storage] of [['localStorage', localStorage], ['sessionStorage', sessionStorage]] as const) for (const key of Object.keys(storage)) records[`${place} ${key}`] = JSON.stringify(storage.getItem(key));
+  return records;
+});
+// T01 audit L5. The chat store does not exist yet (T20): every database, store and key is read, so a chat record in a new place fails here too.
+test('T01 audit L5: Create Project sends nothing and stores only the project and its document, so no chat message', async ({ page }) => {
+  await page.goto('/'); await page.getByRole('button', { name: '＋ New Video', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click(); await expect(page.getByLabel('Step 2 of 2')).toBeVisible();
+  const before = await storedRecords(page), sent: string[] = [];
+  // The dev server's own Vite WebSocket opened with the page, before these listeners.
+  page.on('request', r => { if (r.method() !== 'GET') sent.push(`${r.method()} ${r.url()}`); }); page.on('websocket', ws => sent.push(`WebSocket ${ws.url()}`));
+  await page.getByRole('button', { name: 'Create Project', exact: true }).click(); await expect(page).toHaveURL(/\/project\/[^/]+$/); await expect(page.getByRole('status')).toHaveText('Saved locally');
+  // Longer than the 3 s autosave debounce (store/autosave.ts), so a message put into the document when the editor opens is stored before the second snapshot.
+  await page.waitForTimeout(4000); await expect(page.getByRole('status')).toHaveText('Saved locally');
+  const after = await storedRecords(page), id = new URL(page.url()).pathname.split('/')[2];
+  expect(Object.keys(before).filter(key => !(key in after)), 'removed records').toEqual([]);
+  // The whole records, so a message inside the project or its document fails too.
+  const changed = Object.fromEntries(Object.entries(after).filter(([key, value]) => before[key] !== value).map(([key, value]) => [key, JSON.parse(value)]));
+  expect(changed).toEqual({
+    [`cutframe/projects "${id}"`]: { id, title: 'Untitled Project', project_type: 'editing', processing_status: 'ready', template_id: null, style_id: null, is_demo: false, created_at: expect.any(String), updated_at: expect.any(String), last_accessed_at: expect.any(String), title_source: 'default' },
+    [`cutframe/documents "${id}"`]: { projectId: id, document: { schemaVersion: 4, rev: 0, layerOrder: [], groups: {}, duration: 1000, fps: 30, size: { width: 1080, height: 1920 }, background: { type: 'color', value: 'transparent' }, tracks: [], items: [], transitions: [], markers: [] } },
+  });
+  expect(sent).toEqual([]);
 });
 test('two real Chromium pages and IndexedDB show conflict, preserve the first write, and support Keep mine and Reload', async ({ page, context }) => {
   await page.goto('/'); const id = await createProject(page); const other = await context.newPage();
@@ -224,6 +259,96 @@ test('T01 audit F3b: a final save that meets CONFLICT on in-app leave shows the 
   await edit(other, 24); await dirty(page, 60); await expect(page.getByRole('status')).toHaveText('Unsaved changes');
   await page.getByRole('button', { name: 'Back to home', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Notifications' }).getByRole('button', { name: 'Dismiss CONFLICT: Another tab changed this project. The latest change may not be saved.', exact: true })).toBeVisible();
+});
+// T01 audit L2: one case per Home and Library flow that had no UI test. Each reads the stored state (or the downloaded file)
+// after the click. projectStore here is the page's own module, so read() goes to the same IndexedDB as the UI.
+const stored = (page: Page, id: string) => page.evaluate(async id => { const path = '/src/store/database.ts'; return (await import(path)).projectStore.read(id); }, id);
+test('T01 audit L2: New Project with a typed name stores one empty project with that title and opens it', async ({ page }) => {
+  await page.goto('/'); await page.getByRole('button', { name: '＋ New Project', exact: true }).click();
+  await page.getByLabel('Project name', { exact: true }).fill('Typed name'); await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page).toHaveURL(/\/project\/[^/]+$/); await expect(page.getByRole('status')).toHaveText('Saved locally');
+  const id = new URL(page.url()).pathname.split('/')[2], result = await stored(page, id);
+  expect(result.record).toMatchObject({ id, title: 'Typed name', title_source: 'user' }); expect(result.document).toMatchObject({ rev: 0, tracks: [], items: [], transitions: [] });
+  expect(await page.evaluate(async () => { const path = '/src/store/database.ts'; return (await (await import(path)).projectStore.list()).length; })).toBe(1);
+});
+test('T01 audit L2: renaming a project on Home stores the new title', async ({ page }) => {
+  await page.goto('/'); const id = await createProject(page, 'Old title'); await page.reload();
+  const row = page.locator('.project-list li'); await row.hover(); await page.getByRole('button', { name: 'Actions for Old title', exact: true }).click(); await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+  await page.getByLabel('Project title', { exact: true }).fill('New title'); await page.getByLabel('Project title', { exact: true }).press('Enter');
+  await expect(row.locator('.project-title')).toHaveText('New title'); expect((await stored(page, id)).record).toMatchObject({ id, title: 'New title', title_source: 'user' });
+});
+test('T01 audit L2: deleting a project on Home shows "Project deleted." and removes only that project from storage', async ({ page }) => {
+  await page.goto('/'); const gone = await createProject(page, 'Delete me'), kept = await createProject(page, 'Keep me'); await page.reload();
+  const rows = page.locator('.project-list li'); await expect(rows).toHaveCount(2); await rows.filter({ hasText: 'Delete me' }).hover();
+  await page.getByRole('button', { name: 'Actions for Delete me', exact: true }).click(); await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Delete project', exact: true }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Notifications' }).getByRole('button', { name: 'Dismiss Project deleted.', exact: true })).toBeVisible();
+  await expect(rows.locator('.project-title')).toHaveText(['Keep me']); expect(await stored(page, gone)).toBeNull(); expect((await stored(page, kept)).record).toMatchObject({ id: kept, title: 'Keep me' });
+});
+test('T01 audit L2: Retry loading projects lists the stored project once storage opens again', async ({ page }) => {
+  await page.goto('/'); const id = await createProject(page, 'Still here');
+  // Every open fails (Home, the start-up sweeps, StrictMode's second effect) until the test allows it again.
+  await page.addInitScript(() => { const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function (...args) { if (!('storageWorks' in window)) throw new DOMException('Blocked storage', 'SecurityError'); return open.apply(this, args); }; });
+  await page.reload(); const retry = page.getByRole('button', { name: 'Retry loading projects', exact: true }); await expect(retry).toBeVisible(); await expect(page.locator('.project-list li')).toHaveCount(0);
+  await page.evaluate(() => { Object.assign(window, { storageWorks: true }); }); await retry.click();
+  await expect(page.locator('.project-list .project-title')).toHaveText(['Still here']); await expect(retry).toHaveCount(0); expect((await stored(page, id)).record).toMatchObject({ id, title: 'Still here' });
+});
+test('T01 audit L2: Undo move puts the moved assets back in the folder they came from', async ({ page }) => {
+  await page.goto('/assets');
+  // The start folder is not the root, so an undo that always moves to "All assets" fails here.
+  const folder = await page.evaluate(async () => {
+    const path = '/src/store/database.ts'; const { projectStore } = await import(path); const source = await projectStore.createFolder('Source'), target = await projectStore.createFolder('Target');
+    for (const name of ['one.png', 'two.png']) await projectStore.upload(new File(['a'], name, { type: 'image/png' }), source.id);
+    return { source: source.id as string, target: target.id as string };
+  });
+  const places = () => page.evaluate(async () => { const path = '/src/store/database.ts'; return Object.fromEntries((await (await import(path)).projectStore.library()).assets.map((a: { name: string; folderId: string | null }) => [a.name, a.folderId])); });
+  await page.reload(); await page.getByRole('button', { name: 'Open folder Source', exact: true }).click();
+  await page.getByLabel('Select one.png', { exact: true }).check(); await page.getByLabel('Select two.png', { exact: true }).check(); await page.getByRole('button', { name: 'Move', exact: true }).click();
+  await page.getByRole('group', { name: 'Move to', exact: true }).getByRole('button', { name: 'Target', exact: true }).click();
+  const undo = page.getByRole('button', { name: 'Undo move', exact: true }); await expect(undo).toBeVisible(); expect(await places()).toEqual({ 'one.png': folder.target, 'two.png': folder.target });
+  await undo.click(); await expect(undo).toHaveCount(0); expect(await places()).toEqual({ 'one.png': folder.source, 'two.png': folder.source });
+  await expect(page.getByText('one.png', { exact: true })).toBeVisible(); await expect(page.getByText('two.png', { exact: true })).toBeVisible();
+});
+test('T01 audit L2: Download gives a file with the asset’s name and its stored bytes', async ({ page }) => {
+  const bytes = [137, 80, 78, 71, 0, 255, 13, 10];
+  await page.goto('/assets'); await page.evaluate(async bytes => { const path = '/src/store/database.ts'; await (await import(path)).projectStore.upload(new File([new Uint8Array(bytes)], 'keep my bytes.png', { type: 'image/png' })); }, bytes); await page.reload();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download keep my bytes.png', exact: true }).click()]);
+  expect(download.suggestedFilename()).toBe('keep my bytes.png'); expect(Array.from(Buffer.concat(await (await download.createReadStream()).toArray()))).toEqual(bytes);
+});
+// T01 audit L9: the lossless acceptance (t01-store.test.ts, fake IndexedDB, one item) again in real Chromium. The document holds
+// only JSON values and a save keeps the key order, so equal JSON text means equal fields and floats.
+test('T01 audit L9: 1,000 save/close/reopen/read cycles in real IndexedDB keep a document with several item types and a transition', async ({ page }) => {
+  const original = {
+    schemaVersion: 4, rev: 0, layerOrder: [{ type: 'track', id: 'A1' }, { type: 'track', id: 'V1' }, { type: 'track', id: 'O1' }, { type: 'track', id: 'C1' }], groups: {}, duration: 1000, fps: 29.97,
+    size: { width: 1080, height: 1920 }, background: { type: 'color', value: 'transparent' },
+    tracks: [{ id: 'A1', kind: 'audio', name: 'Sound' }, { id: 'V1', kind: 'video', name: 'Main' }, { id: 'O1', kind: 'overlay', name: 'Text' }, { id: 'C1', kind: 'caption', name: 'Captions' }],
+    items: [
+      { id: 'clip', type: 'video', trackId: 'V1', display: { from: 0.123, to: 900.456 }, trim: { from: 10.25, to: 910.583 }, sourceDuration: 4000.1, playbackRate: 1, metadata: { assetId: 'asset-1' }, properties: { opacity: { defaultValue: 0.9, keyframes: [{ id: 'k1', time: 5.5, value: 0.1 + 0.2, easing: 'linear' }] } } },
+      { id: 'still', type: 'image', trackId: 'V1', display: { from: 900.456, to: 2000 }, properties: { positionX: -0.5, scale: 1 / 3 } },
+      { id: 'sound', type: 'audio', trackId: 'A1', display: { from: 0, to: 2000 }, trim: { from: 0, to: 2000 }, playbackRate: 1.25 },
+      { id: 'title', type: 'text', trackId: 'O1', display: { from: 100, to: 700 }, details: { text: 'Café – 漢字 🎬', custom: ['keep', 0, false, null, ''] } },
+      { id: 'caption', type: 'caption', trackId: 'C1', display: { from: 0, to: 900 }, captionSourceItemId: 'clip', metadata: { captionMode: 'detached' } },
+    ],
+    transitions: [{ id: 'cut', trackId: 'V1', fromId: 'clip', toId: 'still', kind: 'slide', durationMs: 333.3, alignment: 0.5, direction: 'from-top' }],
+    markers: [{ id: 'mark', timeMs: 100.125, label: 'A' }], userFonts: [{ family: 'Our font' }],
+  };
+  await page.goto('/');
+  const result = await page.evaluate(async original => {
+    const path = '/src/store/database.ts'; const { ProjectStore } = await import(path); const store = new ProjectStore(`cycles-${crypto.randomUUID()}`);
+    let opens = 0; const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function (...args) { if (args[0] === store.name) opens++; return open.apply(this, args); };
+    try {
+      const started = performance.now(), project = await store.create('Lossless', original); let doc = original, equal = 0, firstDifference: string | null = null;
+      for (let n = 1; n <= 1000; n++) {
+        const expected = JSON.stringify({ ...original, duration: 1000 + n / 7, rev: n });
+        doc = await store.save(project.id, { ...doc, duration: 1000 + n / 7 }, n - 1); await store.close();
+        const read = JSON.stringify((await store.read(project.id)).document); if (read === expected) equal++; else firstDifference ??= `cycle ${n}: ${read}`;
+      }
+      return { equal, firstDifference, opens, ms: Math.round(performance.now() - started) };
+    } finally { IDBFactory.prototype.open = open; await store.close(); }
+  }, original);
+  console.log(`L9: 1,000 cycles in ${result.ms} ms`);
+  // One open for the create, then one per cycle: every read went through a new connection.
+  expect(result).toMatchObject({ equal: 1000, firstDifference: null, opens: 1001 });
 });
 test.describe('Library calendar date filters in America/New_York', () => {
   test.use({ timezoneId: 'America/New_York' });

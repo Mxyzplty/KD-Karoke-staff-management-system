@@ -26,6 +26,9 @@ export function stageBackground(doc: ProjectDocument): CSSProperties {
   if (bg?.type === 'image' && value) return { background: `#000 url(${JSON.stringify(value)}) center / cover no-repeat` };
   return { background: bg?.type === 'color' && value && value !== 'transparent' ? value : '#000' };
 }
+/** T31 (§53.6.2): the bottom run starts as the export's frame does, opaque black (export/pipeline.ts composite 'black'; the
+ *  export draws no project background, so the stage background only shows where no run canvas is). A higher run stays clear. */
+const backdrop = (run: number) => run ? 'clear' : 'black';
 export function PreviewFrames({ doc: stored, assets }: { doc: ProjectDocument; assets: Asset[] }) {
   // T26: while a preview drag is live the frames show its draft document; the overlay draws the box over them.
   const doc = useSelectionDraft(s => s.doc) ?? stored;
@@ -67,7 +70,7 @@ export function PreviewFrames({ doc: stored, assets }: { doc: ProjectDocument; a
           if (c.width !== size.width || c.height !== size.height) { c.width = size.width; c.height = size.height; }
           // §53.9 row 20 (T10): CSS blur and shadow lengths follow the reduced canvas, so playing looks like the paused frame.
           const plan = framePlan(d, tMs, size, run.trackIds, { cssScale: size.width / project.width });
-          report(i, composite(c.getContext('2d')!, plan.draws, plan.draws.map(livePicture), size, 'clear'));
+          report(i, composite(c.getContext('2d')!, plan.draws, plan.draws.map(livePicture), size, backdrop(i)));
           c.dataset.frame = String(previewFrame(tMs, fpsOf(d))); c.dataset.exact = 'false';
         });
       },
@@ -90,7 +93,7 @@ export function PreviewFrames({ doc: stored, assets }: { doc: ProjectDocument; a
       void Promise.all(plan.draws.map(d => picture(projectStore, d, asset.get(String(d.item.metadata?.assetId)), 'preview', id => asset.get(id)))).then(sources => {
         if (g !== generation.current) return;
         if (c.width !== size.width || c.height !== size.height) { c.width = size.width; c.height = size.height; }
-        const failures = report(i, composite(c.getContext('2d')!, plan.draws, sources, size, 'clear'));
+        const failures = report(i, composite(c.getContext('2d')!, plan.draws, sources, size, backdrop(i)));
         c.dataset.frame = frame; c.dataset.exact = String(!failures.length && sources.every((s, k) => complete(s, plan.draws[k]) || plan.draws[k].kind === 'text'));
         if (failures.some(f => f.code === 'WEBGL_UNSUPPORTED')) retry ??= window.setTimeout(() => setGpuChange(n => n + 1), GL_RETRY_MS);
       });

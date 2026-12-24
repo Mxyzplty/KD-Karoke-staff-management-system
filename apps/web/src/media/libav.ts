@@ -8,6 +8,8 @@ import { bigTiffToClassic } from './bigtiff';
 import type { RawVideoFrame, RawAudio } from './decode';
 import { rotateRgba } from './decode';
 import { parseHeif } from './heif';
+import { wholeTrack } from './pcm';
+import type { PcmChunk } from './pcm';
 import type { MediaInfo } from './probe';
 import { parseIso6709 } from './probe';
 import { yuvToRgba } from './tonemap';
@@ -86,8 +88,17 @@ async function toRaw(av: LibAV, f: Frame, tb: number, colour: LibavVideo['colour
   return { timestamp: ts(f.pts, f.ptshi) * tb, width: w, height: h, bitDepth: depth, chroma: log2w === 0 ? '444' : log2h === 0 ? '422' : '420',
     y: plane(0, h), u: plane(1, ch), v: plane(2, ch), yStride: layout[0].stride / (wide ? 2 : 1), cStride: layout[1].stride / (wide ? 2 : 1), colour, fullRange: colour.fullRange, source: 'wasm' };
 }
-/** The primary audio stream's decoded frames in order, as planar float PCM (decode.ts streams them, audit F-06). */
-export async function* libavAudioFrames(blob: Blob): AsyncGenerator<{ sampleRate: number; planes: Float32Array[] }> {
+/** Where a decoded audio frame goes (T14 audit F-10): to its own timestamp when that differs from `next`, the end of the frame before it, by
+ *  more than one tick of the stream's time base plus 2 ms: the demuxer estimates the times of laced Matroska frames. With 1 ms ticks and
+ *  8 AAC frames of 44.1 kHz per block they can be 2.04 ms early, and up to 2.75 ms from `next` when that came from a rounded time (worked
+ *  out from FFmpeg's source, not measured). Otherwise, or without a timestamp, it follows that frame. */
+export function audioFrameAt(f: Frame, tb: number, next: number): number {
+  if (f.pts === undefined || f.ptshi === -0x80000000) return next; // AV_NOPTS_VALUE
+  const own = Math.round(ts(f.pts, f.ptshi) * tb * f.sample_rate!);
+  return Math.abs(own - next) > (tb + 0.002) * f.sample_rate! ? own : next;
+}
+/** The primary audio stream's decoded frames in order, placed, as planar float PCM (decode.ts streams them, audit F-06). */
+export async function* libavAudioFrames(blob: Blob): AsyncGenerator<PcmChunk & { sampleRate: number }> {
   const av = await loadLibav();
   const mount = `in-${crypto.randomUUID()}`, name = await av.mkworkerfsfile(mount, blob);
   const [fmt, streams] = await av.ff_init_demuxer_file(name);
@@ -96,23 +107,30 @@ export async function* libavAudioFrames(blob: Blob): AsyncGenerator<{ sampleRate
     if (!stream) throw new Error('no audio track');
     const [, c, pkt, frame] = await av.ff_init_decoder(stream.codec_id, { codecpar: stream.codecpar, time_base: [stream.time_base_num, stream.time_base_den] });
     try {
+      // With it FFmpeg moves a frame's timestamp past the priming samples it cuts from its start; ff_init_decoder does not set it.
+      await av.AVCodecContext_pkt_timebase_s(c, stream.time_base_num, stream.time_base_den);
+      const tb = stream.time_base_num / stream.time_base_den;
+      let next = 0;
       for (let done = false; !done;) {
         const [result, packets] = await av.ff_read_frame_multi(fmt, pkt, { limit: 4 << 20 });
         done = result === av.AVERROR_EOF;
-        for (const f of await av.ff_decode_multi(c, pkt, frame, packets[stream.index] ?? [], { fin: done })) yield { sampleRate: f.sample_rate!, planes: await toFloatPlanes(av, f) };
+        for (const f of await av.ff_decode_multi(c, pkt, frame, packets[stream.index] ?? [], { fin: done })) {
+          const planes = await toFloatPlanes(av, f), at = audioFrameAt(f, tb, next);
+          next = at + planes[0].length;
+          yield { sampleRate: f.sample_rate!, at, planes };
+        }
       }
     } finally { await av.ff_free_decoder(c, pkt, frame); }
   } finally { await av.avformat_close_input_js(fmt); await av.unlinkworkerfsfile(mount); }
 }
 /** Decode the primary audio stream to planar float PCM. */
 export async function decodeLibavAudio(blob: Blob): Promise<RawAudio> {
-  const chunks: Float32Array[][] = [];
+  const chunks: PcmChunk[] = [];
   let sampleRate = 0;
-  for await (const f of libavAudioFrames(blob)) { sampleRate = f.sampleRate; chunks.push(f.planes); }
-  const channels = chunks[0]?.length ?? 0, total = chunks.reduce((n, p) => n + (p[0]?.length ?? 0), 0);
-  const data = Array.from({ length: channels }, () => new Float32Array(total));
-  let at = 0;
-  for (const p of chunks) { for (let k = 0; k < channels; k++) data[k].set(p[k], at); at += p[0].length; }
+  for await (const f of libavAudioFrames(blob)) { sampleRate = f.sampleRate; chunks.push(f); }
+  // The first frame gives the channels: planes past its count are ignored, and a frame with fewer throws.
+  const channels = chunks[0]?.planes.length ?? 0;
+  const data = wholeTrack(chunks.map(c => ({ at: c.at, planes: Array.from({ length: channels }, (_, k) => c.planes[k]) })), channels, sampleRate);
   return { sampleRate, channels, data, source: 'wasm' };
 }
 async function toFloatPlanes(av: LibAV, f: Frame): Promise<Float32Array[]> {

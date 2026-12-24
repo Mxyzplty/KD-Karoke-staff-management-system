@@ -43,6 +43,18 @@ test('L2 decoders: a clip that starts late is not opened early, and the prefetch
   expect(r.stats.decoders.maxPrefetchS).toBeLessThanOrEqual(2);
 });
 
+test('L2 decoders: a clip on a hidden track opens no decoder; the same clip on a visible track does (T16a audit F13; written-spec oracle: findings §7 lazy open, only for a source with a frame due)', async ({ page }) => {
+  // maxOpen, not opened: a worker restart under load adds to opened (T16a O13).
+  const maxOpen = async (hidden: boolean) => {
+    const doc: any = mkDoc([{ id: 'a', from: 0, to: 3000, sourceDuration: 3000 }, { id: 'b', track: 'v2', from: 1000, to: 2000, sourceDuration: 1000 }], { fps: 10, size: { width: 160, height: 90 } });
+    doc.tracks.find((t: any) => t.id === 'v2').hidden = hidden;
+    const { id } = await setup(page, doc, { a: makeClip(3, 160, 90), b: makeClip(1, 160, 90) });
+    return completed(await runExport(page, id, {}, undefined, false)).stats.decoders.maxOpen;
+  };
+  expect(await maxOpen(false), 'control: V2 visible').toBe(2);
+  expect(await maxOpen(true), 'V2 hidden').toBe(1);
+});
+
 test('L2 decoders: WebCodecs first, WASM second: the default path never retries; forceWasm completes through the WASM decoder (written-spec oracle: findings §7)', async ({ page }) => {
   const doc = mkDoc([{ id: 'a', from: 0, to: 1000, sourceDuration: 1000 }], { fps: 10, size: { width: 160, height: 90 } });
   const { id } = await setup(page, doc, { a: makeClip(1, 160, 90) });

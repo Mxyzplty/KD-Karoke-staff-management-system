@@ -141,20 +141,12 @@ export const drawTracks = (doc: ProjectDocument): string[] => stack(doc).filter(
 export const trackItems = (doc: ProjectDocument, trackId: string): RecordData[] =>
   doc.items.map((i, n) => [i, n] as const).filter(([i]) => i.trackId === trackId).sort((a, b) => a[0].display.from - b[0].display.from || a[1] - b[1]).map(([i]) => i);
 export const isVisible = (item: RecordData, t: number) => item.display.from <= t && t < item.display.to;
-/** Preview canvas runs (§53.5.4): tracks bottom-up, hidden / audio / empty skipped; consecutive canvas tracks share one
- *  canvas; any other track with items ends the run (it is drawn by its owner's layer). A canvas track is a video-kind track
- *  or a track holding a motion graphic, a shape, a text or a layout (T08, T06, T05, T07: the preview draws the export's
- *  drawing, not a DOM layer). */
+/** Preview canvas runs (§53.5.4): tracks bottom-up, hidden / audio / empty skipped. T31 (Author, 14 Nov 23:31: preview =
+ *  export blend for every item type): every item type is the export's drawing (T05–T09), so no track kind ends a run and the
+ *  frame is one run, or none when no draw track holds an item. index = the number of tracks in the run. */
 export function previewRuns(doc: ProjectDocument): { trackIds: string[]; index: number }[] {
-  const runs: { trackIds: string[]; index: number }[] = [];
-  let run: string[] | null = null, n = 0;
-  for (const id of drawTracks(doc)) {
-    if (!doc.items.some(i => i.trackId === id)) continue;
-    n++;
-    if (track(doc, id)?.kind === 'video' || doc.items.some(i => i.trackId === id && (i.type === 'motionGraphic' || i.type === 'shape' || i.type === 'text' || i.type === 'layout'))) { if (!run) runs.push({ trackIds: run = [], index: n }); run.push(id); runs[runs.length - 1].index = n; }
-    else run = null;
-  }
-  return runs;
+  const trackIds = drawTracks(doc).filter(id => doc.items.some(i => i.trackId === id));
+  return trackIds.length ? [{ trackIds, index: trackIds.length }] : [];
 }
 
 // ---- One item's draw at timeline ms t (§53.4.2 order: alpha, blend, filter, box transform, rounded clip, content, border).

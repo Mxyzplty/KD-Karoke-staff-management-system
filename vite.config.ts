@@ -29,5 +29,5 @@ function localModels(): Plugin {
     },
   };
 }
-// T14: pre-bundle the media libraries so the dev server never reloads the page when a worker first imports them.
-export default defineConfig({ root: 'apps/web', build: { outDir: '../../dist', emptyOutDir: true }, server: { host: '127.0.0.1' }, optimizeDeps: { include: ['mediabunny', '@mediabunny/ac3', 'exifr'] }, worker: { format: 'es' }, plugins: [localModels()] });
+// T14: pre-bundle the media libraries and ajv so the dev server never reloads the page when a worker or the page first imports them.
+export default defineConfig({ root: 'apps/web', build: { outDir: '../../dist', emptyOutDir: true }, server: { host: '127.0.0.1' }, optimizeDeps: { include: ['mediabunny', '@mediabunny/ac3', 'exifr', 'ajv'] }, worker: { format: 'es' }, plugins: [localModels()] });

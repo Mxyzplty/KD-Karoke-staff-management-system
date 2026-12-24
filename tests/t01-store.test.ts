@@ -6,6 +6,7 @@ import { emptyDocument, importProject, projectDateLabel, queryAssets, StoreError
 import type { Asset, ProjectDocument } from '../apps/web/src/store/model';
 import type { MediaStore } from '../apps/web/src/store/media';
 import { Checkpoints, checkpointKey } from '../apps/web/src/versions/checkpoints';
+import { channelName } from '../apps/web/src/versions/crosstab';
 import { historyKey, journalKey } from '../apps/web/src/timeline/runtime';
 import type { JournalRecord } from '../apps/web/src/timeline/journal';
 import { normalise, type Json } from '../parity/normalise';
@@ -58,6 +59,22 @@ describe('T01 project persistence', () => {
     expect(projects.map(p => projectDateLabel(p.updated_at, today))).toEqual(['3d ago', '1d ago', '4d ago', 'Today', '2d ago']);
     now = today; await store.renameProject(records[2].id, '  Renamed  '); await store.renameProject(records[2].id, ' ');
     expect((await store.read(records[2].id))?.record).toMatchObject({ title: 'Renamed', updated_at: new Date(today).toISOString() });
+  });
+  it('T01 audit N2: an update date that does not parse gives an empty label, never "NaNd ago"', () => {
+    const now = Date.parse('2026-10-27T12:00:00Z');
+    expect(['', 'not a date'].map(d => projectDateLabel(d, now))).toEqual(['', '']);
+    expect(['2026-10-27T12:00:00Z', '2026-10-25T12:00:00Z'].map(d => projectDateLabel(d, now))).toEqual(['Today', '2d ago']);
+  });
+  it('T01 audit N4: an open refused as blocked that succeeds later closes its connection, and the store still works', async () => {
+    const { store } = setup();
+    const older = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open(store.name, 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const open = vi.spyOn(indexedDB, 'open');
+    await expect(store.list()).rejects.toThrow('Close older Cutframe tabs to upgrade browser storage.');
+    const refused = open.mock.results[0].value as IDBOpenDBRequest; open.mockRestore();
+    const late = new Promise(resolve => refused.addEventListener('success', resolve));
+    older.close(); await late;
+    expect(() => refused.result.transaction('projects')).toThrow(expect.objectContaining({ name: 'InvalidStateError' }));
+    expect(await store.list()).toEqual([]);
   });
   it('deletes the project first and retries project-scoped cleanup after failure, preserving shared media', async () => {
     const { store, media, bytes } = setup(), p = await store.create(), asset = await store.upload(file('shared.mp4'));
@@ -148,6 +165,24 @@ describe('T01 library', () => {
     expect((await store.read(p.id))?.document.items).toEqual(nested);
     await expect(store.save(p.id, doc, 1)).rejects.toMatchObject({ code: 'CONFLICT' });
   });
+  // The message is the one T17's SaveChannel posts after a save (versions/crosstab.ts); the two-page case is in tests/ui/t17-crosstab.spec.ts.
+  it('T01 audit L1: deleting a folder with everything in it tells the other tabs of each changed project once, after the commit only', async () => {
+    const { store } = setup(), p = await store.create(), q = await store.create(), folder = await store.createFolder('Folder'), a = await store.upload(file('a.mp4'), folder.id);
+    const doc = full(); doc.items[0].metadata = { assetId: a.id }; await store.save(p.id, doc, 0); await store.save(q.id, full(), 0);
+    const heard: { id: string; data: unknown }[] = [];
+    const tabs = [p.id, q.id].map(id => { const c = new BroadcastChannel(channelName(id)); c.onmessage = e => heard.push({ id, data: (e as MessageEvent).data }); return c; });
+    try {
+      // The last write of the transaction fails: everything rolls back and nothing is announced.
+      const remove = IDBObjectStore.prototype.delete;
+      const failing = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (this: IDBObjectStore, key) { if (this.name === 'folders') throw new Error('write failed'); return remove.call(this, key); });
+      await expect(store.deleteFolder(folder.id, true)).rejects.toThrow('write failed'); failing.mockRestore();
+      await new Promise(resolve => setTimeout(resolve, 60)); expect(heard).toEqual([]); expect((await store.read(p.id))?.document.rev).toBe(1);
+      await store.deleteFolder(folder.id, true); expect((await store.read(p.id))?.document).toMatchObject({ rev: 2, items: [] });
+      await vi.waitFor(() => expect(heard).toHaveLength(1));
+      await new Promise(resolve => setTimeout(resolve, 60));
+      expect(heard).toEqual([{ id: p.id, data: { type: 'cutframe-save', rev: 2, senderId: expect.any(String) } }]);
+    } finally { for (const c of tabs) c.close(); }
+  });
   it('recorded nulls sort last in either direction; ties use newest upload; filters apply recorded date and place', () => {
     const asset = (id: string, created: string, recorded: string | null): Asset => ({ id, name: id, type: 'video', sizeBytes: 1, mimeType: 'video/mp4', folderId: null, created_at: created, recorded_at: recorded, location: 'Singapore', durationMs: null });
     const assets = [asset('null-old', '2026-01-01', null), asset('late', '2026-01-02', '2026-04-02'), asset('early-old', '2026-01-03', '2026-04-01'), asset('early-new', '2026-01-04', '2026-04-01'), asset('null-new', '2026-01-05', null)];
@@ -179,5 +214,18 @@ describe('T01 import contract', () => {
     expect(layerEntries(oracleProject)).toEqual(converted.layerOrder);
     expect(flattenLayers(oracleProject).map(l => l.track.id)).toEqual(['a', 'v1', 'c']);
     expect(trackItems(oracleProject, 'v1').map(i => i.id)).toEqual(['item1']);
+  });
+  // Our own rule in store/model.ts (the findings name the map, not its record shape): one record per map entry, in map order;
+  // the map key is the id only when the record has none, and every other field stays.
+  it('T01 audit L8: a legacy transitionsMap with entries becomes the transitions list, with each record’s own id or else its map key', () => {
+    const clip = (id: string, from: number) => ({ ...full().items[0], id, trackId: undefined, display: { from, to: from + 1000 } });
+    const fade = { trackId: 'v1', fromId: 'a', toId: 'b', kind: 'fade', durationMs: 333.3, alignment: 0.5 };
+    const slide = { id: 'own-id', trackId: 'v1', fromId: 'b', toId: 'c', kind: 'slide', durationMs: 500, alignment: 1, direction: 'from-top', params: { softness: 0.25 } };
+    const converted = importProject({ ...emptyDocument(), schemaVersion: undefined, items: undefined, transitions: undefined,
+      tracks: [{ id: 'v1', type: 'video', items: ['a', 'b', 'c'], order: 0 }], trackItemIds: ['a', 'b', 'c'],
+      trackItemsMap: { a: clip('a', 0), b: clip('b', 1000), c: clip('c', 2000) }, transitionsMap: { 'key-1': fade, 'key-2': slide },
+    });
+    expect(converted.transitions).toStrictEqual([{ id: 'key-1', ...fade }, slide]);
+    expect(converted).not.toHaveProperty('transitionsMap'); expect(converted.items.map(i => i.id)).toEqual(['a', 'b', 'c']);
   });
 });

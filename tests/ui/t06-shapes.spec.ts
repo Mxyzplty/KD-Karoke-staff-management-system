@@ -28,8 +28,8 @@ async function drag(page: Page, a: Pt, b: Pt) {
   await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2); await page.mouse.move(b.x, b.y); await page.mouse.up();
 }
 const centre = async (page: Page, name: string) => { const b = (await pathEditor(page).getByRole('button', { name, exact: true }).boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
-/** RGBA of what the preview shows at a point in project canvas px. The stage draws one `canvas.run` per layer run (t15-support.ts: run i holds
- *  its own tracks; a shape on an overlay track lands in a later run than the video), so the runs are composited in DOM (z) order, then read. */
+/** RGBA of what the preview shows at a point in project canvas px. Since T31 the stage draws every draw track in one `canvas.run` (no track kind
+ *  splits the runs); the runs are still composited in DOM (z) order, then read, so the read does not depend on the run count. */
 const pixel = (page: Page, x: number, y: number) => page.evaluate(([x, y, W]) => {
   const runs = [...document.querySelectorAll<HTMLCanvasElement>('canvas.run')], o = document.createElement('canvas');
   o.width = runs[0].width; o.height = runs[0].height; const g = o.getContext('2d')!;

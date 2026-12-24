@@ -25,19 +25,20 @@ import { createEditor } from '../apps/web/src/timeline/harness';
 
 // ---- vite and the browser, stubbed. exportRanges imports both lazily.
 type Recorded = { doc: unknown; range: { startS: number; endS: number } };
-const page = vi.hoisted(() => ({ doc: undefined as unknown, recorded: [] as { doc: unknown; range: { startS: number; endS: number } }[], routes: [] as [unknown, (route: unknown) => unknown][], servers: { created: 0, closed: 0 } }));
+const page = vi.hoisted(() => ({ doc: undefined as unknown, recorded: [] as { doc: unknown; range: { startS: number; endS: number } }[], routes: [] as [unknown, (route: unknown) => unknown][], servers: { created: 0, closed: 0 }, cjkLoaded: true, closed: false, routeFails: false }));
 vi.mock('vite', () => ({ createServer: async () => { page.servers.created++; return { listen: async () => {}, resolvedUrls: { local: ['http://127.0.0.1:9/'] }, close: async () => { page.servers.closed++; } }; } }));
 vi.mock('@playwright/test', () => {
   const p = { route: async () => {}, goto: async () => {}, on: () => {}, waitForTimeout: async () => {},
     evaluate: async (code: string) => {
+      if (code.includes('document.fonts')) { if (page.closed) throw Error('the context is closed'); return page.cjkLoaded; }
       const setup = /\)\((\{"doc":.*\})\)$/s.exec(code);
       if (setup) { page.doc = JSON.parse(setup[1]).doc; return 'stub-project'; }
       const exported = /\)\((\{"id":.*\})\)$/s.exec(code);
       if (exported) { page.recorded.push({ doc: page.doc, range: JSON.parse(exported[1]).range }); return { error: 'stubbed browser' }; }
       return code.includes('.library()') ? [] : true;
     } };
-  const context = { pages: () => [p], newPage: async () => p, route: async (url: unknown, handler: (route: unknown) => unknown) => { if (typeof url !== 'function' && !(url instanceof RegExp)) throw Error('the route stub models RegExp and predicate matchers only'); page.routes.push([url, handler]); }, close: async () => {} };
-  return { chromium: { launchPersistentContext: async () => context } };
+  const context = { pages: () => [p], newPage: async () => p, route: async (url: unknown, handler: (route: unknown) => unknown) => { if (page.routeFails) throw Error('synthetic: no route'); if (typeof url !== 'function' && !(url instanceof RegExp)) throw Error('the route stub models RegExp and predicate matchers only'); page.routes.push([url, handler]); }, close: async () => { page.closed = true; } };
+  return { chromium: { launchPersistentContext: async () => { page.closed = false; return { ...context }; } } };
 });
 
 const T = 300_000;
@@ -99,9 +100,37 @@ describe('T27 --export ranges through the runners\' own exporters and the real p
     expect(await answer(cjk)).toMatchObject({ contentType: 'font/ttf' });
   }, T);
 
+  it('asks the export page whether a Noto Sans SC face is loaded, before its context closes; without a font file it never is (review Major 3)', async () => {
+    const out = path.join(root, 'loaded-out'), font = path.join(root, 'cjk-loaded.ttf');
+    await writeFile(font, 'not a font: nothing draws with it');
+    for (const loaded of [true, false]) {
+      page.cjkLoaded = loaded;
+      expect((await browserExporter({ cjkFont: font })(createEditor().doc, {}, [[0, 0]], out)).fonts, `the page says ${loaded}`).toEqual({ cjk: 0, loaded });
+      expect(page.closed).toBe(true);
+    }
+    page.cjkLoaded = true;
+    expect((await browserExporter()(createEditor().doc, {}, [[0, 0]], out)).fonts, 'no font file').toEqual({ cjk: 0, loaded: false });
+  }, T);
+
   it('closes the Vite server when the CJK font file cannot be read: the read happens before the export starts (fix 2, F7(b))', async () => {
     const missing = path.join(root, 'no-such-font.ttf');
     await expect(browserExporter({ cjkFont: missing })(createEditor().doc, {}, [[0, 0]], path.join(root, 'missing-font-out'))).rejects.toThrow(/ENOENT/);
     expect(page.servers.closed).toBe(page.servers.created);
+  }, T);
+
+  it('closes the browser when a route cannot be installed on it (review Minor 11)', async () => {
+    page.routeFails = true;
+    try { await expect(browserExporter()(createEditor().doc, {}, [[0, 0]], path.join(root, 'route-out'))).rejects.toThrow(/synthetic: no route/); }
+    finally { page.routeFails = false; }
+    expect(page.closed).toBe(true);
+  }, T);
+
+  it('counts both parity defaults in every parity-switches body it serves (review Minor 10)', async () => {
+    const { switches } = await browserExporter()(createEditor().doc, {}, [[0, 0]], path.join(root, 'bodies-out')), handler = handlerFor('http://127.0.0.1:9/src/text/parity-switches.ts')!;
+    const serve = async (text: string) => { let got: { body?: string } = {}; await handler({ fetch: async () => ({ text: async () => text }), fulfill: async (x: { body?: string }) => { got = x; } }); return got.body; };
+    const body = 'export const PARITY = { weightFace: "switch", fontChain: "bundled", gradientText: "render" };';
+    expect(await serve(body)).toBe(body.replace('"switch"', '"keep"'));
+    await serve(body.replace('"bundled"', '"os"'));
+    expect(switches).toEqual({ served: 2, replaced: [1, 1], bundled: [1, 0] });
   }, T);
 });

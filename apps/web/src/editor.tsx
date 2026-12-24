@@ -18,6 +18,7 @@ import type { Checkpoints } from './versions/checkpoints';
 import { watchTitle } from './analysis/title';
 import { repairDefaults } from './templates/binding';
 import { prepareSave } from './export/prep';
+import { closeChat } from './chat/panel';
 // The editor routes every document change through this session (T03's command bus installs its intent handler on top).
 export let activeSession: AutosaveSession | undefined;
 export function EditorRoute({ id, navigate, demo }: { id: string; navigate: (path: string) => void; demo?: ReactNode }) {
@@ -65,7 +66,7 @@ export function EditorRoute({ id, navigate, demo }: { id: string; navigate: (pat
       // T19 auto title while the project is still "Untitled Project" (parity: once per editor open).
       untitle = watchTitle(projectStore, id, { parity: mode === 'parity', onTitle: title => setRecord(r => r && { ...r, title, title_source: 'generated' }) });
     }).catch(e => { if (alive) { setLoad('error'); reportError(e); } });
-    return () => { alive = false; leftFrom = local?.state; untitle?.(); unmask?.(); uninstall?.(); const final = local?.flush(); detach?.(final); unbind?.();
+    return () => { alive = false; leftFrom = local?.state; untitle?.(); unmask?.(); closeChat(); uninstall?.(); const final = local?.flush(); detach?.(final); unbind?.();
       // An in-app leave keeps the error notice until the last flush settles (T01 audit F3).
       if (final) void final.finally(() => unsubscribe?.()); else unsubscribe?.();
       if (activeSession === local) activeSession = undefined; };

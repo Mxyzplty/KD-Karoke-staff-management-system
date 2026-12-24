@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ALL_FORMATS, BlobSource, BufferTarget, EncodedAudioPacketSource, EncodedPacket, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output } from 'mediabunny';
 import { remux } from '../apps/web/src/export/pipeline';
-import { remuxTracks } from '../apps/web/src/export/remux';
+import { remuxInputs, remuxTracks } from '../apps/web/src/export/remux';
 import { expectedFrames, verifyOutput } from '../apps/web/src/export/integrity';
 import { ExportError } from '../apps/web/src/export/errors';
 
@@ -20,15 +20,15 @@ const audioConfig = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2
 /** One stand-in H.264 access unit (a length-prefixed NAL) and one AAC frame's bytes. */
 const nal = () => { const d = new Uint8Array(200); new DataView(d.buffer).setUint32(0, 196); return d; };
 
-/** An MP4 with `frames` video packets at 30 fps (a key every 15) and AAC frames from 0 until at least `audioS`. */
-async function clip(frames: number, audioS: number) {
+/** An MP4 with `frames` video packets at 30 fps (a key every 15) from `videoFromS` and AAC frames from 0 until at least `audioS`. */
+async function clip(frames: number, audioS: number, videoFromS = 0) {
   const target = new BufferTarget(), output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
   const video = new EncodedVideoPacketSource('avc'), audio = new EncodedAudioPacketSource('aac');
   output.addVideoTrack(video, { frameRate: FPS }); output.addAudioTrack(audio);
   await output.start();
   const aac = Math.ceil(audioS / AAC_FRAME - 1e-9);
   for (let v = 0, a = 0; v < frames || a < aac;) {
-    if (v < frames && (a >= aac || v / FPS <= a * AAC_FRAME)) { await video.add(new EncodedPacket(nal(), v % 15 === 0 ? 'key' : 'delta', v / FPS, 1 / FPS), v === 0 ? { decoderConfig: videoConfig } : undefined); v++; }
+    if (v < frames && (a >= aac || videoFromS + v / FPS <= a * AAC_FRAME)) { await video.add(new EncodedPacket(nal(), v % 15 === 0 ? 'key' : 'delta', videoFromS + v / FPS, 1 / FPS), v === 0 ? { decoderConfig: videoConfig } : undefined); v++; }
     else { await audio.add(new EncodedPacket(new Uint8Array(24).fill(a % 251), 'key', a * AAC_FRAME, AAC_FRAME), a === 0 ? { decoderConfig: audioConfig } : undefined); a++; }
   }
   video.close(); audio.close();
@@ -82,6 +82,21 @@ describe('remux frame count with AAC past the last frame (review r1 F1)', () => 
     const { run, frames } = await remuxOf(await clip(60, 1.98)), r = await run;
     expect(frames).toBe(60); expect(r.frames).toBe(60);
     await expect(verifyOutput(r.blob, { frames: r.frames, fps: r.fps, decode: countDecode })).resolves.toBeUndefined();
+  });
+});
+
+describe('remuxTracks: the first video timestamp (T16a audit F4)', () => {
+  it('video from 0.5 s, audio from 0, both ending at 2 s: no remux, and the input is closed', async () => {
+    const blob = await clip(45, 2, 0.5), input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+    try { // the premise, read from the file: only the video's start breaks a condition
+      const vt = (await input.getPrimaryVideoTrack())!, at = (await input.getPrimaryAudioTrack())!;
+      expect(Math.abs(await vt.getFirstTimestamp() - 0.5)).toBeLessThanOrEqual(1e-3);
+      expect(await at.getFirstTimestamp()).toBeCloseTo(0, 6);
+      expect(Math.abs(await at.computeDuration() - await vt.computeDuration())).toBeLessThan(1 / FPS);
+    } finally { input.dispose(); }
+    const open = remuxInputs.open;
+    expect(await remuxTracks(blob, FPS)).toBeNull();
+    expect(remuxInputs.open).toBe(open);
   });
 });
 

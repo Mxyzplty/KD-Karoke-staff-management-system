@@ -223,7 +223,7 @@ export function EditorShell({ session, record, navigate, checkpoints, demo }: { 
   const tabs = compactTabs(selected), drawerTab = v.drawer?.startsWith('tab:') ? tabs.find(t => `tab:${t.id}` === v.drawer) : undefined;
   return <ProjectFootage.Provider value={assets}><main className={`editor ${compact ? 'compact' : 'wide'}`}>
     {!demo && <TopBar session={session} record={record} assets={assets} navigate={navigate} checkpoints={checkpoints} />}
-    {demo ?? (!compact && <LeftPanel projectId={projectId} />)}
+    {demo ?? (!compact && <LeftPanel projectId={projectId} navigate={navigate} />)}
     <div className="centre"><Preview session={session} projectId={projectId} assets={assets} refresh={refresh} /><Timeline doc={doc} assets={byId} /></div>
     {!compact && !demo && <aside className="right-panel" aria-label="Inspector and tools">{v.right.kind === 'tool' ? <ToolPanel tool={v.right.tool} projectId={projectId} /> : <Inspector doc={doc} />}</aside>}
     {!compact && !demo && <Rail />}

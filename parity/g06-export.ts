@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import type { Json } from './normalise';
 import { compareFrames, inside, resolvedDestination, type Frame, type Scenario } from './runner';
 import { decodePng16, sha256, validateFramesMeta } from './frames';
-import { clusters, decodeFrames, exportRanges, type RangeRun } from './g08-export';
+import { clusters, decodeFrames, exportRanges, frameSpan, type RangeRun } from './g08-export';
 import { exportPlan, fpsOf, framePlan, frameTime } from '../apps/web/src/render/model';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 
@@ -135,10 +135,7 @@ export const ssimTable = (rows: G06Row[]) => 'index\ttimeMs\tN\tssim\n' + [...ro
 
 export type Exporter = (doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string) => Promise<RangeRun[]>;
 export type G06Options = { notScored?: number[]; exporter?: Exporter };
-/** Frames a…b in seconds, asked at mid-frame times [(a + 0.25) / fps, (b + 0.75) / fps]: floor(start × fps) = a and
- *  ceil(end × fps) − 1 = b with or without rangeFrameSpan's 1e-9, as Xapp rounds a range with no slack (lane R). One frame when
- *  a = b (g08-export's rangeOf gives [a, a] an empty range, which the export refuses). Capped at the timeline. */
-export const frameSpan = ([a, b]: [number, number], fps: number, durationMs: number) => ({ startS: (a + 0.25) / fps, endS: Math.min((b + 0.75) / fps, durationMs / 1000) });
+export { frameSpan };
 
 /** Scores the document's export against the reference. `scenario` gives the gate, the overrides and the assets. */
 export async function scoreExport(doc: ProjectDocument, scenario: Scenario, reference: G06Reference, out: string, o: G06Options = {}) {

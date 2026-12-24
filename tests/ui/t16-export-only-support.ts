@@ -54,7 +54,10 @@ export const ASSET_CACHES = ['thumbnails', 'waveforms', 'preparations', 'transcr
  *  probe.ts:81 imports ./libav dynamically for containers Mediabunny cannot read, and libav.ts:33-34 lets libav.js start its own worker
  *  (vendor behaviour, not verified), so the libav path is NOT in the inventory: it fails the gate as unsupported. probe.ts:214 (exifr)
  *  is for images only. */
-export const IMPORT_INVENTORY = ['/src/store/database.ts', '/src/store/model.ts', '/src/store/media.ts', '/src/media/codes.ts', '/src/media/files.ts', '/src/media/locks.ts', '/src/media/sha256.ts', '/src/media/probe.ts', '/src/media/bigtiff.ts', '/src/media/heif.ts'] as const;
+// versions/crosstab.ts: store/database.ts imports it since f328482a. It does nothing when it loads: it only defines constants, one unset
+// variable (activeChannel) and a class; the BroadcastChannel is opened by the class's constructor. Its own imports are type-only.
+// Static imports of the listed files traced again on 72c96d1a (23 Dec 2026).
+export const IMPORT_INVENTORY = ['/src/store/database.ts', '/src/store/model.ts', '/src/store/media.ts', '/src/media/codes.ts', '/src/media/files.ts', '/src/media/locks.ts', '/src/media/sha256.ts', '/src/media/probe.ts', '/src/media/bigtiff.ts', '/src/media/heif.ts', '/src/versions/crosstab.ts'] as const;
 /** The /@fs/ prefix under which Vite serves this repo's files outside its root 'apps/web' (vite.config.ts:33), as #7b run1 saw it
  *  (27 Nov): '/@fs/' + the repo root, taken at run time from this module's location (as MANIFEST below), with forward slashes, an
  *  upper-case drive letter and no leading or trailing slash. The Linux form (a POSIX root drops its leading slash) is NOT verified:

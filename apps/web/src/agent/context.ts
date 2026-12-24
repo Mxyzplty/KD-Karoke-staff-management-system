@@ -327,7 +327,7 @@ function overlay(i: RecordData, asset: Asset | undefined, loaded: Loaded): Rec {
   const id = assetIdOf(i);
   if (!id || !['video', 'image', 'audio'].includes(i.type) || !loaded.assets) return {};
   if (!asset || asset.last_error_code === 'OBJECT_MISSING' || (loaded.agentId && loaded.agentId(asset.id) === undefined)) return { warning: 'SOURCE_ASSET_UNAVAILABLE', warningMessage: sourceUnavailable(i.id) };
-  if (asset.processing_status === 'uploading') return { warning: 'SOURCE_STILL_ADDING', warningMessage: stillAdding(i.id) };
+  if (asset.processing_status === 'uploading') return { assetStillAdding: true, warning: 'SOURCE_STILL_ADDING', warningMessage: stillAdding(i.id) };
   return asset.processing_status === 'processing' ? { status: 'PROCESSING', note: processingNote(i.id) } : {};
 }
 /** Analysis segments inside the trim window, in timeline s ("[a.as-b.bs] description"). */

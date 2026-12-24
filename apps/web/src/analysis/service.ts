@@ -18,6 +18,10 @@ import type { Asset, AssetLink } from '../store/model';
 
 /** Same-origin model root (dev: served from $CUTFRAME_FIXTURES by the Vite plugin). */
 export const MODEL_ROOT = '/models/';
+/** T36: the models that may use WebGPU (LocalModels' load keys, 'vision' first); an entry needs that model's T36 acceptance 1 to 4 green.
+ *  The first entry moves the whole worker to ONNX Runtime's asyncify build (worker-client.ts), so it also needs, on that build: the other
+ *  models' results compared with today's, vision on WASM checked (time and memory), and the harness's real device-loss test green. */
+export const WEBGPU_MODELS: readonly string[] = [];
 export type IndexRow = { id: string; embedder: string; entry: IndexEntry };
 export type AnalysisRow = { id: string; analysis: VisualAnalysis; created_at: string };
 /** `failed` is a voice-over whose transcription failed (Xapp part 2 §25: the asset is ready, transcription failed). */
@@ -42,8 +46,8 @@ export class AnalysisService {
   constructor(private modelRoot = MODEL_ROOT, private spawn = () => new AnalysisWorker()) {}
   private open(): Current {
     if (!this.current) {
-      // D117: WASM, the browser backend of the worker checks and memory runs (accuracy rows are Node CPU); WebGPU per model is T36.
-      const worker = this.spawn(), ready = worker.init({ modelRoot: this.modelRoot, device: 'wasm' });
+      // D117: WASM, the browser backend of the worker checks and memory runs (accuracy rows are Node CPU); WebGPU per model is WEBGPU_MODELS (T36).
+      const worker = this.spawn(), ready = worker.init({ modelRoot: this.modelRoot, device: 'wasm', ...(WEBGPU_MODELS.length ? { webgpu: WEBGPU_MODELS } : {}) });
       ready.catch(() => {}); // awaited by each inference request
       this.current = { worker, ready, indexed: new Map(), ahead: new Set() };
     }

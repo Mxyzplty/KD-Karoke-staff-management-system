@@ -7,10 +7,13 @@ import { AnalysisError, type Frame, type Pair, type Transcript } from './types';
 import { MODEL_IDS } from './model-ids';
 import { ctcAlign, spell, CTC_FRAME } from './align';
 import type { Qwen3AsrRecognizer } from './qwen-asr';
+import { isWebGpuFailure, loadOnWebGpu } from './webgpu';
 
 export { MODEL_IDS };
-export type ModelOptions = { modelRoot: string; device?: 'auto' | 'wasm' | 'cpu'; wasm?: { mjs: string; wasm: string } };
-/** The DTW corrections below patch private Transformers.js methods verified on this version only. */
+/** `webgpu` (T36): the `load` keys of the models that may use WebGPU whatever `device` says, e.g. 'vision'. */
+export type ModelOptions = { modelRoot: string; device?: 'auto' | 'wasm' | 'cpu'; webgpu?: readonly string[]; wasm?: { mjs: string; wasm: string } };
+type Vision = { model: Florence2ForConditionalGeneration; processor: Florence2Processor };
+/** The DTW corrections below patch private Transformers.js methods verified on this version only, as the WebGPU guard is (webgpu.ts). */
 const DTW_PATCHED_VERSION = '4.3.2';
 /** T19q round B4: the BeatThis export that ships (fold0 never trained on the scored drummer1 take). */
 export const BEAT_THIS_FILE = 'beat_this_fold0.onnx';
@@ -22,7 +25,12 @@ export class LocalModels {
   private asr?: Promise<AutomaticSpeechRecognitionPipeline>;
   private sound?: Promise<AudioClassificationPipeline>;
   private embedding?: Promise<FeatureExtractionPipeline>;
-  private vision?: Promise<{ model: Florence2ForConditionalGeneration; processor: Florence2Processor }>;
+  private vision?: Promise<Vision>;
+  /** T36: the vision requests under way, and the release of the WebGPU model that the WASM load waits for. */
+  private visionRuns = new Set<Promise<unknown>>();
+  private visionReleased?: Promise<unknown>;
+  /** T36: load keys whose model failed on WebGPU while running; they stay on WASM. */
+  private onWasm = new Set<string>();
   private vad?: Promise<{ model: PreTrainedModel; processor: Processor }>;
   private speaker?: Promise<{ model: PreTrainedModel; processor: Processor }>;
   private aligner?: Promise<{ model: PreTrainedModel; vocab: Map<string, number>; blank: number; delimiter: number }>;
@@ -64,8 +72,9 @@ export class LocalModels {
   private async load<T>(key: string, factory: (device: 'webgpu' | 'wasm' | 'cpu') => Promise<T>): Promise<T> {
     const fallback = typeof location === 'undefined' ? 'cpu' : 'wasm';
     const gpu = (globalThis.navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } } | undefined)?.gpu;
-    if ((this.options.device ?? 'auto') === 'auto' && gpu && await gpu.requestAdapter()) {
-      try { const result = await factory('webgpu'); this.backends[key] = 'webgpu'; return result; }
+    const listed = !!this.options.webgpu?.includes(key) && env.version === DTW_PATCHED_VERSION;
+    if (!this.onWasm.has(key) && (listed || (this.options.device ?? 'auto') === 'auto') && gpu && await gpu.requestAdapter()) {
+      try { const result = await (listed ? loadOnWebGpu(() => factory('webgpu')) : factory('webgpu')); this.backends[key] = 'webgpu'; return result; }
       catch { /* A supported adapter can still reject an ONNX operator; retry the same model locally. */ }
     }
     const device = this.options.device === 'cpu' ? 'cpu' : fallback;
@@ -381,20 +390,38 @@ export class LocalModels {
   }
   private visionModel() {
     return this.vision ??= retryable(this.load('vision', async device => {
+      await this.visionReleased;
       const model = await Florence2ForConditionalGeneration.from_pretrained(MODEL_IDS.vision, { device, dtype: { vision_encoder: 'fp32', embed_tokens: 'fp32', encoder_model: 'q4', decoder_model_merged: 'q4' }, local_files_only: true }) as Florence2ForConditionalGeneration;
       const processor = await AutoProcessor.from_pretrained(MODEL_IDS.vision, { local_files_only: true }) as Florence2Processor;
       return { model, processor };
     }), failed => { if (this.vision === failed) this.vision = undefined; });
   }
-  async caption(frame: Frame) {
-    const { model, processor } = await this.visionModel(), image = new RawImage(frame.data, frame.width, frame.height, 4);
+  /** T36: one vision request. A WebGPU failure or device loss while it runs releases the model once no request uses it, loads it on
+   *  WASM, where it stays, and runs the request again there, once. Every other error passes: an answer without a description comes from
+   *  a model that ran. */
+  private async onVision<T>(request: (vision: Vision) => Promise<T>): Promise<T> {
+    const vision = this.visionModel(), run = vision.then(request);
+    this.visionRuns.add(run);
+    try { return await run; }
+    catch (error) { if (!isWebGpuFailure(error)) throw error; }
+    finally { this.visionRuns.delete(run); }
+    this.onWasm.add('vision');
+    // The first request to fail replaces the model; one that fails with it waits for the same WASM load.
+    if (this.vision === vision) {
+      this.vision = undefined; delete this.backends.vision;
+      this.visionReleased = Promise.allSettled(this.visionRuns).then(async () => (await vision).model.dispose()).catch(() => { /* already down */ });
+    }
+    return request(await this.visionModel());
+  }
+  async caption(frame: Frame) { return this.onVision(async ({ model, processor }) => {
+    const image = new RawImage(frame.data, frame.width, frame.height, 4);
     const task = '<MORE_DETAILED_CAPTION>', inputs = await processor(image, processor.construct_prompts(task));
     const generated = await model.generate({ ...inputs, max_new_tokens: 128, do_sample: false, num_beams: 1 });
     const decoded = processor.batch_decode(generated as Tensor, { skip_special_tokens: false })[0];
     const result = processor.post_process_generation(decoded, task, image.size)[task];
     if (typeof result !== 'string' || !result.trim()) throw new AnalysisError('VISUAL_ANALYSIS_FAILED', 'The local vision model produced no description.');
     return result.trim();
-  }
+  }); }
   private clipModels() {
     this.clip ??= retryable(this.load('clip', async device => ({
       vision: await CLIPVisionModelWithProjection.from_pretrained(MODEL_IDS.clip, { device, dtype: 'q8', local_files_only: true }),
@@ -418,14 +445,14 @@ export class LocalModels {
     return texts.map((_, i) => unit(Array.from(data.subarray(i * width, (i + 1) * width))));
   }
   /** T12's text prompts: the first box Florence-2 grounds the phrase to, in picture px, or null. */
-  async ground(frame: Omit<Frame, 'timestamp'>, phrase: string) {
-    const { model, processor } = await this.visionModel(), image = new RawImage(frame.data, frame.width, frame.height, 4);
+  async ground(frame: Omit<Frame, 'timestamp'>, phrase: string) { return this.onVision(async ({ model, processor }) => {
+    const image = new RawImage(frame.data, frame.width, frame.height, 4);
     const task = '<CAPTION_TO_PHRASE_GROUNDING>', inputs = await processor(image, task + phrase);
     const generated = await model.generate({ ...inputs, max_new_tokens: 256, do_sample: false, num_beams: 1 });
     const decoded = processor.batch_decode(generated as Tensor, { skip_special_tokens: false })[0];
     const found = processor.post_process_generation(decoded, task, image.size)[task];
     return typeof found === 'string' ? null : found.bboxes[0] as [number, number, number, number] | undefined ?? null;
-  }
+  }); }
   async dispose() {
     for (const pending of [this.asr, this.sound, this.embedding]) if (pending) await (await pending).dispose();
     if (this.clip) { const { vision, text } = await this.clip; await vision.dispose(); await text.dispose(); }

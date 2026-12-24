@@ -35,7 +35,8 @@ test('B1 wide layout: left Footage (Uploads / Reference) and AI, preview, timeli
   await page.setViewportSize({ width: 1280, height: 800 }); const id = await openEditor(page, richDoc()); await watchIntents(page); const before = await stored(page, id);
   const left = page.getByRole('complementary', { name: 'Left panel' });
   await expect(left.getByRole('tablist', { name: 'Left panel' }).getByRole('tab')).toHaveText(['Footage', 'AI']); await expect(left.getByRole('tablist', { name: 'Footage' }).getByRole('tab')).toHaveText(['Uploads', 'Reference']);
-  await left.getByRole('tab', { name: 'AI' }).click(); await expect(left.getByText('No AI provider connected.')).toBeVisible(); await expect(left).toContainText('not yet implemented (T20)');
+  // T20 (C8 assertion-only edit): the AI tab is the chat panel now; with no model it shows its no-model line (plan §5.7, §6.3).
+  await left.getByRole('tab', { name: 'AI' }).click(); await expect(left.getByText('Connect a model to use the AI chat.')).toBeVisible(); await expect(left).not.toContainText('not yet implemented (T20)');
   await left.getByRole('tab', { name: 'Footage', exact: true }).click(); await left.getByRole('tab', { name: 'Reference' }).click(); await expect(left.getByRole('heading', { name: 'Reference videos' })).toBeVisible();
   const rail = page.getByRole('navigation', { name: 'Tools' });
   await expect(rail.getByRole('tab')).toHaveText(['Text', 'Motion graphics', 'Shapes', 'Layouts', 'Captions', 'Effects', 'Style presets', 'Videos', 'Photos', 'Sounds', 'Voice-over']);

@@ -180,10 +180,11 @@ describe('T19 C4 details fields and status flags', () => {
     expect(data).toMatchObject({ assetRemovedFromProject: true, warning: 'SOURCE_ASSET_UNAVAILABLE', warningMessage: "The exact source for 'v2' is unavailable in this project." });
     expect(data).not.toHaveProperty('assetUnavailable');
   });
-  it('processing_status uploading → assetStillAdding and SOURCE_STILL_ADDING', async () => {
+  it('processing_status uploading → assetStillAdding and SOURCE_STILL_ADDING; the message carries the progress phrase', async () => {
     for (const input of [{ itemId: 'up' }, { assetId: 'video_2' }]) {
       const data = (await view({ ...input, include: T })).r.data;
-      expect(data).toMatchObject({ assetStillAdding: true, warning: 'SOURCE_STILL_ADDING' }); expect(typeof data.warningMessage).toBe('string');
+      expect(data).toMatchObject({ assetStillAdding: true, warning: 'SOURCE_STILL_ADDING' });
+      expect(data.warningMessage).toBe(`'${data.id}' is still being added (Preparing this clip), so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes.`);
       expect(data).not.toHaveProperty('assetUnavailable');
     }
   });
@@ -272,6 +273,38 @@ describe('T19 C4 capabilities', () => {
     const a = asset('asset-vid1', 'video', 1000, { processing_steps: { ...DONE, transcription: 'unavailable' } });
     expect((await view({ itemId: 'v1', include: T }, { assets: [[a, 'video_1']] })).r.data).not.toHaveProperty('capabilities');
     expect((await view({ assetId: 'video_1', include: T }, { assets: [[a, 'video_1']] })).r.data.capabilities).toEqual({ analysis: 'ready', transcript: 'pending', search: 'ready' });
+  });
+});
+
+describe('T19 C4 properties: borderColor and boxShadow (lane A 23 Dec: a text reports each only when it is set, with the stored value)', () => {
+  const stored = (values: Rec) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { defaultValue: v, keyframes: [] }]));
+  const BORDER = '#ff8800', SHADOW = { color: '#112233', x: 4, y: 6, blur: 8 };
+  const props = async (values: Rec, extra: Rec = { type: 'text', details: { text: 'Hello' }, metadata: {} }) =>
+    (await view({ itemId: 'p1', include: 'general' }, { items: [mkItem('p1', extra.type === 'text' ? 'O1' : 'V1', 0, 2000, { properties: stored(values), ...extra })] })).r.data.properties as Rec;
+  it('a text with both set reports both with the stored values; with one set, only that one', async () => {
+    expect(await props({ borderColor: BORDER, boxShadow: SHADOW })).toMatchObject({ content: 'Hello', borderColor: BORDER, boxShadow: SHADOW });
+    const border = await props({ borderColor: BORDER }); expect(border.borderColor).toBe(BORDER); expect(border).not.toHaveProperty('boxShadow');
+    const shadow = await props({ boxShadow: SHADOW }); expect(shadow.boxShadow).toEqual(SHADOW); expect(shadow).not.toHaveProperty('borderColor');
+  });
+  it('a text with both stored at their cleared values (addTexts\' #000000, a look effect\'s cleared shadow) reports neither', async () => {
+    const p = await props({ borderColor: '#000000', boxShadow: { color: 'transparent', x: 0, y: 0, blur: 0 } });
+    expect(p.content).toBe('Hello'); expect(p).not.toHaveProperty('borderColor'); expect(p).not.toHaveProperty('boxShadow');
+  });
+  it('a text with neither stored reports neither', async () => {
+    const p = await props({});
+    expect(p.content).toBe('Hello'); expect(p).not.toHaveProperty('borderColor'); expect(p).not.toHaveProperty('boxShadow');
+  });
+  it('a text with a black border and a width reports the colour and the width, also when only keyframes give the width', async () => {
+    expect(await props({ borderColor: '#000000', borderWidth: 5 })).toMatchObject({ borderColor: '#000000', borderWidth: 5 });
+    const keyed = { ...stored({ borderColor: '#000000' }), borderWidth: { defaultValue: 0, keyframes: [kf(0, 0), kf(1000, 5)] } };
+    expect((await props({}, { type: 'text', details: { text: 'Hello' }, metadata: {}, properties: keyed })).borderColor).toBe('#000000');
+  });
+  it('a text with a transparent border colour and no width does not report the colour', async () => {
+    const p = await props({ borderColor: 'transparent', borderWidth: 0 });
+    expect(p.content).toBe('Hello'); expect(p).not.toHaveProperty('borderColor');
+  });
+  it('a video item with both set reports both with the stored values', async () => {
+    expect(await props({ borderColor: BORDER, boxShadow: SHADOW }, { type: 'video' })).toMatchObject({ borderColor: BORDER, boxShadow: SHADOW });
   });
 });
 

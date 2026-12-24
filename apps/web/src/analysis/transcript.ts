@@ -40,7 +40,7 @@ function voicedSpan(start: number, end: number, samples: Float32Array, voice: Pa
     for (let k = 0; k < hop; k++) power += samples[at + k] ** 2;
     rms.push(Math.sqrt(power / hop));
   }
-  const peak = Math.max(0, ...rms), first = rms.findIndex(v => v >= peak * 0.1);
+  const peak = rms.reduce((m, v) => Math.max(m, v), 0), first = rms.findIndex(v => v >= peak * 0.1);
   let last = rms.length - 1;
   while (last >= 0 && rms[last] < peak * 0.1) last--;
   const from = peak > 0 && first > 0 ? Math.min(start + first / 100, end - 0.02) : start;

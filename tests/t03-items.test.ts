@@ -238,23 +238,51 @@ describe('reorderItems / moveItem before|after (results §2 reorderItems l.1041;
   });
   // Error codes §3 CAPTION_OVERLAP; caption timing contract §4 (speech and hold are separate) and §6. v1 [0, 4) s says "one" at 1–2 s; w1 [4, 8) s on V2
   // says "two" `wordAt` s into the clip. Moving v2 before v1 puts v1 at [4, 8) s, so "one" is spoken at 5–6 s and held to 6.5 s.
-  const captioned = (wordAt: number) => {
+  // `at` ms moves every clip later; `said` holds the two spoken words.
+  const captioned = (wordAt: number, at = 0, said = ['one', 'two']) => {
     const e = editor(build({ tracks: [mkTrack('V1', 'video'), mkTrack('V2', 'video'), mkTrack('C1', 'caption')],
-      items: [video('v1', 'V1', 0, 4000), video('v2', 'V1', 4000, 8000, 4000), video('w1', 'V2', 4000, 8000, 0, 6000, { metadata: { assetId: 'asset-vid2' } })] }));
+      items: [video('v1', 'V1', at, at + 4000), video('v2', 'V1', at + 4000, at + 8000, 4000), video('w1', 'V2', at + 4000, at + 8000, 0, 6000, { metadata: { assetId: 'asset-vid2' } })] }));
     const words = (word: string, start: number, end: number): Transcript => ({ language: 'en', languages: ['en'], total_duration: 6, segments: [{ id: 0, start, end, text: word, speaker: 0, words: [{ word, start, end }] }] });
     const ctx: ToolContext = { bus: e.bus, asset: id => assets().find(a => a.id === id),
-      captionData: id => ({ status: 'complete', transcript: id === 'asset-vid2' ? words('two', wordAt, wordAt + 0.5) : words('one', 1, 2), music: false }) };
+      captionData: id => ({ status: 'complete', transcript: id === 'asset-vid2' ? words(said[1], wordAt, wordAt + 0.5) : words(said[0], 1, 2), music: false }) };
     const r = callTool(ctx, 'addCaptions', { trackId: 'C1', sourceItems: ['v1', 'w1'] });
     expect(r.success, json(r)).toBe(true);
     const spans = () => e.doc.items.filter(i => i.type === 'caption').map(i => [i.captionSourceItemId, i.display.from, i.display.to]);
-    expect(spans()).toEqual([['v1', 1000, 2500], ['w1', 4000 + wordAt * 1000, 5000 + wordAt * 1000]]);
+    expect(spans()).toEqual([['v1', at + 1000, at + 2500], ['w1', at + 4000 + wordAt * 1000, at + 5000 + wordAt * 1000]]);
     return { e, spans };
   };
+  // The text: reference compares, "Edits that would break linked captions" (m:ss, each text cut to 40 characters). Rounding down and no mark on a cut text are ours.
+  const overlapText = (a: string, b: string, time: string) => `This edit would put the caption "${a}" on top of "${b}" at ${time}. Move or delete one of them first.`;
   it('a reorder that puts the words of one linked caption on top of another → CAPTION_OVERLAP; nothing changes', () => {
     const { e } = captioned(1.5), before = json(e.doc); // "two" at 5.5 s, inside "one" at 5–6 s
     const r = call(e, 'reorderItems', { itemIds: ['v2'], beforeItemId: 'v1' });
-    expect(r).toMatchObject({ success: false, code: 'CAPTION_OVERLAP' }); expect(r.timelineChanges).toBeUndefined();
+    expect(r).toMatchObject({ success: false, code: 'CAPTION_OVERLAP', error: overlapText('one', 'two', '0:05') }); expect(r.timelineChanges).toBeUndefined();
     expect(json(e.doc)).toBe(before); expect(e.labels()).toEqual(['Add captions']); expect(e.journal.map(j => j.label)).toEqual(['Add captions']);
+  });
+  it('CAPTION_OVERLAP cuts each caption text to 40 characters and adds nothing to a cut text', () => {
+    const a = 'a'.repeat(40), b = 'b'.repeat(40), { e } = captioned(1.5, 0, [`${a}xyz`, `${b}xyz`]);
+    expect(call(e, 'reorderItems', { itemIds: ['v2'], beforeItemId: 'v1' }).error).toBe(overlapText(a, b, '0:05'));
+  });
+  it('CAPTION_OVERLAP after one minute names the time as m:ss', () => {
+    const { e } = captioned(1.5, 60000); // "two" at 65.5 s
+    expect(call(e, 'reorderItems', { itemIds: ['v2'], beforeItemId: 'v1' }).error).toBe(overlapText('one', 'two', '1:05'));
+  });
+  // An edit that is no reorder: w1 moves 4 s earlier on V2, so "two" is spoken at 1.5 s, inside "one" at 1-2 s. Same text, other code.
+  it('a move that puts linked captions on top of each other is no reorder: CAPTION_SOURCE_EDIT_REFUSED; nothing changes', () => {
+    const { e } = captioned(1.5), before = json(e.doc);
+    const r = call(e, 'moveItem', { itemId: 'w1', by: -4 });
+    expect(r).toMatchObject({ success: false, code: 'CAPTION_SOURCE_EDIT_REFUSED', error: overlapText('one', 'two', '0:01'), operationMayHaveRun: false }); expect(r.timelineChanges).toBeUndefined();
+    expect(json(e.doc)).toBe(before); expect(e.labels()).toEqual(['Add captions']); expect(e.journal.map(j => j.label)).toEqual(['Add captions']);
+  });
+  it('the same move as a drag gives CAPTION_SOURCE_EDIT_REFUSED too', () => {
+    const { e } = captioned(1.5), before = json(e.doc);
+    const r = e.intent({ type: 'moveItems', itemIds: ['w1'], deltaMs: -4000, trackId: null, newTrack: false, ripple: false });
+    expect(r).toEqual({ ok: false, code: 'CAPTION_SOURCE_EDIT_REFUSED', message: overlapText('one', 'two', '0:01') }); expect(json(e.doc)).toBe(before);
+  });
+  it('a drag reorder that puts linked captions on top of each other keeps CAPTION_OVERLAP', () => {
+    const { e } = captioned(1.5), before = json(e.doc);
+    const r = e.intent({ type: 'moveItems', itemIds: ['v2'], deltaMs: -4000, trackId: null, newTrack: false, ripple: true });
+    expect(r).toEqual({ ok: false, code: 'CAPTION_OVERLAP', message: overlapText('one', 'two', '0:05') }); expect(json(e.doc)).toBe(before);
   });
   it('the same reorder succeeds when only the hold would reach the next caption: the hold ends there', () => {
     const { e, spans } = captioned(2.2); // "two" at 6.2 s, after "one" is spoken and inside its hold

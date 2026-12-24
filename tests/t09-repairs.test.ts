@@ -105,9 +105,15 @@ describe('T09 review-1 required repairs', () => {
 
   it('M7 caption Fade consumes whole-item opacity at the first frame', () => {
     const r = rig(); r.call('addCaptions', { trackId: 'C1' });
+    const draw = (local: number) => { const c = r.caps()[0]; return itemDraw(r.e.doc, c, c.display.from + local, r.e.doc.size); };
+    // itemDraw returns null at alpha 0, as it does for a caption that never draws. So the same caption must draw at its first frame before the Fade, and again during it.
+    expect(draw(0)).toMatchObject({ alpha: 1 });
     r.call('editProperties', { itemId: r.caps()[0].id, properties: { textAnimation: { preset: 'fade', version: 1 } } });
-    const c = r.caps()[0], draw = itemDraw(r.e.doc, c, c.display.from, r.e.doc.size);
-    expect(draw && 'alpha' in draw ? draw.alpha : 0).toBe(0);
+    expect(draw(0)).toBeNull();
+    const during = draw(200); // the Fade lasts 400 ms
+    if (!during || !('alpha' in during)) throw new Error('the caption does not draw 200 ms into its Fade');
+    expect(during.alpha).toBeGreaterThan(0); expect(during.alpha).toBeLessThan(1);
+    expect(draw(400)).toMatchObject({ alpha: 1 });
   });
 
   for (const preset of PRESETS) it(`M7 ${preset}: caption consumes the same whole-item box/opacity channels as the tested T05 text entrance`, () => {

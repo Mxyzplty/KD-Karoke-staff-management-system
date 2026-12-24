@@ -4,6 +4,7 @@
 // guard; the samples equal a frozen copy of today's placement and 1 s slicing (decode.ts l.100-102, work.ts l.170-176 at 23a2bd3) on the edge
 // cases. M5: Q-A (a); an overlap past the 1 s look-back logs exactly one "rebuilt from the whole track" warn per call, nothing else does.
 // M6: the streaming seam; makeProxy allocates no Float32Array of half the track's frames or more. Oracle: the F-06 plan, point 2.
+// F-15: a gap of more than 1 hour in the audio timestamps fails the proxy with ENCODE_FAILED, the code with which prepare.ts keeps the original.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeProxy, makeWaveform } from '../apps/web/src/media/work';
 import type { MediaInfo } from '../apps/web/src/media/probe';
@@ -138,5 +139,11 @@ describe('T14 audit F-06: the proxy\'s audio of edge-case and long tracks', () =
       const big = lengths.filter(n => n >= frames / 2);
       expect(big, `${count} packets (${frames} frames): Float32Array lengths ≥ ${frames / 2}: [${big.join(', ')}]`).toEqual([]);
     }
+  });
+
+  it('T14 F-15: a chunk 2 hours in fails the proxy with ENCODE_FAILED', async () => {
+    setTrack(100, 1, () => [packet(0, 100, () => 0.5), packet(7200, 100, () => 0.5)]);
+    const out = await makeProxy(new Blob([]), infoFor(1)).then(() => 'resolved', (e: Error & { code?: string }) => `${e.code}: ${e.message}`);
+    expect(out).toMatch(/^ENCODE_FAILED: .*The audio timestamps jump ahead by more than 60 minutes\./);
   });
 });

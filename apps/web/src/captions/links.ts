@@ -7,8 +7,9 @@
 // inverted by bisection on that same curve (CT-12, documented improvement over Xapp, which refuses every remap). Freeze,
 // reverse, repeated source, no forward clock, bad word timings and a disagreeing split boundary refuse atomically.
 import { compileCurve } from '../audio/curve';
+import { tickLabel } from '../editor/geometry';
 import type { ProjectDocument, RecordData } from '../store/model';
-import { EPS, fail, fmt, isCaption, itemsOn, newId, span, track, trackLocked } from '../timeline/model';
+import { EPS, fail, isCaption, itemsOn, newId, span, track, trackLocked } from '../timeline/model';
 import { rateOf, remapKeyframes, sorted } from '../timeline/properties';
 import { chunkWords, HOLD_MS } from './chunker';
 import type { Binding, Correction, Coverage, StoredWord, Token } from './model';
@@ -195,7 +196,8 @@ function refresh(doc: ProjectDocument, source: RecordData, c: Clock, b: Binding)
 }
 
 const signature = (i: RecordData | undefined) => JSON.stringify([i?.display, i?.trim, i?.playbackRate, i?.timeRemap]);
-const captionText = (i: RecordData) => String(i.details?.text ?? '');
+/** A caption's text in a message: cut to 40 characters, with nothing added. */
+const captionText = (i: RecordData) => String(i.details?.text ?? '').slice(0, 40);
 /** Where a caption's spoken words end (its hold is not speech). */
 const reach = (doc: ProjectDocument, i: RecordData) => {
   const source = isLinked(i) ? doc.items.find(x => x.id === i.captionSourceItemId) : undefined, b = bindingOf(source, i.metadata?.captionBindingId), c = source ? clockOf(source) : 'none';
@@ -203,14 +205,14 @@ const reach = (doc: ProjectDocument, i: RecordData) => {
   return s ? rawSpan(source!, c as Clock, s).wordEnd + timingOf(i).shiftMs : i.display.to;
 };
 /** Holds end before the next caption on the track. Spoken words on top of another source's caption refuse (§6 dependency set). */
-function settleTrack(doc: ProjectDocument, trackId: string, sourceEdit: boolean) {
+function settleTrack(doc: ProjectDocument, trackId: string, sourceEdit: boolean, reorder: boolean) {
   const list = itemsOn(doc, trackId).filter(isCaption);
   for (let n = 0; n < list.length - 1; n++) {
     const a = list[n], next = list[n + 1];
     if (a.display.to <= next.display.from + EPS) continue;
     const differ = a.captionSourceItemId !== next.captionSourceItemId || !a.captionSourceItemId;
     if (sourceEdit && differ && reach(doc, a) > next.display.from + EPS)
-      fail('CAPTION_OVERLAP', `This edit would put the caption "${captionText(a)}" on top of "${captionText(next)}" at ${fmt(next.display.from)}s. Move or delete one of them first.`, { mayHaveRun: false });
+      fail(reorder ? 'CAPTION_OVERLAP' : 'CAPTION_SOURCE_EDIT_REFUSED', `This edit would put the caption "${captionText(a)}" on top of "${captionText(next)}" at ${tickLabel(next.display.from, 1000)}. Move or delete one of them first.`, { mayHaveRun: false });
     if (!isLinked(a)) continue;
     a.display = { from: a.display.from, to: r3(Math.max(next.display.from, a.display.from + 1)) };
     a.trim = { from: a.trim?.from ?? 0, to: (a.trim?.from ?? 0) + span(a) };
@@ -224,7 +226,7 @@ function declared(source: RecordData, c: Clock, s: Shown, i: RecordData, old: Re
 }
 
 /** Brings every linked caption in line with what the command did to the items. Runs once, on the draft, after the op. */
-export function reconcileCaptions(base: ProjectDocument, draft: ProjectDocument) {
+export function reconcileCaptions(base: ProjectDocument, draft: ProjectDocument, reorder = false) {
   const had = base.items.some(i => bindingsOf(i).length || isLinked(i)), has = draft.items.some(i => bindingsOf(i).length || isLinked(i));
   if (!had && !has) return;
   const before = new Map(base.items.map(i => [i.id, i])), after = new Map(draft.items.map(i => [i.id, i]));
@@ -264,7 +266,7 @@ export function reconcileCaptions(base: ProjectDocument, draft: ProjectDocument)
 
   // Every caption this command changed: its track settles, and a locked caption dependency refuses the whole edit (CT-08).
   const touched = draft.items.filter(i => isLinked(i) && !same(i, before.get(i.id)));
-  for (const trackId of new Set(touched.map(i => i.trackId))) settleTrack(draft, trackId, moved.size > 0);
+  for (const trackId of new Set(touched.map(i => i.trackId))) settleTrack(draft, trackId, moved.size > 0, reorder);
   const now = new Map(draft.items.map(i => [i.id, i]));
   for (const i of [...base.items, ...draft.items]) {
     if (!isLinked(i) || !(moved.has(i.captionSourceItemId) || !after.has(i.captionSourceItemId))) continue;

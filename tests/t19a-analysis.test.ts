@@ -162,6 +162,15 @@ describe('local footage index', () => {
     const low = await index.search({ ...request, options: { ...request.options, threshold: 'low' } });
     const high = await index.search({ ...request, options: { ...request.options, threshold: 'high' } });
     expect(low.metadata.totalResults).toBeGreaterThanOrEqual(medium.metadata.totalResults); expect(medium.metadata.totalResults).toBeGreaterThanOrEqual(high.metadata.totalResults);
+    // FS-P07 (T19a F8): by row, not by count. The chunk text is in the key because 'boundary' and 'strong' share (a, 0);
+    // the last two lines show that 'below' and 'boundary' really separate the three thresholds.
+    const [atLow, atMedium, atHigh] = [low, medium, high].map(response => response.results.map(r => JSON.stringify([r.assetId, r.startTime, r.source, r.chunkText])));
+    const missing = (rows: string[], from: string[]) => rows.filter(row => !from.includes(row));
+    expect(atHigh.length).toBeGreaterThan(0);
+    expect(missing(atHigh, atMedium)).toEqual([]);
+    expect(missing(atMedium, atLow)).toEqual([]);
+    expect(missing(atLow, atMedium)).toHaveLength(1);
+    expect(missing(atMedium, atHigh)).toHaveLength(1);
     index.remove('a'); expect((await index.search(request)).results).toEqual([]);
   });
 });

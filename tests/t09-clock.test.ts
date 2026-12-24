@@ -176,7 +176,8 @@ describe('T09 CT-08: source edits refuse atomically across the dependency set', 
   it('invalid member: a mixed-id source batch and a caption batch leave all records unchanged', () => {
     const r = make();
     refuse(r, 'moveItem', { itemIds: ['v1', 'missing'], by: 1 }, 'ITEM_NOT_FOUND');
-    refuse(r, 'editProperties', { itemIds: [captions(r.e.doc)[0].id, 'missing'], properties: { text: 'ONE two' } });
+    // Today's Cutframe code, not a Xapp fact: whether Xapp gives ITEM_NOT_FOUND or CAPTION_NOT_FOUND here is open (T09 notes, TC-1).
+    refuse(r, 'editProperties', { itemIds: [captions(r.e.doc)[0].id, 'missing'], properties: { text: 'ONE two' } }, 'ITEM_NOT_FOUND');
   });
   for (const [label, target, group, code] of [
     ['locked source track', 'V1', false, 'TRACK_LOCKED'],

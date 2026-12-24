@@ -3,8 +3,8 @@
 // AudioContext's while it plays sound, else performance.now); one paint per new frame index round(t s × fps), on
 // requestAnimationFrame.
 // Picture while playing: muted <video> elements for browser-playable SDR sources (stacked alpha merged on WebGL2), the T04
-// remap cache for remapped items, the decoder pool for HDR originals, unplayable sources and remapped items not cached yet,
-// and for each clip start until its element has caught up with the clock (the handoff, below). A seek while playing pauses (T35).
+// remap cache for remapped items, the decoder pool for HDR originals, unplayable sources, remapped items not cached yet and
+// remapped stacked-alpha items, and for each clip start until its element has caught up with the clock (the handoff, below). A seek while playing pauses (T35).
 // Motion graphics: the latest finished sandbox frame (mg/frames.ts liveGraphic; stale while the next one renders).
 // Paused, seeked and captured frames always come from the decoder pool (sources.ts). Sound (T13, replacing Xapp's <audio>
 // elements of §7b.2): the export's mix and limiter rendered ahead as Web Audio buffers (audio/preview.ts) on a 48 kHz context.
@@ -20,13 +20,14 @@ import { installIntentHandler } from '../editor/commands';
 import { remapFrames } from '../editor/remap-cache';
 import { setView, view } from '../editor/view';
 import { clearLiveGraphics, liveGraphic } from '../mg/frames';
+import { currentFrame } from '../mg/video-frame';
 import { withCellItems } from '../timeline/layouts';
 import { rateOf, remapKeyframes, sourceTime } from '../timeline/properties';
 import type { Source } from './compositor';
 import { cachedFrame, decodeFrame } from './decoder-pool';
 import type { Frame } from './decoder-pool';
 import { glMergeInto } from './gl-merge';
-import { catchUpNudge, drawTracks, fpsOf, frameTime, mediaFrame, pickFrame, previewFrame } from './model';
+import { catchUpNudge, drawTracks, fpsOf, frameTime, isStackedAlpha, mediaFrame, pickFrame, previewFrame } from './model';
 import type { Draw } from './model';
 import { imageBitmap, itemMedia, readyImage, readyMedia } from './sources';
 import type { ItemMedia } from './sources';
@@ -49,7 +50,7 @@ const zero = () => ({ starts: 0, painted: 0, skipped: 0, notReady: 0, stale: 0, 
 type SkipEntry = { n: number; t: number; gapMs: number; ctx: boolean; sinceReanchorMs: number };
 const SKIP_LOG = 20;
 /** Counters for tests and the 60 s check. skipped: frame indices never painted; notReady: draws with no picture yet; stale:
- *  draws that showed an older pool / remap / motion-graphic frame; failed: draws that showed the grey failed picture (P16); maxDriftMs: since the reset, the worst offset of a painted video frame,
+ *  draws that showed an older pool / merged / remap / motion-graphic frame; failed: draws that showed the grey failed picture (P16); maxDriftMs: since the reset, the worst offset of a painted video frame,
  *  whichever path drew it: the presented media time of the frame drawn (an element's currentTime, a pool frame's timestamp,
  *  a remap-cache frame's source time) minus the expected media time at the paint's clock reading t (sourceTime at t − from);
  *  elementMaxDriftMs: the elements' own offset from the clock, read on every rAF whether drawn or not (information only);
@@ -151,14 +152,14 @@ function park(key: string, el: HTMLVideoElement) {
 const pictured = (item: RecordData, m: ItemMedia, picture: Set<string>) => item.type === 'video' && picture.has(item.trackId) && elementMode(item, m);
 /** Keeps parked the elements the clips mounting over [t, t + PREMOUNT_MS] need beyond the mounted ones, in time order: a need
  *  at t (a clip mounted without its element) always, later ones nearest first up to MAX_IDLE. Drops the other parked elements
- *  and makes at most `make` new ones. */
+ *  and makes at most `make` new ones. The parked elements of an asset whose source is being built (building) stay until it is there. */
 function fillPool(t: number, make: number) {
-  const h = host!, doc = h.doc(), picture = new Set(drawTracks(doc)), spans = new Map<string, { m: ItemMedia; at: [number, number][] }>();
+  const h = host!, doc = h.doc(), picture = new Set(drawTracks(doc)), spans = new Map<string, { m: ItemMedia; at: [number, number][] }>(), building: string[] = [];
   for (const item of withCellItems(doc.items)) {
     const { from, to } = item.display;
     if (to <= t || from - PREROLL_MS >= t + PREMOUNT_MS || item.type !== 'video') continue;
     const asset = h.asset(String(item.metadata?.assetId)), m = readyMedia(item, asset);
-    if (!m) { void itemMedia(h.store, item, asset).catch(() => {}); continue; }
+    if (!m) { building.push(`${item.metadata?.assetId}:`); void itemMedia(h.store, item, asset).catch(() => {}); continue; }
     if (!pictured(item, m, picture)) continue;
     const span: [number, number] = [Math.max(t, from - PREROLL_MS), to], s = spans.get(m.ref.key);
     if (s) s.at.push(span); else spans.set(m.ref.key, { m, at: [span] });
@@ -177,6 +178,7 @@ function fillPool(t: number, make: number) {
   const kept = needs.filter(x => x.at <= t || ahead++ < MAX_IDLE), keep = new Map<string, number>();
   for (const x of kept) keep.set(x.slot, (keep.get(x.slot) ?? 0) + 1);
   for (const [slot, list] of idle) {
+    if (building.some(id => slot.startsWith(id))) continue; // a slot is a mediaKey: '<asset id>:...'
     while (list.length > (keep.get(slot) ?? 0)) discard(list.pop()!);
     if (!list.length) idle.delete(slot);
   }
@@ -200,9 +202,10 @@ function clearPool() { for (const list of idle.values()) for (const el of list) 
 // from then on the element draws it, kept there by CATCH_UP and resync. Reason (T15 notes, measured): a muted <video> of a
 // source with an audio track holds ~40 ms at each start and 60–78 ms after a seek while playing (S2); a source without audio
 // does not hold at its start.
-/** pool: still drawn from the decoder pool; start: clip ms at the element's first play() (NaN
- *  before); inBound: performance.now() since which the element has read within half a frame (NaN while it does not). */
-type Clip = { key: string; item: RecordData; el: HTMLVideoElement; merged: OffscreenCanvas | null; failed: boolean; nudge: number; pool: boolean; start: number; inBound: number };
+/** merged: the last merged stacked-alpha picture drawn, its canvas used again by each merge; pool: still drawn from the decoder
+ *  pool; start: clip ms at the element's first play() (NaN before); inBound: performance.now() since which the element has read
+ *  within half a frame (NaN while it does not). */
+type Clip = { key: string; item: RecordData; el: HTMLVideoElement; canvas: OffscreenCanvas | null; merged: Latest | null; failed: boolean; nudge: number; pool: boolean; start: number; inBound: number };
 const videos = new Map<string, Clip>(), unplayable = new Set<string>();
 const elementMode = (item: RecordData, m: ItemMedia) => !m.hdr && !remapKeyframes(item).length && !unplayable.has(m.ref.key);
 function unmountVideo(id: string) {
@@ -226,7 +229,7 @@ function syncVideo(item: RecordData, m: ItemMedia, t: number, starting: boolean)
     const el = take(m, starting);
     if (!el) return false; // made after the next paint; the decoder pool shows the clip until then
     el.currentTime = expected;
-    videos.set(item.id, c = { key: m.ref.key, item, el, merged: null, failed: false, nudge: 0, pool: true, start: NaN, inBound: NaN });
+    videos.set(item.id, c = { key: m.ref.key, item, el, canvas: null, merged: null, failed: false, nudge: 0, pool: true, start: NaN, inBound: NaN });
   }
   c.item = item;
   const el = c.el;
@@ -238,6 +241,10 @@ function syncVideo(item: RecordData, m: ItemMedia, t: number, starting: boolean)
   // than half a frame (media time) off (a smaller seek would only flush the decoder).
   if (Number.isNaN(c.start)) { c.start = local; if (Math.abs(el.currentTime - expected) > oneFrame / 2) el.currentTime = expected; }
   if (el.paused && !el.ended) void el.play().catch(() => {});
+  // Chromium refreshes the picture of a <video> that is not in the page only every 250 ms, or right after somebody asks for it, and the
+  // asker gets the old one. So it is asked here on every animation frame: else the first element picture after the pool phase is up to
+  // 250 ms old, and each later paint gets the picture that the paint before asked for (33 ms old).
+  if (!el.paused) currentFrame(el);
   if (!el.seeking && el.readyState >= 2) {
     const off = el.currentTime - expected, drift = Math.abs(off);
     playbackStats.elementMaxDriftMs = Math.max(playbackStats.elementMaxDriftMs, drift * 1000); playbackStats.driftMs = Math.max(playbackStats.driftMs, drift * 1000);
@@ -275,13 +282,14 @@ function makeSound(h: PlaybackHost): PreviewAudio | null {
 // ---- Pictures for the frame at t: mounts what plays within PREROLL_MS, drops the rest. Returns the visible clips still
 // waiting for a first picture (the start wait).
 function syncMedia(t: number, starting: boolean): number {
-  const h = host!, doc = h.doc(), picture = new Set(drawTracks(doc)), live = new Set<string>(), mounts: [RecordData, ItemMedia][] = [];
+  const doc = host!.doc(), fps = fpsOf(doc), ft = frameTime(previewFrame(t, fps), fps), picture = new Set(drawTracks(doc)), live = new Set<string>(), mounts: [RecordData, ItemMedia][] = [];
   let waiting = 0;
+  if (starting) sources.clear(); // nothing plays yet: the start waits for the new source, a kept old one would end the wait
   for (const item of withCellItems(doc.items)) {
     const { from, to } = item.display;
     if (!(from - PREROLL_MS <= t && t < to) || item.type !== 'video') continue;
-    const asset = h.asset(String(item.metadata?.assetId)), m = readyMedia(item, asset);
-    if (!m) { void itemMedia(h.store, item, asset).catch(() => {}); if (from <= t && picture.has(item.trackId)) waiting++; continue; }
+    const m = clipSource(item, ft);
+    if (!m) { if (from <= t && picture.has(item.trackId)) waiting++; continue; }
     if (!pictured(item, m, picture)) continue;
     live.add(item.id); mounts.push([item, m]);
   }
@@ -313,7 +321,54 @@ function decodeAhead(item: RecordData, m: ItemMedia, n: number, fps: number, end
   }
   return missing;
 }
-const latest = new Map<string, { frame: Frame | 'failed'; ms: number }>(), inflight = new Set<string>();
+/** The picture poolPicture shows for a clip until the pool has the paint's own frame: the pool's latest frame ('pool'), or the
+ *  clip's last merged element picture when the WebGL2 merge was lost ('element'; toPool). ms: the source time it was drawn for. */
+type Latest = { frame: Omit<Frame, 'bitmap'> & { bitmap: ImageBitmap | OffscreenCanvas } | 'failed'; ms: number; path: 'pool' | 'element' };
+/** inflight: per clip, the token of the decode whose answer may replace its latest picture. */
+const latest = new Map<string, Latest>(), inflight = new Map<string, object>();
+/** The WebGL2 merge was lost: every clip of the source moves to the decoder pool, with the merged picture it shows now. The
+ *  answer to a decode asked for before the handoff would be older than that picture, so it is no longer waited for. */
+function toPool(key: string) {
+  unplayable.add(key);
+  for (const [id, c] of videos) {
+    if (c.key !== key) continue;
+    c.failed = true;
+    if (c.merged) { latest.set(id, c.merged); inflight.delete(id); }
+  }
+}
+/** The source each clip is drawn from in this run; of: the asset and stacked-alpha setting it was built for; wait: since
+ *  when (performance.now()) and from which frame index on the source built after it (next) is asked for. */
+const sources = new Map<string, { m: ItemMedia; of: string; wait?: { next: ItemMedia; since: number; n: number } }>();
+function forget(id: string) { sources.delete(id); latest.delete(id); inflight.delete(id); }
+/** The source of a clip for the frame at timeline ms ft, the same for syncMedia and livePicture (undefined: none yet). When it is
+ *  built again (the probe, a proxy, Use Proxy), the old one goes on until the new one has a picture: a pool frame for ft, or, under
+ *  the same key, the element or the pool frames in use. A pool slower than real time never has the frame for ft, so the new one
+ *  takes over anyway START_WAIT_MS after the first miss. Another asset or stacked-alpha setting, or a failed build, ends the old one. */
+function clipSource(item: RecordData, ft: number): ItemMedia | undefined {
+  const h = host!, id = item.id, asset = h.asset(String(item.metadata?.assetId)), next = readyMedia(item, asset), of = `${item.metadata?.assetId}:${isStackedAlpha(item)}`;
+  if (sources.has(id) && sources.get(id)!.of !== of) forget(id);
+  const old = sources.get(id);
+  if (!next) { void itemMedia(h.store, item, asset).catch(() => { if (sources.get(id) === old) forget(id); }); return old?.m; }
+  if (old && old.m !== next) {
+    const a = old.m.ref, b = next.ref, c = videos.get(id), onElement = !!c && c.key === a.key && !c.pool && !c.failed;
+    if (a.key !== b.key || next.hdr && onElement) {
+      // The frame it needs: the paint's own, also in a transition's lead-in (a picture is drawn or asked for before the clip starts); in the
+      // preroll the clip's first.
+      const fps = fpsOf(h.doc()), raw = previewFrame(ft, fps), first = firstIndex(item, fps), now = performance.now(), n = raw < first && !latest.has(id) && !inflight.has(id) ? first : raw;
+      const at = (t: number): Latest | undefined => { const ms = sourceTime(item, t - item.display.from), frame = cachedFrame(b.key, ms, b.rotation); return frame && { frame, ms, path: 'pool' }; };
+      const wait = old.wait?.next === next ? old.wait : old.wait = { next, since: now, n };
+      wait.n = Math.min(wait.n, n); // a wait that began in the preroll goes on in the lead-in
+      if (!at(n > raw ? frameTime(n, fps) : ft) && now - wait.since < START_WAIT_MS) { decodeAhead(item, next, n, fps, ft >= item.display.to ? Infinity : undefined); return old.m; }
+      // Its newest frame since the wait began, for poolPicture: syncMedia also swaps between two paints, and the next paint's
+      // own frame can be missing. None in the preroll (raw < wait.n): nothing is drawn there.
+      latest.delete(id); inflight.delete(id);
+      for (let k = raw; k >= wait.n && !latest.has(id); k--) { const have = at(frameTime(k, fps)); if (have) latest.set(id, have); }
+    // The one exception: a rotation found while the pool draws the clip. Its old frames are sideways, so none is kept.
+    } else if (a.rotation !== b.rotation) { latest.delete(id); inflight.delete(id); }
+  }
+  sources.set(id, { m: next, of });
+  return next;
+}
 /** T11 (§55.3): a transition draw outside the clip's own range (source handles, then a frozen end frame). Its element is not
  *  mounted or parked at the start, so it comes from the decoder pool, with no drift entry (the clock is not its time). */
 const extended = (d: Draw) => d.local < 0 || d.local >= d.item.display.to - d.item.display.from;
@@ -321,18 +376,20 @@ function poolPicture(d: Draw, m: ItemMedia): Source {
   const id = d.item.id, fps = fpsOf(host!.doc()), hit = cachedFrame(m.ref.key, d.sourceMs, m.ref.rotation), held = latest.get(id)?.frame;
   // The cache's LRU closes the bitmaps it evicts (width 0), which then draw nothing: such a frame is decoded again.
   if (held && held !== 'failed' && !held.bitmap.width) latest.delete(id);
-  if (hit) latest.set(id, { frame: hit, ms: d.sourceMs });
+  if (hit) latest.set(id, { frame: hit, ms: d.sourceMs, path: 'pool' });
   else if (!inflight.has(id) && latest.get(id)?.ms !== d.sourceMs) {
-    inflight.add(id);
-    const ms = d.sourceMs;
-    decodeFrame(m.ref, ms).then(frame => { latest.set(id, { frame, ms }); }, () => { latest.set(id, { frame: 'failed', ms }); }).finally(() => inflight.delete(id));
+    const ms = d.sourceMs, own = {};
+    const settle = (frame: Frame | 'failed') => { if (inflight.get(id) === own) { inflight.delete(id); latest.set(id, { frame, ms, path: 'pool' }); } };
+    inflight.set(id, own);
+    decodeFrame(m.ref, ms).then(settle, () => settle('failed'));
   }
   decodeAhead(d.item, m, previewFrame(d.local + d.item.display.from, fps) + 1, fps, d.transition ? Infinity : d.item.display.to);
   const have = latest.get(id);
   if (!have) { playbackStats.notReady++; return null; }
   if (have.ms !== d.sourceMs) playbackStats.stale++;
   if (have.frame === 'failed') { playbackStats.failed++; return 'failed'; }
-  playbackStats.poolDrawnFrames++; if (!extended(d)) drawn(d.item, have.frame.ts, 'pool');
+  if (have.path === 'pool') playbackStats.poolDrawnFrames++;
+  if (!extended(d)) drawn(d.item, have.frame.ts, have.path);
   return { image: have.frame.bitmap, width: m.fit?.width ?? have.frame.width, height: m.fit?.height ?? have.frame.height };
 }
 /** T04's remap cache: the export pick over the cached source times; a few neighbours either way are decoded ahead. */
@@ -340,6 +397,7 @@ type Strip = { frames: Blob[]; bitmaps: Map<number, ImageBitmap | 'loading'>; sh
 const strips = new Map<string, Strip>(), BEHIND = 3, AHEAD = 6;
 const closeStrip = (s: Strip) => { for (const b of s.bitmaps.values()) if (b !== 'loading') b.close(); s.bitmaps.clear(); };
 function remapPicture(d: Draw, m: ItemMedia): Source | undefined {
+  if (d.stackedAlpha) return undefined; // the strip holds raw double-width frames: the decoder pool merges (T15 audit F11)
   const cache = remapFrames(d.item.id);
   if (!cache) return undefined;
   let s = strips.get(d.item.id);
@@ -385,8 +443,8 @@ export function livePicture(d: Draw): Source {
     if (b === 'failed') { playbackStats.failed++; return b; }
     return { image: b, width: b.width, height: b.height };
   }
-  const asset = h.asset(String(d.item.metadata?.assetId)), m = readyMedia(d.item, asset);
-  if (!m) { void itemMedia(h.store, d.item, asset).catch(() => {}); playbackStats.notReady++; return null; }
+  const m = clipSource(d.item, d.local + d.item.display.from);
+  if (!m) { playbackStats.notReady++; return null; }
   const c = extended(d) ? undefined : videos.get(d.item.id);
   if (c && c.key === m.ref.key && !c.failed && c.pool && poolBehind(c, d, m)) {
     c.pool = false; playbackStats.handoffs++; playbackStats.behindHandoffs++;
@@ -396,9 +454,12 @@ export function livePicture(d: Draw): Source {
     const el = c.el;
     if (el.readyState < 2 || !el.videoWidth) { playbackStats.notReady++; return null; }
     if (!d.stackedAlpha) { drawn(d.item, el.currentTime, 'element'); return { image: el, width: m.fit?.width ?? el.videoWidth, height: m.fit?.height ?? el.videoHeight }; }
-    c.merged ??= new OffscreenCanvas(2, 2);
-    if (glMergeInto(el, el.videoWidth, el.videoHeight, c.merged)) { drawn(d.item, el.currentTime, 'element'); return { image: c.merged, width: m.fit?.width ?? el.videoWidth >> 1, height: m.fit?.height ?? el.videoHeight }; }
-    unplayable.add(c.key); c.failed = true; // no WebGL2: the merge pool shows it
+    const out = c.canvas ??= new OffscreenCanvas(2, 2), width = el.videoWidth >> 1, height = el.videoHeight;
+    if (glMergeInto(el, el.videoWidth, height, out)) {
+      c.merged = { frame: { bitmap: out, width, height, ts: el.currentTime }, ms: d.sourceMs, path: 'element' };
+      drawn(d.item, el.currentTime, 'element'); return { image: out, width: m.fit?.width ?? width, height: m.fit?.height ?? height };
+    }
+    toPool(c.key); // no WebGL2: the merge pool shows it
   }
   return remapPicture(d, m) ?? poolPicture(d, m);
 }
@@ -483,7 +544,7 @@ function stopMedia() {
   for (const id of [...videos.keys()]) unmountVideo(id);
   sound?.stop(); sound = null; heard.clear();
   for (const s of strips.values()) closeStrip(s);
-  strips.clear(); latest.clear(); clearLiveGraphics();
+  strips.clear(); sources.clear(); latest.clear(); inflight.clear(); clearLiveGraphics();
 }
 /** Stops at once; the playhead stays on the last painted frame (provisional). Elements and sounds unmount; the pool keeps
  *  (or makes) the elements the next PREMOUNT_MS from the playhead needs and releases the rest. */

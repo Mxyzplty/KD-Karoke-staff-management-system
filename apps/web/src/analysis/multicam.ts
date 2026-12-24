@@ -3,7 +3,7 @@
 // stored transcripts (sync.ts, in the worker): second-camera source time − base source time. Below 0.5 confidence it
 // refuses with SYNC_LOW_CONFIDENCE and places nothing. The placement is addMedia's (one command, its failures). Cutframe
 // places through the base item's position and trim and keeps the part with footage in sync (results header, improvement
-// 3); `xapp` keeps Xapp's placement (timelineStart = from, trim = [max(0, from + offset), to + offset]).
+// 3).
 import { currentAsset, importTranscript } from './read';
 import type { AnalysisService, TranscriptRow } from './service';
 import { UNAVAILABLE } from './availability';
@@ -24,7 +24,6 @@ export type SwapContext = {
   service: Pick<AnalysisService, 'syncOffset'>;
   /** addMedia as one synchronous agent command (Runtime.call). */
   place: (args: RecordData) => Result;
-  xapp?: boolean;
 };
 /** Xapp's code-less messages (Cutframe adds the codes); the rest is Cutframe wording. */
 export const SWAP = {
@@ -94,19 +93,16 @@ export async function syncAndSwap(ctx: SwapContext, input: Record<string, unknow
   } finally { clearTimeout(timer); }
   const offset = sync.offset;
   let args: RecordData;
-  if (ctx.xapp) args = { assetId: sourceId, trackId, timelineStart: from, trimStart: Math.max(0, from + offset), trimEnd: to + offset };
-  else {
-    // The base item as it is now (the offset took a worker round trip): its source time at timeline t, plus the offset.
-    const now = itemOf(ctx.doc(), String(targetId));
-    if (!now) return fail('ITEM_NOT_FOUND', SWAP.noTarget(String(targetId)));
-    if (remapKeyframes(now).length || Math.abs(rateOf(now) - 1) > 1e-9) return fail('INVALID_TOOL_INPUT', SWAP.speed(String(targetId)));
-    const at = (t: number) => ((now.trim?.from ?? 0) + t * 1000 - now.display.from) / 1000 + offset;
-    // Only the part of the window the second camera covers is placed, so what is placed stays in sync.
-    const length = (sourceAsset.durationMs ?? Infinity) / 1000;
-    const start = Math.max(at(from), 0), end = Math.min(at(to), length);
-    if (!(end > start)) return fail('INVALID_TRIM_RANGE', SWAP.noFootage(r3(from), r3(to), r3(offset)));
-    args = { assetId: sourceId, trackId, timelineStart: r3(from + start - at(from)), trimStart: r3(start), trimEnd: r3(end) };
-  }
+  // The base item as it is now (the offset took a worker round trip): its source time at timeline t, plus the offset.
+  const now = itemOf(ctx.doc(), String(targetId));
+  if (!now) return fail('ITEM_NOT_FOUND', SWAP.noTarget(String(targetId)));
+  if (remapKeyframes(now).length || Math.abs(rateOf(now) - 1) > 1e-9) return fail('INVALID_TOOL_INPUT', SWAP.speed(String(targetId)));
+  const at = (t: number) => ((now.trim?.from ?? 0) + t * 1000 - now.display.from) / 1000 + offset;
+  // Only the part of the window the second camera covers is placed, so what is placed stays in sync.
+  const length = (sourceAsset.durationMs ?? Infinity) / 1000;
+  const start = Math.max(at(from), 0), end = Math.min(at(to), length);
+  if (!(end > start)) return fail('INVALID_TRIM_RANGE', SWAP.noFootage(r3(from), r3(to), r3(offset)));
+  args = { assetId: sourceId, trackId, timelineStart: r3(from + start - at(from)), trimStart: r3(start), trimEnd: r3(end) };
   const placed = ctx.place(args);
   return placed.success ? { ...placed, syncOffset: r6(offset), syncConfidence: r6(sync.confidence), syncMatches: sync.matches.length } : placed;
 }

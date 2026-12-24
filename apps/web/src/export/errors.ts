@@ -19,8 +19,11 @@ export const EXPORT_FAILURES: Row[] = [
   { code: 'FONT_DELIVERY_FAILED', category: 'system_error', kind: 'retry', text: 'A font file could not be downloaded. Check the connection and export again.' },
   { code: 'FONT_TOO_LARGE', category: 'user_error', kind: 'user_fixable', text: 'An uploaded font file is over 8 MiB. Use a smaller font file, then export again.' },
   { code: 'FONT_NAME_REQUIRED', category: 'user_error', kind: 'user_fixable', text: 'An uploaded font has no name Cutframe can read. Upload it again or choose another font.' },
-  // An empty export range (export/prep.ts): a T16 code not in error codes §12, which has no range row; the name is §8's, matched by
-  // code only (D26 default until lane R answers (f)).
+  // The decoder worker's files did not load, and the one retry is used up (export/decoders.ts): own code, not in error codes §12, own
+  // wording (D26 default), matched by code only.
+  { code: 'DECODER_LOAD_FAILED', category: 'system_error', kind: 'retry', text: 'The part of Cutframe that reads your clips could not be loaded. Check the connection and export again.' },
+  // An empty export range (export/prep.ts): ours, named in the paragraph above the error codes §12 table, with no row in it; the name is §8's,
+  // matched by code only (D26 default until lane R answers (f)).
   { code: 'INVALID_RANGE', category: 'precondition', kind: 'user_fixable', text: 'The export time range is empty. Choose an end after the start.' },
   { code: 'LOCAL_STORAGE_UNAVAILABLE', category: 'precondition', kind: 'retry', text: 'Browser storage could not read some files. Reopen the project and retry before relinking these files.' },
   { code: 'USER_CANCELLED', category: 'user_error', kind: 'retry', text: 'You stopped this export.', match: (name, text) => name === 'AbortError' || /^(export cancelled|cancelled by user)/i.test(text) },

@@ -9,15 +9,16 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ffmpegAvailable, media } from '../media-fixtures';
+import { FAILURE_TABLE, type FailureCode } from '../t16a-failure-table';
 import { skipTour } from './t02-support';
 import { imageDoc, makeClip, mkDoc, runExport, setup, type Run } from './t16a-support';
 
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the source media');
 test.setTimeout(180_000);
 test.beforeEach(async ({ page }) => { await skipTour(page); });
-const failed = (run: Run, code: string, detail?: RegExp) => {
+const failed = (run: Run, code: FailureCode, detail?: RegExp) => {
   expect(run.status, 'the export should have failed').toBe('failed');
-  expect(run.error, JSON.stringify(run.error)).toMatchObject({ code });
+  expect(run.error, JSON.stringify(run.error)).toMatchObject({ code, ...FAILURE_TABLE[code] });
   expect(run.error!.message.length).toBeGreaterThan(10);
   if (detail) expect(run.error!.detail ?? '').toMatch(detail);
   return run.error!;

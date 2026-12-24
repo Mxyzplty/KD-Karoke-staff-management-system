@@ -3,7 +3,8 @@
 // Oracle: agent tool results §1 (A0.3 timelineChanges), §2 manageTrack l.911, manageTrackGroup l.959, resizeCanvas l.1067;
 // findings part 2 §29 (tracks), §36 (markers/canvas), §37 (groups and group ripple), §35 (consolidate).
 // Provisional (T03 command path notes): default-placement message text for create, GROUP_NOT_FOUND on reorder (Xapp has no code),
-// TRACK_LOCKED for a locked parent group on create/reorder, the group-ripple occupied-interval refusal, operationMayHaveRun values.
+// TRACK_LOCKED for a locked parent group on create/reorder, the group-ripple occupied-interval refusal, operationMayHaveRun values,
+// setTracks on a nested group taking a neighbour from its parent group.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ProjectDocument } from '../apps/web/src/store/model';
 import { createEditor } from '../apps/web/src/timeline/harness';
@@ -277,7 +278,6 @@ describe('manageTrackGroup (results §2 manageTrackGroup l.959; findings part 2 
     expect(e.doc.tracks.map(t => t.id)).toEqual(['A1', 'O1']); expect(e.doc.items.map(i => i.id)).toEqual(['t1']); expect(e.doc.transitions).toHaveLength(0);
     expect(e.doc.layerOrder.map(x => x.id)).toEqual(['A1', 'O1']); only(e, 'Delete group');
   });
-  // The next two are the membership-changing setTracks cases of the ticket. They FAIL against the current source (adjacentRun is called without the group id as `allow`).
   it('setTracks with the members the group already holds is a no-op: success + GroupSummary, 0 undo entries, 0 journal records', () => {
     // Members keep their stack order (findings part 2 §37), so ['V2','V1'] changes nothing. Ticket T03 Build: "no-op commands skipped". Implementer decision, Phase 1 #2.
     const e = editor(grouped()); const r = grp(e, { action: 'setTracks', groupId: 'g1', trackIds: ['V2', 'V1'] });
@@ -295,6 +295,35 @@ describe('manageTrackGroup (results §2 manageTrackGroup l.959; findings part 2 
     d.layerOrder = [{ type: 'track', id: 'A1' }, { type: 'group', id: 'g1' }, { type: 'group', id: 'g2' }];
     d.groups.g2 = { id: 'g2', name: 'Other', children: [{ type: 'track', id: 'O1' }, { type: 'track', id: 'C1' }], hidden: false, locked: false };
     const e = editor(d); const b = json(e.doc); const r = grp(e, { action: 'setTracks', groupId: 'g1', trackIds: ['V1', 'V2', 'O1'] });
+    expect(r).toMatchObject({ success: false, code: 'INVALID_GROUP_OPERATION', error: 'Membership must be adjacent and cannot take tracks from another group' }); refused(e, b, r);
+  });
+  // A group can be a child of a group (findings part 2 §37). Root: A1, outer; outer: g1 {V1, V2}, O1, C1.
+  // That a neighbour from the parent group may join is our choice: §37 (l.512) only says that a group can hold a group.
+  const nested = () => {
+    const d = grouped(); d.tracks.push(mkTrack('C1', 'caption'));
+    d.layerOrder = [{ type: 'track', id: 'A1' }, { type: 'group', id: 'outer' }];
+    d.groups.outer = { id: 'outer', name: 'Outer', children: [{ type: 'group', id: 'g1' }, { type: 'track', id: 'O1' }, { type: 'track', id: 'C1' }], hidden: false, locked: false };
+    return d;
+  };
+  it('setTracks on a group inside a group, with the members it already holds, is a no-op', () => {
+    const e = editor(nested()); const b = json(e.doc); const r = grp(e, { action: 'setTracks', groupId: 'g1', trackIds: ['V2', 'V1'] });
+    expect(r, JSON.stringify(r)).toMatchObject({ success: true, data: { groupId: 'g1', trackIds: ['V1', 'V2'] } });
+    expect(json(e.doc)).toBe(b); expect(e.bus.undoStack).toHaveLength(0); expect(e.journal).toHaveLength(0); expect(r.timelineChanges).toBeUndefined();
+  });
+  it('setTracks on a group inside a group: a neighbour from the parent group joins', () => {
+    const e = editor(nested()); const r = grp(e, { action: 'setTracks', groupId: 'g1', trackIds: ['V1', 'V2', 'O1'] });
+    expect(r, JSON.stringify(r)).toMatchObject({ success: true, data: { groupId: 'g1', trackIds: ['V1', 'V2', 'O1'] } });
+    expect(e.doc.groups.g1.children.map((c: { id: string }) => c.id)).toEqual(['V1', 'V2', 'O1']);
+    expect(e.doc.groups.outer.children).toEqual([{ type: 'group', id: 'g1' }, { type: 'track', id: 'C1' }]);
+    expect(stackOf(e)).toEqual(['A1', 'outer']); only(e, 'Change group tracks');
+  });
+  it('setTracks on a group inside a group cannot take a track from outside the parent group', () => {
+    const e = editor(nested()); const b = json(e.doc); const r = grp(e, { action: 'setTracks', groupId: 'g1', trackIds: ['A1', 'V1', 'V2'] });
+    expect(r).toMatchObject({ success: false, code: 'INVALID_GROUP_OPERATION', error: 'Membership must be adjacent and cannot take tracks from another group' }); refused(e, b, r);
+  });
+  it('setTracks on a group inside a group cannot take only root tracks', () => {
+    const d = nested(); d.tracks.push(mkTrack('A2', 'audio')); d.layerOrder.splice(1, 0, { type: 'track', id: 'A2' }); // root: A1, A2, outer
+    const e = editor(d); const b = json(e.doc); const r = grp(e, { action: 'setTracks', groupId: 'g1', trackIds: ['A1', 'A2'] });
     expect(r).toMatchObject({ success: false, code: 'INVALID_GROUP_OPERATION', error: 'Membership must be adjacent and cannot take tracks from another group' }); refused(e, b, r);
   });
 });

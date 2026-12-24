@@ -24,8 +24,9 @@ export type Source = 'user' | 'agent';
 export const SNAPSHOT_KEYS = ['items', 'tracks', 'transitions', 'markers', 'layerOrder', 'groups', 'duration', 'fps', 'size', 'background'] as const;
 export type Snapshot = Pick<ProjectDocument, typeof SNAPSHOT_KEYS[number]>;
 /** `source` is Cutframe's user/agent tag (documented improvement; Xapp keeps it only in the journal). 'Restore checkpoint'
- *  is T17's undoable restore step (Cutframe default, SR-16); no command writes it. */
-export type HistoryEntry = { label: Label | 'Restore checkpoint'; source: Source; before: Snapshot; after: Snapshot; timestamp: number };
+ *  is T17's undoable restore step (Cutframe default, SR-16); no command writes it. 'Revert AI turn' is T20's Revert step
+ *  (G2), written only by `revertTo`. */
+export type HistoryEntry = { label: Label | 'Restore checkpoint' | 'Revert AI turn'; source: Source; before: Snapshot; after: Snapshot; timestamp: number };
 export type JournalInput = { source: Source; label: Label | 'Undo' | 'Redo'; items_before: number; items_after: number };
 export type Host = { get(): ProjectDocument; set(doc: ProjectDocument): void };
 /** label may be changed by the command once it knows its kind (e.g. "Ripple group delete"); noop marks a command that wrote nothing. */
@@ -49,10 +50,10 @@ export const snapshot = (doc: ProjectDocument): Snapshot => structuredClone(Obje
 export const applySnapshot = (doc: ProjectDocument, s: Snapshot): ProjectDocument => ({ ...doc, ...structuredClone(s) });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The steps every command's draft takes after its op, in place on draft (T28: the preview drag's draft takes them too). */
-export function settle(base: ProjectDocument, draft: ProjectDocument) {
+export function settle(base: ProjectDocument, draft: ProjectDocument, reorder = false) {
   // Linked captions follow the items the command moved, and a locked or overlapping dependency refuses the whole edit
   // (T09, caption contract §3/§6): this runs after the op, so a throw here leaves the host document untouched.
-  reconcileCaptions(base, draft);
+  reconcileCaptions(base, draft, reorder);
   // Duration follows the content after every item edit (G-01); transitions are repaired then (T11, part 5 §55.1).
   if (!same(draft.items, base.items)) { draft.duration = contentEnd(draft); repairTransitions(draft); }
 }
@@ -75,7 +76,7 @@ export class CommandBus {
     this.draft = draft; this.tx = tx;
     let result: T;
     try { result = op(draft, tx); } finally { this.draft = undefined; this.tx = undefined; }
-    settle(base, draft);
+    settle(base, draft, tx.label === 'Ripple reorder'); // only a reorder is refused as CAPTION_OVERLAP (error codes l.79)
     const before = snapshot(base), after = snapshot(draft);
     if (this.options.noOp === 'reference' ? tx.noop : same(before, after)) return result;
     this.undoStack.push({ label: tx.label, source, before, after, timestamp: (this.options.now ?? Date.now)() });
@@ -97,6 +98,20 @@ export class CommandBus {
     const current = this.host.get(), target = kind === 'Undo' ? entry.before : entry.after;
     this.host.set(applySnapshot(current, target)); to.push(entry);
     this.options.journal?.({ source, label: kind, items_before: current.items.length, items_after: target.items.length });
+    this.emit();
+    return entry;
+  }
+  /** T20 Revert (G2): one undoable step back to a stored snapshot. applySnapshot, not run(): no settle(), so `duration`
+   *  comes back exactly. No journal record, as T17's restore (versions/checkpoints.ts:5, :97-98). */
+  revertTo(label: 'Revert AI turn', source: Source, target: Snapshot): HistoryEntry | null {
+    if (this.draft) return null;
+    const current = this.host.get(), applied = applySnapshot(current, target);
+    const entry: HistoryEntry = { label, source, before: snapshot(current), after: snapshot(applied), timestamp: (this.options.now ?? Date.now)() };
+    if (same(entry.before, entry.after)) return null;
+    this.host.set(applied);
+    this.undoStack.push(entry);
+    if (this.undoStack.length > (this.options.limit ?? 100)) this.undoStack.shift();
+    this.redoStack = [];
     this.emit();
     return entry;
   }

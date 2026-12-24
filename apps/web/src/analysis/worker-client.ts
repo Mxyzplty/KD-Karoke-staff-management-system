@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import wasmModule from 'onnxruntime-web/ort-wasm-simd-threaded.jsep.mjs?url';
 import wasmBinary from 'onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm?url';
+import asyncifyModule from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
+import asyncifyBinary from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import { AnalysisError } from './types';
 import type { ModelOptions } from './models';
 import type { AnalysisMessage, AnalysisReply, AnalysisRequest, AnalysisStarted } from './protocol';
@@ -24,7 +26,11 @@ export class AnalysisWorker {
     this.worker.onerror = event => this.close(new AnalysisError('ANALYSIS_WORKER_FAILED', event.message));
     this.worker.onmessageerror = () => this.close(new AnalysisError('ANALYSIS_WORKER_FAILED', 'The worker result could not be decoded.'));
   }
-  init(options: Omit<ModelOptions, 'wasm'>) { return this.run({ task: 'init', options: { ...options, wasm: { mjs: new URL(wasmModule, location.href).href, wasm: new URL(wasmBinary, location.href).href } } }); }
+  /** T36: onnxruntime-web/webgpu's WebGPU backend is in the asyncify build only (as the mask worker's), so a list needs that build. */
+  init(options: Omit<ModelOptions, 'wasm'>) {
+    const [mjs, wasm] = options.webgpu?.length ? [asyncifyModule, asyncifyBinary] : [wasmModule, wasmBinary];
+    return this.run({ task: 'init', options: { ...options, wasm: { mjs: new URL(mjs, location.href).href, wasm: new URL(wasm, location.href).href } } });
+  }
   /** `ticket.cancelQueued` (audit F1 (c)) skips the request if it has not started (every earlier request has replied): it
    *  posts `{ cancel: id }`, rejects ANALYSIS_CANCELLED and returns true; also true once answered; false while it runs.
    *  `onStart` (T37): called when the worker starts the request (it is posted with `started: true` only then). */

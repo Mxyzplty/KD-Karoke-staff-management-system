@@ -112,7 +112,7 @@ async function webcodecsAudio(blob: Blob, options: DecodeOptions): Promise<Audio
     return { sampleRate: rate, channels: track.numberOfChannels, source: 'webcodecs', chunks: chunks() };
   } catch (e) { input.dispose(); throw e; }
 }
-/** The WASM path: frames are contiguous (no timestamps), so `at` is the running total, as decodeLibavAudio places them. */
+/** The WASM path: libavAudioFrames places the frames (T14 audit F-10), here and for decodeLibavAudio. */
 async function libavAudio(blob: Blob): Promise<AudioStream> {
   const open = async () => { const frames = (await wasm()).libavAudioFrames(blob); return { frames, first: await frames.next() }; };
   let opened: Awaited<ReturnType<typeof open>>;
@@ -120,13 +120,11 @@ async function libavAudio(blob: Blob): Promise<AudioStream> {
   const { frames, first } = opened, channels = first.done ? 0 : first.value.planes.length;
   async function* chunks(): AsyncGenerator<PcmChunk> {
     try {
-      for (let r = first, at = 0; !r.done; r = await frames.next()) {
-        // decodeLibavAudio's placement (libav.ts:112 at 769eabf): planes past the first frame's count are ignored, and a
-        // missing plane throws the TypeError its data[k].set(p[k], at) throws there.
-        const planes = r.value.planes;
+      for (let r = first; !r.done; r = await frames.next()) {
+        // As in decodeLibavAudio: planes past the first frame's count are ignored, and a missing plane throws a TypeError.
+        const { at, planes } = r.value;
         if (planes.length < channels) new Float32Array(0).set(planes[planes.length], 0);
-        const n = planes[0].length; // a frame with no planes throws here, as its at += p[0].length does there
-        yield { at, planes: planes.slice(0, channels) }; at += n;
+        yield { at, planes: planes.slice(0, channels) };
       }
     }
     catch (e) { throw audioFailed(e); }
@@ -145,7 +143,7 @@ export async function decodeAudio(blob: Blob, options: DecodeOptions = {}): Prom
   if (audio) {
     const chunks: PcmChunk[] = [];
     for await (const c of audio.chunks) chunks.push(c);
-    return { sampleRate: audio.sampleRate, channels: audio.channels, data: wholeTrack(chunks, audio.channels), source: 'webcodecs' };
+    return { sampleRate: audio.sampleRate, channels: audio.channels, data: wholeTrack(chunks, audio.channels, audio.sampleRate), source: 'webcodecs' };
   }
   try { return await (await wasm()).decodeLibavAudio(blob); }
   catch (e) { throw audioFailed(e); }

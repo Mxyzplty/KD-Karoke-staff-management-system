@@ -203,13 +203,14 @@ describe('T16a remuxCandidate (written-spec oracle: findings §7 l.101, conditio
   it('from its first frame to its end: a trim of the start, a trim of the end, a different length → encode path', () => {
     expect(reason(run(doc([item({ trim: { from: 500, to: MS } })])))).toMatch(/trimmed/);
     expect(reason(run(doc([item({ trim: { from: 0, to: MS - 500 }, display: { from: 0, to: MS - 500 } })], { duration: MS - 500 })))).toMatch(/trimmed|span/);
-    expect(reason(run(doc([item({ display: { from: 0, to: MS - 500 } })], { duration: MS - 500 })))).toMatch(/trimmed|span/);
+    expect(reason(run(doc([item({ display: { from: 0, to: MS - 500 } })], { duration: MS - 500 })))).toMatch(/trimmed/); // not "span": the display length answers first
+    expect(reason(run(doc([item({ trim: { from: 0, to: MS - 500 } })])))).toMatch(/trimmed/); // the display is unchanged, so only trim.to can answer
   });
   it('a timeline longer than the clip (the clip does not span the whole export) → encode path', () => {
     expect(reason(run(doc([item()], { duration: MS + 2000 })))).toMatch(/span|trimmed/);
   });
   it('unedited: speed, keyframes, effects, masks, a stored volume other than 1 → encode path', () => {
-    expect(reason(run(doc([item({ playbackRate: 2 })])))).toMatch(/edited|trimmed|span/);
+    expect(reason(run(doc([item({ playbackRate: 2 })])))).toMatch(/edited/); // display, trim and span are unchanged, so only the speed can answer
     expect(reason(run(doc([item({ properties: { opacity: { defaultValue: 1, keyframes: [{ time: 0, value: 0.5 }] } } })])))).toMatch(/edited/);
     expect(reason(run(doc([item({ effects: [{ id: 'e1', type: 'blur' }] })])))).toMatch(/edited/);
     expect(reason(run(doc([item({ masks: [{ id: 'm1' }] })])))).toMatch(/edited/);
@@ -217,10 +218,35 @@ describe('T16a remuxCandidate (written-spec oracle: findings §7 l.101, conditio
     expect(reason(run(doc([item({ details: { name: 'c1', volume: 0.5 } })])))).toMatch(/edited/);
   });
   it('drawn 1:1 over the whole canvas: an offset, a scale, an opacity below 1, a blend mode, a radius → encode path', () => {
-    for (const properties of [{ positionX: prop(10) }, { scale: prop(0.5) }, { opacity: prop(0.5) }, { blendMode: prop('multiply') }, { borderRadius: prop(20) }, { width: prop(W / 2) }]) {
+    for (const properties of [{ positionX: prop(10) }, { scale: prop(0.5) }, { opacity: prop(0.5) }, { blendMode: prop('multiply') }, { borderRadius: prop(20) }, { width: prop(W / 2) }, { height: prop(H / 2) }]) {
       const r = run(doc([item({ properties })]));
       expect(reason(r), JSON.stringify(properties)).not.toBeNull();
     }
+  });
+  // Audit F4 and its review: conditions that had no negative of their own. Not a complete list. Still without one in remuxCandidate:
+  // the output height alone, an asset without video, and the display width or height alone.
+  it('unedited, time remap: a stored remap curve → encode path, even one that maps every ms to itself', () => {
+    const timeRemap = { defaultValue: 0, keyframes: [{ id: 'k0', time: 0, value: 0, easing: 'linear' }, { id: 'k1', time: MS, value: MS, easing: 'linear' }] };
+    expect(reason(run(doc([item({ timeRemap })])))).toMatch(/edited/);
+  });
+  it('unedited, stacked alpha: the enabled stacked-alpha entry is a stored effect → encode path', () => {
+    const effects = [{ id: 'e1', effectId: 'stacked-alpha', enabled: true, order: 0, parameters: {} }];
+    expect(reason(run(doc([item({ effects })])))).toMatch(/edited/);
+  });
+  it('drawn 1:1, border: a stored border width → encode path', () => {
+    expect(reason(run(doc([item({ properties: { borderWidth: prop(4) } })])))).toMatch(/transformed or styled/);
+  });
+  it('drawn 1:1, blur: a static blur (the effect path, no stored effect) → encode path', () => {
+    expect(reason(run(doc([item({ properties: { blur: prop(5) } })])))).toMatch(/transformed or styled/);
+  });
+  it('one plain draw, opacity 0: the frame has no draw → encode path', () => {
+    expect(reason(run(doc([item({ properties: { opacity: prop(0) } })])))).toMatch(/not one plain draw/);
+  });
+  // No panel stores this on a video, but the schema accepts it: slotGraphic (catalogue/graphic.ts) does not look at the item type,
+  // so framePlan gives the video's own draw plus one pending entry (Unknown element).
+  it('one plain draw, pending entry: a video that stores an unknown slot element → encode path', () => {
+    const details = { name: 'c1', element: { id: 'no-such-element', slot: 'text' } };
+    expect(reason(run(doc([item({ details })])))).toMatch(/not one plain draw/);
   });
 });
 

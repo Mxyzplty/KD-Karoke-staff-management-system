@@ -22,6 +22,7 @@ import { openGraph, setView, TOOLS, useView } from './view';
 import type { Tool } from './view';
 import { VoiceoverPanel } from './voiceover';
 import { CaptionsPanel, CaptionTextBody, CaptionTransformBody, WordBehaviorBody } from '../captions/ui';
+import { ChatPanel } from '../chat/panel';
 
 const Unavailable = ({ what, owner }: { what: string; owner: string }) => <p className="unavailable">{what} is not yet implemented ({owner}).</p>;
 export function FootageTabs({ projectId }: { projectId: string }) {
@@ -35,14 +36,14 @@ export function FootageTabs({ projectId }: { projectId: string }) {
   </div>;
 }
 /** Left panel: Footage and AI (our name for the built-in chat tab; the chat is T20). */
-export function LeftPanel({ projectId }: { projectId: string }) {
+export function LeftPanel({ projectId, navigate }: { projectId: string; navigate: (path: string) => void }) {
   const v = useView();
   return <aside className="left-panel" aria-label="Left panel">
     <div role="tablist" aria-label="Left panel">
       <button role="tab" aria-selected={v.left === 'footage'} onClick={() => setView({ left: 'footage' })}>Footage</button>
       <button role="tab" aria-selected={v.left === 'ai'} onClick={() => setView({ left: 'ai' })}>AI</button>
     </div>
-    {v.left === 'footage' ? <FootageTabs projectId={projectId} /> : <section aria-label="AI chat"><h3>AI chat</h3><p>No AI provider connected.</p><Unavailable what="The built-in AI chat" owner="T20" /><p>Everything else in the editor works without a provider.</p></section>}
+    {v.left === 'footage' ? <FootageTabs projectId={projectId} /> : <ChatPanel projectId={projectId} navigate={navigate} />}
   </aside>;
 }
 /** A rail tool's panel: the T14 stock panels and T10's effects work; the rest name their owner. */

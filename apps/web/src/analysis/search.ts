@@ -48,8 +48,8 @@ export class FootageIndex {
   entry(assetId: string): IndexEntry | undefined { const entry = this.assets.get(assetId); return entry && structuredClone(entry); }
   restore(entry: IndexEntry) { this.assets.set(entry.asset.id, structuredClone(entry)); }
   async search(request: SearchRequest): Promise<SearchResponse> {
-    const query = request.query.trim(), thresholds = this.thresholds;
-    if (request.mode !== 'general' || !request.options || !Object.hasOwn(thresholds, request.options.threshold) || !Number.isInteger(request.options.limit) || request.options.limit < 1) throw new AnalysisError('INVALID_SEARCH_REQUEST', 'Expected general search, a known threshold and a positive integer limit.');
+    const query = typeof request.query === 'string' ? request.query.trim() : null, thresholds = this.thresholds;
+    if (query === null || request.mode !== 'general' || !request.options || !Object.hasOwn(thresholds, request.options.threshold) || !Number.isInteger(request.options.limit) || request.options.limit < 1) throw new AnalysisError('INVALID_SEARCH_REQUEST', 'Expected general search, a known threshold and a positive integer limit.');
     if (!query) return { query: request.query, results: [], metadata: { totalResults: 0, sources: { embedding: 0, filename: 0 } } };
     const [vector] = await this.embed([query]), filename: SearchRow[] = [], embedding: SearchRow[] = [], spans: { asset: AssetInput; span: Word[]; segment: Transcript['segments'][number] }[] = [];
     // The query's CLIP vector is made on the first chunk that carries a frame vector, so a search over assets

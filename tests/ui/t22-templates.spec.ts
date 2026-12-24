@@ -362,7 +362,7 @@ test('bundled variable Sora: a bound Text-panel title stores ExtraBold and diffe
   await setViewState(page, { selection: [], playheadMs: 500 }); await shown(page, 15); await expect(runCanvas(page)).toBeVisible();
   const pixels = () => runCanvas(page).evaluate(async (canvas: HTMLCanvasElement) => {
     const bytes = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data; let ink = 0;
-    for (let n = 3; n < bytes.length; n += 4) if (bytes[n] > 0) ink++;
+    for (let n = 0; n < bytes.length; n += 4) if (bytes[n] + bytes[n + 1] + bytes[n + 2] > 0) ink++; // T31: not the opaque black backdrop (the title is not black)
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map(v => v.toString(16).padStart(2, '0')).join('');
     return { ink, hash, width: canvas.width, height: canvas.height };
   });

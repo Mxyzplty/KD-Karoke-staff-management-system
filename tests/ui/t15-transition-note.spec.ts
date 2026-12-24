@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// T15 stored transitions are "not rendered yet" until T11 (review NB5). Needs ffmpeg for the 4 s clip.
+// T15 stored transitions are rendered, so the stage never shows the "not rendered yet" note for one (review NB5). Needs ffmpeg for the 4 s clip.
 // Written-spec oracle: findings part 5 §55.2 (alignment table l.1041-1054: the window is [cut - floor(D x a), +D)) and results §11 decision 1
-// (Cutframe renders transitions in the preview, so until T11 the stage says so and captureFrame lists it in notRendered).
+// (Cutframe renders transitions in the preview, so captureFrame lists nothing in notRendered).
 // Timeline: clip a on V1 [0, 2 s), clip b on V1 [2 s, 4 s), one dissolve a -> b, D = 1000 ms, alignment 0.5: the window is [1500, 2500) ms.
-// The draws stay a hard cut (unit-tested in t15-model.test.ts); this spec checks the user-visible note and captureFrame's notRendered.
+// The draws per time are unit-tested in t15-model.test.ts; this spec checks the user-visible note, captureFrame's notRendered and the plan's draws.
 // T11 (C8 assertion-only edit): transitions render now. The note never shows, captureFrame has no notRendered inside the window,
 // and the frame plan draws the tagged pair there (outside it, one clip).
 import { test, expect, type Page } from '@playwright/test';

@@ -198,10 +198,10 @@ export function manageTrackGroup(doc: ProjectDocument, args: RecordData): { data
       const ids: string[] = args.trackIds ?? [];
       if (new Set(ids).size !== ids.length || ids.length < 2 || ids.some(t => !track(doc, t))) bad('Choose distinct member tracks');
       // Members leave to the group's position, then the new run (members + neighbours of the group) is regrouped in place.
-      const list = siblings(doc, id), at = list.findIndex(e => e.id === id), old = (g.children ?? []) as Entry[];
+      const list = siblings(doc, id), at = list.findIndex(e => e.id === id), old = (g.children ?? []) as Entry[], parent = parents(doc).get(id);
       list.splice(at, 1, ...old);
       g.children = [];
-      const run = adjacentRun(doc, ids);
+      const run = adjacentRun(doc, ids, parent);
       if (!run || run.list !== list) bad('Membership must be adjacent and cannot take tracks from another group');
       g.children = list.splice(run.from, run.to - run.from + 1, { type: 'group', id });
       return { data: groupSummary(doc, id), label };

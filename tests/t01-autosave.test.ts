@@ -200,6 +200,13 @@ it.each([[10, 0], [20, 15], [4, 2], [2, 1]])('rereads before large deletion %i�
 it('does not reread or checkpoint for a small deletion', async () => {
   const f = fixture(10), s = new AutosaveSession(f.port, 'p', f.stored()); s.update({ ...s.document, items: s.document.items.slice(0, 9) }); await s.flush(); expect(f.port.read).not.toHaveBeenCalled();
 });
+// T01 audit L8: just under each limit of the guard (autosave.ts drain): a drop of 4 (limit 5), and just over half left. "To 0"
+// has no case of its own: the last step down to 0 always leaves half or less. On the limit, above: 20→15, 4→2 and 2→1.
+it.each([[20, 16], [9, 5], [5, 3], [3, 2]])('T01 audit L8: does not reread or checkpoint just under the guard limits, %i→%i', async (before, after) => {
+  const f = fixture(before), checkpoint = vi.fn(async () => {}), s = new AutosaveSession(f.port, 'p', f.stored(), { beforeLargeDeletion: checkpoint });
+  s.update({ ...s.document, items: s.document.items.slice(0, after) }); await s.flush();
+  expect(s.state).toBe('saved'); expect(f.stored().items).toHaveLength(after); expect(f.port.read).not.toHaveBeenCalled(); expect(checkpoint).not.toHaveBeenCalled();
+});
 it('blocks an incompletely loaded empty document when storage still contains items', async () => {
   const f = fixture(5), s = new AutosaveSession(f.port, 'p', emptyDocument(), { fullyLoaded: false });
   s.update({ ...emptyDocument(), fps: 24 }); await s.flush(); expect(s.state).toBe('blocked'); expect(s.error).toMatchObject({ code: 'SAVE_PAUSED' }); expect(f.port.save).not.toHaveBeenCalled();

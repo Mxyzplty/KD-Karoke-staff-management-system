@@ -11,7 +11,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { clip, notices, openEditor, richDoc, skipTour } from './t02-support';
 import { itemById, liveDoc, undoEntries } from './t03-support';
 import { runCanvas } from './t15-support';
-import { capture, grayscale, imageDoc, maxAlpha, openImages, pngInPage, stagePixels, W, H } from './t10-failures-support';
+import { capture, grayscale, imageDoc, maxRgb, openImages, pngInPage, stagePixels, W, H } from './t10-failures-support';
 
 test.setTimeout(90_000);
 const TAINT_URL = 'http://taint.test/pattern.png';
@@ -85,7 +85,7 @@ test('CANVAS_TAINTED on the stage and in captureFrame: the effect item is not dr
   await expect(note).toHaveText(`Effects not drawn (CANVAS_TAINTED): ${TAINTED.message}`);
   await expect(runCanvas(page)).toHaveAttribute('data-frame', '0');
   await expect(runCanvas(page)).toHaveAttribute('data-exact', 'false');
-  expect(maxAlpha(await stagePixels(page)), 'the item is not drawn (and the stage canvas stays readable)').toBe(0);
+  expect(maxRgb(await stagePixels(page)), 'the item is not drawn, only the black backdrop (and the stage canvas stays readable)').toBe(0);
 
   const size = { width: Math.round(W * 0.35), height: Math.round(H * 0.35) };
   const flagged = await capture(page, { timestamps: [0.5] });

@@ -9,10 +9,16 @@
 //   - §53.4.5 quirk 2 for a caption: opacity once as well, tested below ("caption opacity once")
 // Quirk 3 (a 2-line text and brightness 1.01) and the four §53.6.3 checks are tested below, in export and in the preview.
 //   (the text-layout numbers of §53.7.6 are covered in tests/t15-text-layout.test.ts)
+// T31 (preview = export blend, Author 14 Nov 22:2x and 23:31) is tested at the end, on the real preview stage.
 import { test, expect, type Page } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { FRAME_LEVEL_TOLERANCE } from '../../parity/frame-tolerance';
+import { ffmpegAvailable } from '../media-fixtures';
 import { openEditor, skipTour } from './t02-support';
-import { videoDoc } from './t15-support';
+import { crop, openWithVideos, runCanvas, shown, videoDoc } from './t15-support';
 
 test.setTimeout(60_000);
 test.beforeEach(async ({ page }) => { await skipTour(page); await page.goto('/'); });
@@ -73,16 +79,16 @@ test.describe('§53.4.6 checks (findings part 5 l.295)', () => {
 test.describe('§53.6.3 checks (findings part 5 l.377)', () => {
   const colour = (rgb: number[]) => `rgb(${rgb.join(',')})`;
   const full = { positionX: 0, positionY: 0, width: 100, height: 100 };
-  test('a lone "multiply" video over nothing: export (black backdrop) is black, preview (clear backdrop) is unchanged', async ({ page }) => {
+  // Its preview half is T31's stage test 'acceptance 1' below (the preview now fills its bottom run black, as the export does).
+  test('a lone "multiply" video over nothing: export (black backdrop) is black', async ({ page }) => {
     const d = doc([{ id: 'v', details: { ...full, blendMode: 'multiply' } }], { width: 100, height: 100 });
     const rgb = [200, 100, 50];
-    const [exp] = await paint(page, d, [colour(rgb)], 'black', [[50, 50]]), [pre] = await paint(page, d, [colour(rgb)], 'clear', [[50, 50]]);
+    const [exp] = await paint(page, d, [colour(rgb)], 'black', [[50, 50]]);
     expect(near(exp, BLACK), `export pixel ${exp}`).toBe(true);
-    expect(near(pre, [...rgb, 255] as Px), `preview pixel ${pre}`).toBe(true);
   });
 
   for (const backdrop of ['black', 'clear'] as const) {
-    test(`a "screen" V2 video over a V1 video in the same run: ${backdrop === 'black' ? 'export' : 'preview'} screens them`, async ({ page }) => {
+    test(`a "screen" V2 video over a V1 video in the same run: ${backdrop === 'black' ? 'export (black backdrop)' : 'one run canvas (clear backdrop)'} screens them`, async ({ page }) => {
       const a = [100, 50, 200], b = [50, 100, 10], screen = a.map((v, k) => 255 - (255 - v) * (255 - b[k]) / 255);
       const d = doc([{ id: 'v1c', track: 'v1', details: full }, { id: 'v2c', track: 'v2', details: { ...full, blendMode: 'screen' } }], { width: 100, height: 100 });
       const [p] = await paint(page, d, [colour(a), colour(b)], backdrop, [[50, 50]]);
@@ -99,7 +105,7 @@ test.describe('§53.8.4 check: an empty region of the frame (findings part 5 l.5
     expect(near(drawn, [10, 200, 30, 255]), `drawn region ${drawn}`).toBe(true);
   });
 
-  test('the preview stage shows the stored background #ff0000 behind the clear canvas; a transparent background shows black', async ({ page }) => {
+  test('the preview stage CSS shows the stored background #ff0000; a transparent background shows black', async ({ page }) => {
     const base = doc([{ id: 'v', details: { positionX: 0, positionY: 0, width: 50, height: 100 } }], { width: 100, height: 100 });
     await openEditor(page, { ...base, background: { type: 'color', value: '#ff0000' } }, 'T15 stage red');
     const stage = page.locator('.stage');
@@ -111,9 +117,11 @@ test.describe('§53.8.4 check: an empty region of the frame (findings part 5 l.5
 });
 
 // ---- T30, the G-19 follow-up checks. Export = one composite(..., 'black') of every draw of the real framePlan. Preview = one
-// composite(..., 'clear') per preview run (render/model.ts previewRuns), the run canvases stacked in run order over the stage
-// background, as editor/preview-stage.tsx draws them. A text, shape or caption draw takes no source and a layout takes { cells };
-// the fonts are loaded as the export does (text/fonts.ts loadTextFonts, captions/fonts.ts loadCaptionFonts) before the plan is drawn.
+// composite per preview run (render/model.ts previewRuns), the run canvases stacked in run order over the stage background, as
+// editor/preview-stage.tsx draws them after T31: the bottom run fills 'black' as the export does, the higher runs 'clear' (T31
+// Build 1). The stage itself is checked by the T31 tests at the end. A text, shape or caption draw takes no source and a layout
+// takes { cells }; the fonts are loaded as the export does (text/fonts.ts loadTextFonts, captions/fonts.ts loadCaptionFonts)
+// before the plan is drawn.
 type Src = string | null | { cells: (string | null)[] };
 type Shot = { w: number; exp: Uint8Array; pre: Uint8Array };
 const frames = async (page: Page, document: { size: { width: number; height: number } }, sources: Src[], backdrop: 'black' | 'clear' = 'black'): Promise<Shot> => {
@@ -140,9 +148,9 @@ const frames = async (page: Page, document: { size: { width: number; height: num
     composite(ectx, all.draws, sourcesOf(all.draws), size, backdrop);
     const stage = new OffscreenCanvas(width, height), sctx = stage.getContext('2d')!;
     sctx.fillStyle = String(stageBackground(document).background); sctx.fillRect(0, 0, width, height);
-    for (const run of previewRuns(document) as { trackIds: string[] }[]) {
+    for (const [k, run] of (previewRuns(document) as { trackIds: string[] }[]).entries()) {
       const plan = framePlan(document, 0, size, run.trackIds), canvas = new OffscreenCanvas(width, height);
-      composite(canvas.getContext('2d')!, plan.draws, sourcesOf(plan.draws), size, 'clear');
+      composite(canvas.getContext('2d')!, plan.draws, sourcesOf(plan.draws), size, k === 0 ? 'black' : 'clear');
       sctx.drawImage(canvas, 0, 0);
     }
     return { exp: read(ectx), pre: read(sctx) };
@@ -273,5 +281,159 @@ test.describe('§53.6.3 checks 2-4 and the multiply checks for image, motion gra
     const layout = entry('lay', 'layout', 'o1', { details: { layoutType: 'split-horizontal', cells: [cell], gap: 0, borderRadius: 0, ...patch, blendMode: 'multiply' } });
     const doc = bare([['v1', 'video'], ['o1', 'overlay']], [video('v1c', 'v1', full), layout], size);
     blended(await frames(page, doc, [GREY, { cells: [ORANGE] }]), POINTS, MULTIPLIED);
+  });
+});
+
+// ---- T31: preview = export blend for every item type. These read the REAL preview stage: the paused run canvases stacked in run
+// order over the .stage background (style.css lays every canvas.run over the whole stage), against one composite(..., 'black') of
+// every draw with the same pictures (render/sources.ts picture, as the paused stage loads them), so only the preview's fill and
+// runs are under test, not the decode. "Before" is d723146's preview rule computed here with the same pictures: a canvas track is
+// a video-kind track or a track holding a motionGraphic, shape, text or layout item, any other track with items ends the run,
+// every run composites 'clear', and a caption track is not drawn. The solid-colour clips come from ffmpeg.
+const solidClip = (hex: string, seconds: number) => {
+  const dir = path.join(tmpdir(), 'cutframe-t15-media'); mkdirSync(dir, { recursive: true });
+  const out = path.join(dir, `solid-${hex}-64x64-${seconds}s.mp4`);
+  if (!existsSync(out)) {
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x${hex}:s=64x64:r=30:d=${seconds}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p', out]);
+    expect(r.status, `ffmpeg: ${r.stderr?.toString().slice(-300)}`).toBe(0);
+  }
+  return out;
+};
+type StageShot = { w: number; exp: Uint8Array; stage: Uint8Array; before: Uint8Array; ref: Uint8Array | null };
+/** The stacked stage, the export and d723146's preview of the open project at t = 0; `ref` = the draws of `refTracks` alone. */
+const stageShot = async (page: Page, refTracks?: string[]): Promise<StageShot> => {
+  const r = await page.evaluate(async refTracks => {
+    const m = '/src/render/model.ts', c = '/src/render/compositor.ts', so = '/src/render/sources.ts', db = '/src/store/database.ts', e = '/src/editor.tsx', f = '/src/text/fonts.ts', cf = '/src/captions/fonts.ts';
+    const { framePlan, drawTracks } = await import(m), { composite } = await import(c), { picture } = await import(so), { projectStore } = await import(db), { activeSession } = await import(e);
+    const { loadTextFonts } = await import(f), { loadCaptionFonts } = await import(cf);
+    const doc = activeSession.document, { width, height } = doc.size, size = { width, height };
+    await loadTextFonts(doc);
+    await loadCaptionFonts(doc);
+    type Item = { trackId: string; type: string; metadata?: { assetId?: string } };
+    const assets = new Map((await projectStore.library()).assets.map((a: { id: string }) => [a.id, a]));
+    const pictures = (draws: { item: Item }[]) => Promise.all(draws.map(d => picture(projectStore, d, assets.get(String(d.item.metadata?.assetId)), 'preview', (id: string) => assets.get(id))));
+    const layer = async (trackIds: string[] | undefined, fill: 'black' | 'clear') => {
+      const plan = framePlan(doc, 0, size, trackIds), oc = new OffscreenCanvas(width, height);
+      composite(oc.getContext('2d')!, plan.draws, await pictures(plan.draws), size, fill);
+      return oc;
+    };
+    const bg = getComputedStyle(document.querySelector('.stage')!).backgroundColor;
+    const stack = (canvases: (HTMLCanvasElement | OffscreenCanvas)[]) => {
+      const oc = new OffscreenCanvas(width, height), ctx = oc.getContext('2d')!;
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, width, height);
+      for (const cv of canvases) ctx.drawImage(cv, 0, 0, width, height);
+      return oc;
+    };
+    const read = (oc: OffscreenCanvas) => {
+      const data = oc.getContext('2d')!.getImageData(0, 0, width, height).data;
+      let bin = '';
+      for (let i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode(...data.subarray(i, i + 0x8000));
+      return btoa(bin);
+    };
+    const old: string[][] = [];
+    let run: string[] | null = null;
+    for (const id of drawTracks(doc) as string[]) {
+      const items = (doc.items as Item[]).filter(i => i.trackId === id);
+      if (!items.length) continue;
+      if (doc.tracks.find((t: { id: string }) => t.id === id)?.kind === 'video' || items.some(i => ['motionGraphic', 'shape', 'text', 'layout'].includes(i.type))) { if (!run) old.push(run = []); run.push(id); }
+      else run = null;
+    }
+    const ref = refTracks ? await layer(refTracks, 'clear') : null;
+    return {
+      w: width as number, exp: read(await layer(undefined, 'black')), stage: read(stack([...document.querySelectorAll<HTMLCanvasElement>('canvas.run')])),
+      before: read(stack(await Promise.all(old.map(ids => layer(ids, 'clear'))))), ref: ref && read(ref),
+    };
+  }, refTracks);
+  const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, 'base64'));
+  return { w: r.w, exp: bytes(r.exp), stage: bytes(r.stage), before: bytes(r.before), ref: r.ref ? bytes(r.ref) : null };
+};
+const readings = (s: StageShot, points: [number, number][]) => points.map(([x, y]) => ({ at: [x, y], before: at(s.before, s.w, x, y), after: at(s.stage, s.w, x, y), export: at(s.exp, s.w, x, y) }));
+/** Polls until the stage equals the export (±1) at every point (the paused frame repaints when a source or a font lands); records
+ *  the before (d723146 rule) and after (the stage) numbers. A failure message carries the last readings. */
+const stageEqualsExport = async (page: Page, points: [number, number][], label: string) => {
+  let last: StageShot | undefined;
+  await expect.poll(async () => {
+    last = await stageShot(page);
+    const rows = readings(last, points);
+    return rows.every(q => near(q.after, q.export)) ? 'stage = export' : JSON.stringify(rows);
+  }, { message: `${label}: the preview stage equals the export (±1)`, timeout: 20_000 }).toBe('stage = export');
+  const rows = readings(last!, points);
+  console.log(`T31 ${label}: ${JSON.stringify(rows)}`);
+  test.info().annotations.push({ type: 'measured', description: `${label}: ${JSON.stringify(rows)}` });
+  return rows;
+};
+
+test.describe('T31: the preview stage blends as the export does (bottom run filled black, captions in the runs, no split)', () => {
+  test.skip(!ffmpegAvailable(), 'ffmpeg makes the solid-colour clips');
+  test.describe.configure({ timeout: 120_000 });
+  const size = { width: 100, height: 100 }, full = box(0, 0, 100, 100), patch = box(25, 25, 50, 50);
+  const GREY = '808080', ORANGE = 'FF8000';
+  const vid = (id: string, trackId: string, b: Record<string, unknown>, ms: number, details: Record<string, unknown> = {}) =>
+    entry(id, 'video', trackId, { display: { from: 0, to: ms }, trim: { from: 0, to: ms }, sourceDuration: ms, details: { name: id, ...b, ...details } });
+  const caption = (id: string, trackId: string, text: string, F: number, color: string, b: Record<string, unknown>, ms: number, details: Record<string, unknown> = {}) => entry(id, 'caption', trackId, {
+    display: { from: 0, to: ms }, trim: { from: 0, to: ms }, metadata: { captionMode: 'detached' },
+    details: { text, words: [{ text, startMs: 0, endMs: ms, sourceStartMs: 0, sourceEndMs: ms }], fontFamily: 'Roboto-Bold', fontFamilyDisplay: 'Roboto', renderMode: 'default', renderConfig: {}, ...details },
+    properties: { fontSize: p(F), fontWeight: p('700'), color: p(color), backgroundColor: p('transparent'), borderWidth: p(0), textAlign: p('center'), scale: p(1), rotation: p(0), ...b, opacity: p(1) },
+  });
+  const project = (tracks: [string, string][], items: unknown[], frame: Size, ms: number) => ({ ...bare(tracks, items, frame), duration: ms });
+  /** Opens the project with one solid ffmpeg clip per video item ({itemId: hex}), waits for every asset to be ready (a failed clip
+   *  would compare the grey failed picture with itself) and for the paused frame 0 to be painted exactly (an unpainted, transparent
+   *  run over the black .stage would read as the export's black). */
+  const openStage = async (page: Page, document: unknown, clips: Record<string, string>, seconds: number, title: string) => {
+    await openWithVideos(page, document, Object.fromEntries(Object.entries(clips).map(([id, hex]) => [id, { path: solidClip(hex, seconds) }])), title);
+    await expect.poll(() => page.evaluate(async () => { const s = '/src/store/database.ts'; const { projectStore } = await import(s); return (await projectStore.library()).assets.every((a: { processing_status?: string }) => a.processing_status === 'ready'); }), { timeout: 60_000 }).toBe(true);
+    await expect(runCanvas(page)).toBeVisible();
+    await shown(page, 0);
+  };
+  // A caption track between two canvas tracks: mid-grey V1 below, a "multiply" orange patch on V2 above it (d723146 splits here).
+  const splitDoc = (grey: Record<string, unknown>, ms: number) => project([['v1', 'video'], ['c1', 'caption'], ['v2', 'video']],
+    [vid('low', 'v1', grey, ms), caption('cap', 'c1', 'x', 12, '#FFFFFF', pbox(0, 85, 100, 15), ms), vid('top', 'v2', patch, ms, { blendMode: 'multiply' })], size, ms);
+
+  test('acceptance 1 (§53.6.3 check 1): a lone "multiply" video (200, 100, 50) over nothing reads (0, 0, 0) on the stage, equal to the export', async ({ page }) => {
+    await openStage(page, project([['v1', 'video']], [vid('v', 'v1', full, 1000, { blendMode: 'multiply' })], size, 1000), { v: 'C86432' }, 1, 'T31 lone multiply');
+    const [q] = await stageEqualsExport(page, [[50, 50]], 'acceptance 1, a lone multiply video at (50, 50)');
+    expect(near(q.after, BLACK), `stage pixel ${q.after}`).toBe(true);
+    expect(near(q.export, BLACK), `export pixel ${q.export}`).toBe(true);
+  });
+
+  test('acceptance 2: a "multiply" caption over a mid-grey video reads the same on the stage and in the export, on and off the glyph', async ({ page }) => {
+    const frame = { width: 320, height: 320 };
+    const document = project([['v1', 'video'], ['c1', 'caption']], [vid('low', 'v1', box(0, 0, 320, 320), 1000), caption('cap', 'c1', 'H', 200, '#FF8000', pbox(0, 0, 320, 320), 1000, { blendMode: 'multiply' })], frame, 1000);
+    await openStage(page, document, { low: GREY }, 1, 'T31 caption multiply');
+    // The points come from a reference render of the caption alone (no blend, clear backdrop): a glyph pixel with a whole opaque
+    // disc of radius 2 around it, and an off-glyph pixel with a whole empty disc of radius 3. Never from the result under test.
+    const ref = (await stageShot(page, ['c1'])).ref!;
+    const glyph = interior(ref, 320, q => q[3] === 255, 2)[0], off = interior(ref, 320, q => q[3] === 0, 3)[0];
+    expect([glyph, off].every(Boolean), 'a glyph and an off-glyph pixel in the reference render').toBe(true);
+    const [g, o] = await stageEqualsExport(page, [glyph, off], 'acceptance 2, multiply caption: glyph, off-glyph');
+    expect(near(g.export, o.export), `the caption is drawn in the export: glyph ${g.export}, off-glyph ${o.export}`).toBe(false);
+  });
+
+  test('acceptance 3: no split: a "multiply" item above a caption track blends with the mid-grey video below it; before and after recorded', async ({ page }) => {
+    await openStage(page, splitDoc(full, 1000), { low: GREY, top: ORANGE }, 1, 'T31 no split');
+    const [inside, outside] = await stageEqualsExport(page, [[50, 50], [5, 5]], 'acceptance 3, multiply over a caption track: inside, outside the patch');
+    expect(near(inside.before, inside.export), `d723146's split preview did not blend: before ${inside.before}, export ${inside.export}`).toBe(false);
+    expect(near(outside.after, outside.export), 'outside the patch').toBe(true);
+  });
+
+  test('acceptance 6: paused and playing, the stage has one run holding every track, filled black where nothing is drawn', async ({ page }) => {
+    // Grey on the left half only, so (90, 50) is empty: the bottom-run fill shows there. The stored background is #ff0000: the run
+    // fills black as the export does, while the .stage CSS keeps the stored colour (Build 1's documented difference).
+    await openStage(page, { ...splitDoc(box(0, 0, 50, 100), 6000), background: { type: 'color', value: '#ff0000' } }, { low: GREY, top: ORANGE }, 6, 'T31 runs');
+    await expect(page.locator('.stage')).toHaveCSS('background-color', 'rgb(255, 0, 0)');
+    const runs = () => page.$$eval('canvas.run', els => els.map(e => (e as HTMLCanvasElement).dataset.tracks));
+    await expect.poll(runs, { message: 'paused: one run, bottom first', timeout: 20_000 }).toEqual(['v1 c1 v2']);
+    await expect.poll(async () => { const d = await crop(page, 90, 50, 1, 1); return near([d[0], d[1], d[2], d[3]], BLACK) ? 'black' : `${[...d]}`; }, { message: 'paused: the empty region is opaque black', timeout: 20_000 }).toBe('black');
+    await expect(runCanvas(page)).toHaveAttribute('data-exact', 'true');
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    // Playing: playback paints the run canvases (data-exact 'false' with a frame past 0, at the reduced canvas size); the empty
+    // region is read at 90 %, 50 %.
+    await expect.poll(() => page.$$eval('canvas.run', els => els.map(e => {
+      const c = e as HTMLCanvasElement, d = c.getContext('2d')!.getImageData(Math.floor(c.width * 0.9), Math.floor(c.height / 2), 1, 1).data;
+      return { tracks: c.dataset.tracks, painted: c.dataset.exact === 'false' && Number(c.dataset.frame) > 0, fill: [...d].every((v, k) => Math.abs(v - [0, 0, 0, 255][k]) <= 1) };
+    })), { message: 'playing: one run with every track, painted by playback, filled black', timeout: 4000 }).toEqual([{ tracks: 'v1 c1 v2', painted: true, fill: true }]);
+    const pause = page.getByRole('button', { name: 'Pause', exact: true });
+    if (await pause.isVisible()) await pause.click();
   });
 });

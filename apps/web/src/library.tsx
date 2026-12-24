@@ -87,8 +87,10 @@ export function LibraryBrowser({ picker = false, selected: supplied, onSelected 
   const duplicates = useDuplicateChoice(), relinkPick = useFilePick();
   async function refresh() { try { setMissing(new Set(await scanMissing(projectStore))); setData(await projectStore.library()); setFailed(false); } catch (e) { setFailed(true); reportError(e); } finally { setLoading(false); } }
   useEffect(() => { void refresh(); }, []);
-  // Preparation runs in the background: refresh while anything is still uploading or processing.
-  const working = data.assets.some(a => a.processing_status === 'uploading' || a.processing_status === 'processing');
+  // Preparation runs in the background: refresh while anything is still uploading or processing, or a retry runs here
+  // (T14 audit F-11 follow-up: the loaded list still says failed when it starts).
+  const [retrying, setRetrying] = useState(0);
+  const working = retrying > 0 || data.assets.some(a => a.processing_status === 'uploading' || a.processing_status === 'processing');
   useEffect(() => { if (!working) return; const t = setTimeout(() => void refresh(), 1500); return () => clearTimeout(t); }, [data, working]);
   async function relink(asset: Asset) {
     const picked = await relinkPick.pick(); if (!picked) return;
@@ -98,7 +100,11 @@ export function LibraryBrowser({ picker = false, selected: supplied, onSelected 
     // T14 audit F-11: prepared again unless it is ready.
     if (restored && restored.processing_status !== 'ready') await retry(restored);
   }
-  async function retry(asset: Asset) { await prepareAsset(projectStore, asset.id, { manual: true }).catch(reportError); await refresh(); }
+  async function retry(asset: Asset) {
+    setRetrying(n => n + 1);
+    await prepareAsset(projectStore, asset.id, { manual: true }).catch(reportError);
+    setRetrying(n => n - 1); await refresh();
+  }
   useEffect(() => { const close = () => setMenu(undefined); window.addEventListener('click', close); return () => window.removeEventListener('click', close); }, []);
   const assets = queryAssets(data.assets, { folderId, type, sort, direction, ...filters });
   const folders = data.folders.filter(f => f.parentId === folderId).sort((a, b) => a.name.localeCompare(b.name));

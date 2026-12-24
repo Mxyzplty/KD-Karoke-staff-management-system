@@ -9,6 +9,7 @@
 // browser has WebGL2 and every source is a local blob.
 import { describe, expect, it } from 'vitest';
 import { classifyExportError, EXPORT_FAILURES, ExportError } from '../apps/web/src/export/errors';
+import { FAILURE_TABLE, OUR_CLASSES } from './t16a-failure-table';
 
 const err = (message: string, name = 'Error', code?: string) => Object.assign(new Error(message), { name, ...(code ? { code } : {}) });
 const of = (e: unknown) => classifyExportError(e).code;
@@ -165,6 +166,18 @@ describe('T16a failure table shape', () => {
       'CLIENT_DISCONNECTED', 'CANVAS_TAINTED', 'CONTAINER_CODEC_MISMATCH', 'ASSETS_STILL_UPLOADING', 'PROXY_TIMEOUT', 'TIMEOUT', 'OOM', 'AUDIO_FAILED', 'ENCODE_ERROR',
       'DECODE_ERROR', 'UNSUPPORTED_INPUT', 'CODEC_RECLAIMED', 'WEBGL_UNSUPPORTED', 'WORKSPACE_FILE_MISSING', 'STORAGE_QUOTA', 'OUTPUT_STREAM_FAILED', 'NETWORK', 'UPLOAD_FAILED', 'CLIENT_BUG'];
     for (const c of want) expect(EXPORT_FAILURES.map(r => r.code), c).toContain(c);
+  });
+  it('every §12 class has the category and kind of the hand-copied table (UNKNOWN through classifyExportError)', () => {
+    for (const [code, want] of Object.entries(FAILURE_TABLE)) {
+      const got = code === 'UNKNOWN' ? classifyExportError(err('something odd')) : EXPORT_FAILURES.find(r => r.code === code);
+      expect(got, code).toMatchObject({ code, ...want });
+    }
+  });
+  it('each of our seven classes has the category and kind of the hand-copied table (error codes §12, l.315)', () => {
+    for (const [code, want] of Object.entries(OUR_CLASSES)) expect(EXPORT_FAILURES.find(r => r.code === code), code).toMatchObject({ code, ...want });
+  });
+  it('every class in EXPORT_FAILURES is in exactly one of the two hand-copied tables', () => {
+    for (const { code } of EXPORT_FAILURES) expect([FAILURE_TABLE, OUR_CLASSES].filter(t => code in t), code).toHaveLength(1);
   });
   it('an ExportError carries its class category and kind, and the specific text as detail; an unknown code becomes UNKNOWN\'s class', () => {
     const e = new ExportError('MISSING_LOCAL_FILES', 'a.mp4 gone', { x: 1 });

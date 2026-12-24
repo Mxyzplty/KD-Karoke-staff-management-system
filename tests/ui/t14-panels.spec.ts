@@ -173,6 +173,41 @@ test('F-11: relinking a ready asset starts no new preparation', async ({ page })
   await page.waitForTimeout(1500); // a new attempt replaces the preparations row's attemptId as soon as it is claimed
   expect(await assetState(page)).toEqual({ ...before, status: 'ready', code: null, phase: 'finished' });
 });
+// T14 audit F-11 follow-up: while an asset is prepared again, its tile says so. The held state is read from the page, never the database.
+/** Holds the next read of an original until `releaseRead`: a new attempt stops there, already recorded as processing. */
+const holdNextRead = (page: Page) => page.evaluate(async () => {
+  const p = '/src/store/database.ts'; const { projectStore } = await import(p); const media = projectStore.media, read = media.read, hold = (window as any).__hold = { reached: false, release: () => {} };
+  const released = new Promise<void>(resolve => { hold.release = resolve; });
+  media.read = async (id: string) => { media.read = read; hold.reached = true; await released; return media.read(id); };
+});
+const releaseRead = (page: Page) => page.evaluate(() => (window as any).__hold.release());
+async function processingWhileHeldThenReady(page: Page) {
+  await expect.poll(() => page.evaluate(() => (window as any).__hold.reached), { timeout: 15_000 }).toBe(true);
+  await expect(page.locator('.badge.status')).toHaveText('Processing', { timeout: 10_000 });
+  await expect(page.getByRole('button', { name: 'Retry undated.mp4' })).toHaveCount(0);
+  await releaseRead(page);
+  await expect(page.locator('.badge.status')).toHaveCount(0, { timeout: 30_000 });
+  expect(await assetState(page)).toMatchObject({ status: 'ready', code: null, phase: 'finished' });
+}
+test('F-11 follow-up: Retry shows "Processing" and no Retry button while the asset is prepared again', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/assets'); await page.getByLabel('Upload media').setInputFiles(media('undated.mp4'));
+  await expect.poll(() => assetState(page), { timeout: 60_000 }).toMatchObject({ status: 'ready', code: null, phase: 'finished' });
+  const outcome = await page.evaluate(async () => { const p = '/src/store/database.ts', m = '/src/media/prepare.ts'; const { projectStore } = await import(p), { prepareAsset } = await import(m); const [a] = (await projectStore.library()).assets; return prepareAsset(projectStore, a.id, { manual: true, steps: { probe: async () => { throw Object.assign(new Error('test failure'), { code: 'DECODE_ERROR' }); } } }); });
+  expect(outcome).toBe('failed');
+  await page.getByRole('tab', { name: 'Templates', exact: true }).click(); await page.getByRole('tab', { name: 'Assets', exact: true }).click();
+  await expect(page.locator('.badge.status')).toContainText('Failed');
+  await holdNextRead(page); await page.getByRole('button', { name: 'Retry undated.mp4' }).click();
+  await processingWhileHeldThenReady(page);
+});
+test('F-11 follow-up: Relink shows "Processing" and no Retry button while the asset is prepared again', async ({ page }) => {
+  test.setTimeout(120_000);
+  await readyThenOriginalGone(page);
+  const outcome = await page.evaluate(async () => { const p = '/src/store/database.ts', m = '/src/media/prepare.ts'; const { projectStore } = await import(p), { prepareAsset } = await import(m); const [a] = (await projectStore.library()).assets; return prepareAsset(projectStore, a.id, { manual: true }); });
+  expect(outcome).toBe('failed');
+  await holdNextRead(page); await relinkUndated(page);
+  await processingWhileHeldThenReady(page);
+});
 test('references: the same file twice is reused by hash (also after delete); "N saved" chip in the wizard; attach at Create; no-provider analysis state', async ({ page }) => {
   const id = await openProject(page); await page.getByRole('tab', { name: 'Reference', exact: true }).click();
   const input = page.getByLabel('Upload a reference video');

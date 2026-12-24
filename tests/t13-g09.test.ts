@@ -13,8 +13,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { renderAudio } from '../apps/web/src/audio/stage';
 import { readWav, runG09, wavBytes } from '../parity/g09';
-import { noise, rms, db } from './t13-support';
+import { kf, mkClip, mkDoc, mkTrack, noise, pcmSource, rms, db, volume } from './t13-support';
 import { decodeMedia } from '../parity/g09';
 import { haveFfmpeg } from './t13-support';
 
@@ -243,7 +244,16 @@ describe('readWav / wavBytes (the WAV reader of the G-09 replay)', () => {
 });
 
 describe('G-09 expected figures that need Xapp\'s fixture layout', () => {
-  it.todo('ten easeInOut bursts (−37.25 / −11.62 / −5.80 / −2.35 / −0.10 / −2.37 / −5.45 / −10.28 / −20.91 / −20.91 dB): SKIPPED — §10 gives the curve (0 → 1 → 0.3, easeInOut) but not the keyframe times or the burst times, so the layout cannot be rebuilt without inventing it; the parity ramp law itself is covered in tests/t13-curve-gain.test.ts');
+  // Layout: Xapp reference compares and facts (C).md:1232 (keyframes 0 → 1 → 0.3 at 0, 4 and 8 s on the first S2 clip, a burst on each whole second 0 to 9,
+  // window 0.01 to 0.09 s after each). The source is synthetic: S2's burst train (100 ms of 1 kHz each second, as in t13-speed.test.ts). Levels: §10's measured ones, re the source burst.
+  it('ten easeInOut bursts (0 → 1 → 0.3) in parity mode: −37.25 / −11.62 / −5.80 / −2.35 / −0.10 / −2.37 / −5.45 / −10.28 / −20.91 / −20.91 dB, each ±0.1 dB', async () => {
+    const pcm = Float32Array.from({ length: 10 * RATE }, (_, n) => (n % RATE < 4800 ? 0.78 * Math.sin(2 * Math.PI * 1000 * n / RATE) : 0));
+    const doc = mkDoc([mkTrack('a')], [mkClip('s2', 'a', 0, 10_000, { sourceDuration: 10_000, properties: volume(1, [kf(0, 0, 'easeInOut'), kf(4000, 1, 'easeInOut'), kf(8000, 0.3, 'easeInOut')]) })]);
+    const { channels } = await renderAudio({ doc, fromMs: 0, toMs: 10_000, source: pcmSource({ s2: [pcm] }), mode: 'parity' });
+    for (const ch of channels) [-37.25, -11.62, -5.80, -2.35, -0.10, -2.37, -5.45, -10.28, -20.91, -20.91].forEach((expected, k) => {
+      const a = k * RATE + 480, b = k * RATE + 4320, level = db(rms(ch, a, b) / rms(pcm, a, b)); expect(Math.abs(level - expected), `burst ${k + 1}: ${level} dB`).toBeLessThanOrEqual(0.1);
+    });
+  });
 });
 
 // Landed audit T13, F3 (red-first): the runner's non-WAV path (parity/g09.ts:65, `maxBuffer: 1 << 31` is negative and Node refuses it) and the

@@ -38,7 +38,9 @@ function cli(s: Setup & { dir: string }, golden: string) {
   const r = spawnSync(process.execPath, [TSX, ...args], { encoding: 'utf8', maxBuffer: 1 << 26, timeout: RUN_MS, cwd: REPO });
   test.info().annotations.push({ type: 'cli', description: `exit ${r.status}; stderr ${(r.stderr ?? '').slice(-2000)}` });
   expect([0, 1, 2], `${golden} --export: exit ${r.status} (${r.error ?? ''}) ${r.stderr}`).toContain(r.status);
-  return JSON.parse(r.stdout) as Record<string, any>;
+  const report = JSON.parse(r.stdout) as Record<string, any>;
+  expect(r.status, `${golden} --export: the exit code of '${report.status}'`).toBe(({ passed: 0, failed: 1, uncompared: 2 } as Record<string, number>)[report.status]);
+  return report;
 }
 /** The real export ran for every cluster of stored frames: each range has its file and no error. */
 function exported(ex: Record<string, any>) {
@@ -58,6 +60,7 @@ test('G-03 --export: the real export runs under weightFace "keep" (route proof),
   expect(ex.parity).toMatchObject({ weightFace: 'keep', fontChain: 'bundled' });
   expect(ex.parity.served).toBeGreaterThanOrEqual(1);
   expect(ex.parity.replaced).toStrictEqual(Array(ex.parity.served).fill(1));
+  expect(ex.parity.bundled, "fontChain 'bundled' in each body").toStrictEqual(Array(ex.parity.served).fill(1));
   expect(ex.uncompared ?? '').not.toMatch(/parity-switches route proof failed/);
   exported(ex);
   expect(ex.media).toMatchObject([viaMedia(s, 'S4')]);
@@ -70,12 +73,12 @@ test('G-03 --export: the real export runs under weightFace "keep" (route proof),
   expect(latin.length).toBe(stored.latin.length);
   for (const row of latin) { expect(typeof row.ssim, row.file).toBe('number'); expect(row.ssim).toBeGreaterThanOrEqual(-1); expect(row.ssim).toBeLessThanOrEqual(1); }
   expect(ex.a15).toMatchObject({ frames: stored.latin.length, excluded: stored.emoji.length + stored.cjk.length });
-  // CJK: with Noto Sans SC in the store, the page fetched it through T05's routes; without it, T05's notice and nothing scored.
+  // CJK: with Noto Sans SC in the store, the page fetched it through T05's routes and loaded it; without it, T05's notice and nothing scored.
   if (skipped) {
     expect(ex.skipped.cjk).toMatchObject({ frames: stored.cjk.length, notice: expect.stringMatching(/^The CJK font \(Noto Sans SC\) is not in \$CUTFRAME_FIXTURES\/fonts, so the CJK render check is skipped/) });
-    expect(ex.fontsServed).toStrictEqual({ cjk: 0 });
+    expect(ex.fontsServed).toStrictEqual({ cjk: 0, loaded: false });
     expect(['uncompared', 'failed']).toContain(ex.status);
-  } else expect(ex.fontsServed.cjk, 'Noto Sans SC served from the store').toBeGreaterThanOrEqual(1);
+  } else { expect(ex.fontsServed.cjk, 'Noto Sans SC served from the store').toBeGreaterThanOrEqual(1); expect(ex.fontsServed.loaded, 'Noto Sans SC loaded in the export page').toBe(true); }
   test.info().annotations.push({ type: 'G-03 export (wiring only, no verdict)', description: JSON.stringify({ status: ex.status, diffs: ex.diffs.length, a15: ex.a15, parity: ex.parity, cjk: skipped ? 'skipped' : ex.fontsServed }) });
 });
 

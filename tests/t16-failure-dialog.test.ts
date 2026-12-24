@@ -51,9 +51,9 @@ const rows = [...EXPORT_FAILURES.filter(r => !NO_DIALOG.includes(r.code) && !NOT
   { code: 'UNKNOWN', kind: 'our_bug', text: 'detail of UNKNOWN' }]; // lane A: UNKNOWN shows the original error text
 
 describe('every code but a cancel, a supersede or a still-uploading clip opens the dialog (EC §12, D26, lane A)', () => {
-  it('the walk covers the whole table: 28 codes + the 5 T05 font codes, plus UNKNOWN, minus the 2 without a dialog and the notice', () => {
-    expect(EXPORT_FAILURES.filter(r => !r.code.startsWith('FONT_'))).toHaveLength(28); // 27 §12 codes + INVALID_RANGE (D26, lane C 15 Nov); + UNKNOWN
-    expect(rows).toHaveLength(33 - 2 - 1 + 1);
+  it('the walk covers the whole table: 29 codes + the 5 T05 font codes, plus UNKNOWN, minus the 2 without a dialog and the notice', () => {
+    expect(EXPORT_FAILURES.filter(r => !r.code.startsWith('FONT_'))).toHaveLength(29); // 27 §12 codes + INVALID_RANGE (D26, lane C 15 Nov) + DECODER_LOAD_FAILED (D26); + UNKNOWN
+    expect(rows).toHaveLength(34 - 2 - 1 + 1);
   });
   it.each(rows)('$code ($kind): title, §12 text, no code shown, no "Try again", no "Save to a file" without a picker', async row => {
     trackExport('T', () => undefined).start(`r-${row.code}`);

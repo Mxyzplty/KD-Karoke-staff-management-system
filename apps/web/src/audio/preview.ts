@@ -137,8 +137,9 @@ export class PreviewAudio {
     if (offset >= c.buffer.duration) { this.hooks.late?.(); return; }
     if (offset > lead + 1e-6) this.hooks.late?.();
     if (at < now + renderAhead(this.ctx)) this.hooks.risky?.(); // the audio thread may have passed `at` (diagnostic only)
-    const node = this.ctx.createBufferSource();
-    node.buffer = c.buffer; node.connect(this.ctx.destination); node.start(at, offset);
+    let node: AudioBufferSourceNode | null = null;
+    try { node = this.ctx.createBufferSource(); node.buffer = c.buffer; node.connect(this.ctx.destination); node.start(at, offset); }
+    catch { node?.disconnect(); c.buffer = null; this.hooks.failed?.(); return; } // this chunk is silent
     c.node = node;
   }
   /** Drops the chunks not yet started (an edit): they render again from the live document. */

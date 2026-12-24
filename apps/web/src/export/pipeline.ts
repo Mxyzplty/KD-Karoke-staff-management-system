@@ -8,7 +8,7 @@
 // Any failure stops the run, closes everything it opened and is thrown for the caller to classify (errors.ts).
 // T16 W10: an encoder the browser reclaimed fails as CODEC_RECLAIMED, not ENCODE_ERROR; a frame drawn on WebGPU is held one
 // task and drawn once more when a device loss was reported meanwhile (T16a n. O10, capture.ts's rule), never written blank.
-import { AudioSample, AudioSampleSource, EncodedPacket, EncodedVideoPacketSource, Mp4OutputFormat, Output } from 'mediabunny';
+import { AudioSample, AudioSampleSource, EncodedAudioPacketSource, EncodedPacket, EncodedVideoPacketSource, Mp4OutputFormat, Output } from 'mediabunny';
 import type { ProjectStore } from '../store/database';
 import type { Asset, ProjectDocument, RecordData } from '../store/model';
 import { resolveSource } from '../media/resolver';
@@ -31,11 +31,12 @@ import { ExportDecoders, exportFaults, isReclaimed, PREFETCH_S } from './decoder
 import type { DecoderStats } from './decoders';
 import { ExportError } from './errors';
 import { BT709, rgbaToI420 } from './i420';
-import { outputSize, precheck, prepare } from './prep';
+import { exportedItems, outputSize, precheck, prepare } from './prep';
 import { primedEncoder } from './prime';
 import type { Range, Resolution } from './prep';
 import { AUDIO, audioSupported, DEFAULT_BITRATE } from './probe';
 import { remuxCandidate, remuxTracks } from './remux';
+import { AAC_FLUSH_SAMPLES, AAC_FRAME, encodeShortAac, isShortAac } from './short-aac';
 import { estimateBytes, openSink, removeExportFile } from './sinks';
 import type { Sink, SinkKind, SinkOptions, SinkResult, WritableHandle } from './sinks';
 import { negotiateContainerAudio, negotiateOutput, outputFormat, typedBlob } from './webm';
@@ -111,8 +112,9 @@ export function stageRange(baseMs: number, pcmStart: number, totalAudio: number,
  *  Chromium commit c4bfcb0c, first landed in 157, adds the same silence inside the browser. An AAC export of 1025 to 2047
  *  samples gets silence after its last sample up to 2048: it has two packets either way, so its audio end (A14) does not change.
  *  The silence goes in the same AudioSample as the last samples (feedAudio), so the encoder gets one input of 2048: in that
- *  file at 156.0.8078.4, Flush counts only the inputs the encoder has taken, and a separate silence input can still be queued. */
-export const AAC_FRAME = 1024, AAC_FLUSH_SAMPLES = 2 * AAC_FRAME;
+ *  file at 156.0.8078.4, Flush counts only the inputs the encoder has taken, and a separate silence input can still be queued.
+ *  T46: an AAC export of 1 to 1024 samples has its own encoder run (short-aac.ts), because two packets would break A14. */
+export { AAC_FLUSH_SAMPLES, AAC_FRAME };
 export const aacPadding = (total: number) => total > AAC_FRAME && total < AAC_FLUSH_SAMPLES ? AAC_FLUSH_SAMPLES - total : 0;
 
 /** Runs one export to the first sink that takes it (handle → OPFS → memory) and returns the file. */
@@ -157,7 +159,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
   const audio = withAudio ? await negotiateContainerAudio(negotiated.container, exportFaults.noAac ? async () => false : audioSupported) : null;
   if (withAudio && !audio) throw new ExportError('AUDIO_FAILED', `AudioEncoder: neither AAC-LC nor Opus ${AUDIO.sampleRate / 1000} kHz stereo is supported by this browser.`);
   if (audio?.message) messages.push(audio.message);
-  const decoders = new ExportDecoders(o.forceWasm, o.maxDecoders);
+  const decoders = new ExportDecoders(o.forceWasm, o.maxDecoders, o.signal);
   stats.decoders = decoders.stats;
   const mix = o.audio ?? exportMix(o.store, assets, { forceWasm: o.forceWasm });
 
@@ -171,7 +173,10 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     output = new Output({ format: outputFormat(negotiated.container, sink.fastStart, finalizeFault()), target: sink.target });
     const videoSource = new EncodedVideoPacketSource(negotiated.packet);
     output.addVideoTrack(videoSource, { frameRate: fps });
-    const audioSource = audio ? new AudioSampleSource({ codec: audio.codec, bitrate: AUDIO.bitrate }) : null;
+    const totalAudio = Math.round(durationS * SAMPLE_RATE);
+    const shortSource = isShortAac(audio?.codec, totalAudio) ? new EncodedAudioPacketSource('aac') : null;
+    const audioSource = audio && !shortSource ? new AudioSampleSource({ codec: audio.codec, bitrate: AUDIO.bitrate }) : null;
+    if (shortSource) output.addAudioTrack(shortSource);
     if (audioSource) output.addAudioTrack(audioSource);
     setupFault();
     await output.start(); startFault();
@@ -190,13 +195,13 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     encoder.configure(negotiated.config);
 
     // ---- Audio, about 1 s ahead of the video. A range export's calls pass `after`, so the final flush feeds silence past the range end.
-    const totalAudio = Math.round(durationS * SAMPLE_RATE), chunkFrames = durationS > CHUNKED_ABOVE_S ? CHUNK_S * SAMPLE_RATE : totalAudio;
+    const chunkFrames = durationS > CHUNKED_ABOVE_S ? CHUNK_S * SAMPLE_RATE : totalAudio;
     // T44: an AAC export of 1025 to 2047 samples gets silence up to AAC_FLUSH_SAMPLES in the piece that ends at totalAudio (aacPadding).
     const pad = audio?.codec === 'aac' ? aacPadding(totalAudio) : 0;
     const baseMs = planTime(plan, plan.first);
     let pcm: Pcm | null = null, pcmStart = 0, audioDone = 0;
     const feedAudio = async (until: number) => {
-      if (!audioSource) return;
+      if (!audioSource && !shortSource) return;
       while (audioDone < Math.min(until, totalAudio)) {
         if (!pcm || audioDone >= pcmStart + pcm.data[0].length) {
           pcmStart = audioDone;
@@ -205,10 +210,16 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
           stats.audioChunks++;
           mix.release?.(new Set(withCellItems(doc.items).filter(i => i.display.to > endMs).map(i => String(i.metadata?.assetId))));
         }
+        if (shortSource) {
+          // T46: the whole audio (at most 1024 samples) is this one piece.
+          try { const { packet, meta } = await encodeShortAac(pcm.data); await shortSource.add(packet, meta); } catch (e) { throw audioFailure(e); }
+          audioDone = totalAudio;
+          return;
+        }
         const off = audioDone - pcmStart, n = Math.min(SAMPLE_RATE, pcm.data[0].length - off), len = n + (audioDone + n === totalAudio ? pad : 0), planar = new Float32Array(len * 2);
         planar.set(pcm.data[0].subarray(off, off + n)); planar.set(pcm.data[1].subarray(off, off + n), len);
         const sample = new AudioSample({ data: planar, format: 'f32-planar', numberOfChannels: 2, sampleRate: SAMPLE_RATE, timestamp: audioDone / SAMPLE_RATE });
-        try { await audioSource.add(sample); } catch (e) { throw audioFailure(e); } finally { sample.close(); }
+        try { await audioSource!.add(sample); } catch (e) { throw audioFailure(e); } finally { sample.close(); }
         audioDone += n;
       }
     };
@@ -219,7 +230,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     const i420 = new Uint8Array(size.width * size.height * 3 / 2), keyEvery = Math.max(1, Math.round(KEYFRAME_S * fps));
     const notRendered = new Map<string, Pending & { firstMs: number }>();
     const refs = new Map<string, Promise<VideoRef>>();
-    const videoItems = withCellItems(doc.items).filter(i => i.type === 'video').map(item => ({ item, key: keyOf(item) }));
+    const videoItems = withCellItems(exportedItems(doc)).filter(i => i.type === 'video').map(item => ({ item, key: keyOf(item) }));
     const refOf = (item: RecordData, key = keyOf(item)) => {
       let r = refs.get(key);
       if (!r) { r = videoRef(o.store, item, assets.get(String(item.metadata?.assetId)), key); refs.set(key, r); r.catch(() => refs.delete(key)); }
@@ -301,7 +312,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     if (muxError) throw muxError;
     await feedAudio(totalAudio);
     encoder.close(); encoder = null;
-    videoSource.close(); audioSource?.close();
+    videoSource.close(); audioSource?.close(); shortSource?.close();
     await output.finalize();
     const file = await sink.finish();
     await abortedAfterFinish(file, signal);

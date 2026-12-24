@@ -68,7 +68,8 @@ async function bbox(page: Page): Promise<number[] | null> {
     if (!c) return null;
     const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
     let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
-    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (data[(y * c.width + x) * 4 + 3] > 127) {
+    // T31: the run starts as opaque black; the white / #FFC83D elements (max channel 255) over black give max(R, G, B) = coverage x 255.
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (Math.max(...data.subarray((y * c.width + x) * 4, (y * c.width + x) * 4 + 3)) > 127) {
       x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
     }
     return x1 < 0 ? null : [x0, y0, x1 + 1, y1 + 1];
@@ -143,9 +144,11 @@ test('I: real star recolour changes its fill towards green, without recolouring 
   const result = await agentCall(page, 'addMedia', { assetId: 'element:sticker-star', trackId: 'V1', bounds: { x: 72, y: 40, width: 256, height: 256 } });
   expect(result.success, JSON.stringify(result)).toBe(true); await expect(runCanvas(page)).toBeVisible();
   // SVG fill centre (256,256) -> (200,168); tip stroke centre (256,36) -> (200,58).
-  await expect.poll(async () => (await pixel(page, 200, 168))[3], { timeout: 15_000 }).toBe(255);
+  // T31: the run is opaque black before the star lands, so readiness is the fill colour itself, not alpha.
+  await expect.poll(async () => { const p = await pixel(page, 200, 168); return Math.max(...[255, 200, 61].map((v, k) => Math.abs(p[k] - v))); }, { timeout: 15_000 }).toBeLessThanOrEqual(2);
   const before = await pixel(page, 200, 168), outline = await pixel(page, 200, 58);
-  before.slice(0, 3).forEach((v, k) => expect(Math.abs(v - [255, 200, 61][k]), 'flat fill, <=2 quantisation codes').toBeLessThanOrEqual(2)); expect(outline[3]).toBe(255);
+  before.slice(0, 3).forEach((v, k) => expect(Math.abs(v - [255, 200, 61][k]), 'flat fill, <=2 quantisation codes').toBeLessThanOrEqual(2));
+  outline.slice(0, 3).forEach((v, k) => expect(Math.abs(v - [27, 27, 31][k]), 'opaque INK outline over black, <=2 codes').toBeLessThanOrEqual(2)); expect(outline[3]).toBe(255);
   const edited = await agentCall(page, 'editProperties', { itemId: result.data.addedItemIds[0], properties: { colors: ['#00FF00'] } });
   expect(edited.success, JSON.stringify(edited)).toBe(true);
   await expect.poll(async () => { const p = await pixel(page, 200, 168); return p[1] - Math.max(p[0], p[2]); }, { timeout: 15_000 }).toBeGreaterThan(60);

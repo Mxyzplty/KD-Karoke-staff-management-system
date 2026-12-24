@@ -78,7 +78,7 @@ vi.stubGlobal('VideoFrame', class { close() {} });
 
 type Outcome = { status: 'completed'; frames: number } | { status: 'failed'; code: unknown; message: unknown };
 /** The run, settled: a failure is a value here, so a mutant's red is this file's assert, not a thrown error. */
-const run = (): Promise<Outcome> => runExport({ store: {} as never, doc: { items: [] } as unknown as ProjectDocument, remux: false })
+const run = (): Promise<Outcome> => runExport({ store: {} as never, doc: { groups: {}, items: [], tracks: [], layerOrder: [] } as unknown as ProjectDocument, remux: false })
   .then(r => ({ status: 'completed' as const, frames: r.frames }), (e: { code?: unknown; message?: unknown }) => ({ status: 'failed' as const, code: e?.code, message: e?.message }));
 const seen = (outcome: Outcome) => ({ outcome, composites: h.composites, encoded: h.encoded, log: h.log });
 const T = 'T16 O10 (landing review P3-3; lane A 29 Nov 08:2x)';

@@ -4,8 +4,8 @@ import { detectBeats } from '../apps/web/src/analysis/beats';
 import { makeTranscript } from '../apps/web/src/analysis/transcript';
 import { snapCuts } from '../apps/web/src/analysis/helpers';
 import { FootageIndex } from '../apps/web/src/analysis/search';
-import { speakerAgreement, timingScore, MIN_SPEAKER_CUES } from '../apps/web/src/analysis/tools/metrics';
-import { AnalysisError, grid, type Rhythm, type Transcript, type SearchRequest, type AssetInput } from '../apps/web/src/analysis/types';
+import { searchShapePass, speakerAgreement, timingScore, MIN_SPEAKER_CUES } from '../apps/web/src/analysis/tools/metrics';
+import { AnalysisError, grid, type Rhythm, type Transcript, type SearchRequest, type SearchResponse, type AssetInput } from '../apps/web/src/analysis/types';
 import { MEDIA_CODES } from '../apps/web/src/media/codes';
 
 vi.mock('@huggingface/transformers', async orig => ({
@@ -113,10 +113,9 @@ describe('helpers.ts: snapCuts collisions', () => {
 
 describe('search.ts: request validation and batched span embedding', () => {
   function asset(id: string): AssetInput { return { id, filename: `${id}.mp4`, type: 'video', duration: 2 }; }
-  function transcriptWithSpan(matching: boolean): Transcript {
+  function transcriptWithSpan(): Transcript {
     return { language: 'en', languages: ['en'], total_duration: 2, segments: [
       { id: 0, start: 0, end: 1.5, text: 'hello world today', speaker: 0, words: [{ word: 'hello', start: 0, end: 0.5 }, { word: 'world', start: 0.5, end: 1 }, { word: 'today', start: 1, end: 1.5 }] },
-      ...(matching ? [] : []),
     ] };
   }
 
@@ -136,12 +135,23 @@ describe('search.ts: request validation and batched span embedding', () => {
     await expect(rejection).rejects.toMatchObject({ code: 'INVALID_SEARCH_REQUEST', message: 'Expected general search, a known threshold and a positive integer limit.' });
   });
 
+  it('rejects a request with a missing or non-string query with INVALID_SEARCH_REQUEST, and a blank one stays an empty result (D115)', async () => {
+    const index = new FootageIndex(async () => { throw new Error('embed must not be called'); });
+    const options: SearchRequest['options'] = { threshold: 'medium', limit: 5 };
+    for (const query of ['', '  ']) await expect(index.search({ query, mode: 'general', options })).resolves.toEqual({ query, results: [], metadata: { totalResults: 0, sources: { embedding: 0, filename: 0 } } });
+    for (const bad of [{}, { query: null }, { query: 5 }]) {
+      const rejection = index.search({ ...bad, mode: 'general', options } as unknown as SearchRequest);
+      await expect(rejection).rejects.toBeInstanceOf(AnalysisError);
+      await expect(rejection).rejects.toMatchObject({ code: 'INVALID_SEARCH_REQUEST', message: 'Expected general search, a known threshold and a positive integer limit.' });
+    }
+  });
+
   it('embeds the query once and all matched spans in exactly one further batch call', async () => {
     const calls: string[][] = [];
     const embed = vi.fn(async (texts: string[]) => { calls.push(texts); return texts.map(() => [1, 0]); });
     const index = new FootageIndex(embed);
-    await index.add(asset('a1'), null, transcriptWithSpan(true));
-    await index.add(asset('a2'), null, transcriptWithSpan(true));
+    await index.add(asset('a1'), null, transcriptWithSpan());
+    await index.add(asset('a2'), null, transcriptWithSpan());
     const before = calls.length;
     await index.search({ query: 'hello world', mode: 'general', options: { threshold: 'low', limit: 10 } });
     const searchCalls = calls.slice(before);
@@ -206,6 +216,21 @@ describe('tools/metrics.ts: speakerAgreement and timingScore', () => {
     expect(result.medianMs).toBeCloseTo(75, 5);
     expect(result.p95Ms).toBeCloseTo(100, 5);
   });
+
+  // FS-P01 (T19a F7): the scorer row's verdict on the response shape.
+  const query = 'hello world', row = { assetId: 'a1', filename: 'a1.mp4', chunkText: 'hello world', surroundingContext: [], similarity: 1 };
+  const good: SearchResponse = { query, results: [{ ...row, embeddingType: 'tags', source: 'filename' }, { ...row, embeddingType: 'transcript', startTime: 0, endTime: 1, source: 'embedding' }], metadata: { totalResults: 2, sources: { embedding: 1, filename: 1 } } };
+  it('searchShapePass accepts a good response for its own query only', () => {
+    expect(searchShapePass(good, query)).toBe(true);
+    expect(searchShapePass(good, 'another query')).toBe(false);
+  });
+  for (const [name, response] of [
+    ['an empty result', { ...good, results: [], metadata: { totalResults: 0, sources: { embedding: 0, filename: 0 } } }],
+    ['a missing metadata key', { ...good, metadata: { sources: good.metadata.sources } }],
+    ['a missing sources key', { ...good, metadata: { totalResults: 2, sources: { embedding: 1 } } }],
+    ['an extra response key', { ...good, took: 1 }],
+    ['a row with a vector', { ...good, results: [good.results[0], { ...good.results[1], vector: [1, 0] }] }],
+  ] as const) it(`searchShapePass refuses ${name}`, () => { expect(searchShapePass(response as unknown as SearchResponse, query)).toBe(false); });
 });
 
 describe('engine.ts: language plumbing (review m7)', () => {

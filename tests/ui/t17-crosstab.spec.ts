@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T17 ledger rows 10 and 11 (findings part 2 §36) with TWO real pages of ONE browser context: BroadcastChannel refetch, the conflict screen, lost-message cases.
 import { test, expect, type Page } from '@playwright/test';
-import { clip } from './t02-support';
-import { conflictGroup, docWith, flushNow, liveIds, makeDeaf, norev, run, sessionRev, storedOf, twoTabs } from './t17-support';
+import { addAsset, clip, createProject, linkClip, skipTour } from './t02-support';
+import { conflictGroup, docWith, flushNow, liveIds, makeDeaf, norev, reopen, run, sessionRev, storedOf, twoTabs } from './t17-support';
 
 test.use({ viewport: { width: 1600, height: 900 } });
 const ALL = ['clipA', 'clipB', 'clipC', 'title', 'photo'];
@@ -41,6 +41,20 @@ test('L11 dirty tab B meets A\'s save as a conflict: the stored document stays A
   expect(await rev(b, id)).toBe(stored.rev); expect(norev(await storedOf(b, id))).toEqual(norev(stored)); // nothing of B's reached the store
   expect(stored.items.map((i: any) => i.id)).toEqual(['clipB', 'clipC', 'title', 'photo']);
   expect(await liveIds(b)).toEqual(['clipA', 'clipB', 'title', 'photo']); // B's own version, intact
+});
+
+test('T01 audit L1: page B deletes an asset the open project uses; clean page A refetches without the clip, and its next save meets no conflict', async ({ page: a, context }) => {
+  await skipTour(a); const id = await createProject(a, docWith(ALL), 'T17 fixture');
+  const assetId = await addAsset(a, id); await linkClip(a, id, assetId, 'photo'); await reopen(a, id);
+  const r = await rev(a, id); expect(await sessionRev(a)).toBe(r); await expect(clip(a, 'photo')).toHaveCount(1);
+  const b = await context.newPage(); await b.goto('/');
+  await b.evaluate(async assetId => { const s = '/src/store/database.ts'; const { projectStore } = await import(s); await projectStore.deleteAssets([assetId]); }, assetId);
+  expect(await rev(b, id)).toBe(r + 1); // the deletion wrote a new revision
+  await expect(clip(a, 'photo')).toHaveCount(0, { timeout: 5000 }); expect(await liveIds(a)).toEqual(['clipA', 'clipB', 'clipC', 'title']);
+  await expect(a.getByTestId('project-rev')).toHaveText(`Saved revision: ${r + 1}`); await expect(conflictGroup(a)).toHaveCount(0);
+  await run(a, { type: 'deleteItems', itemIds: ['clipA'], ripple: false }); await flushNow(a);
+  await expect(conflictGroup(a)).toHaveCount(0); expect(await rev(a, id)).toBe(r + 2); expect(await sessionRev(a)).toBe(r + 2);
+  expect((await storedOf(a, id)).items.map((i: any) => i.id)).toEqual(['clipB', 'clipC', 'title']);
 });
 
 test('L10 conflict -> Reload takes the stored version and drops B\'s edit', async ({ page: a, context }) => {

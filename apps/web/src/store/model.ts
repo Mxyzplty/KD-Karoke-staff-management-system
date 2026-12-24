@@ -107,7 +107,8 @@ export function importProject(value: unknown): ProjectDocument {
   });
 }
 export function projectDateLabel(updatedAt: string, now = Date.now()): string {
-  const days = Math.max(0, Math.floor((now - Date.parse(updatedAt)) / 86400000));
+  const updated = Date.parse(updatedAt); if (Number.isNaN(updated)) return '';
+  const days = Math.max(0, Math.floor((now - updated) / 86400000));
   return days === 0 ? 'Today' : `${days}d ago`;
 }
 export type AssetQuery = { folderId: string | null; type?: string; sort?: 'uploaded' | 'recorded'; direction?: 'ASC' | 'DESC'; from?: string; to?: string; location?: string };

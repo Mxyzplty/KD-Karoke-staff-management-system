@@ -8,7 +8,7 @@
 import { test, expect } from '@playwright/test';
 import { skipTour } from './t02-support';
 import { runCanvas, seekMs, shown } from './t15-support';
-import { capture, grayscale, imageDoc, maxAlpha, openImages, stagePixels, W, H } from './t10-failures-support';
+import { capture, grayscale, imageDoc, maxRgb, openImages, stagePixels, W, H } from './t10-failures-support';
 
 test.use({ launchOptions: { args: ['--disable-gpu', '--disable-software-rasterizer'] } });
 test.setTimeout(90_000);
@@ -35,7 +35,7 @@ test('no WebGL2, no WebGPU: the GPU-effect item is not drawn, the stage and capt
   const note = page.locator('.stage .render-error');
   // [0, 1000): the item without effects draws (direct path) and nothing is reported.
   await shown(page, 0);
-  expect(maxAlpha(await stagePixels(page)), 'the plain image is drawn').toBe(255);
+  expect(maxRgb(await stagePixels(page)), 'the plain image is drawn (its brightest byte, 0xe0)').toBe(0xe0);
   await expect(note).toHaveCount(0);
   // [1000, 2000): the grayscale item is not drawn; the stage names the code with the sentence; data-exact stays false.
   await seekMs(page, 1500);
@@ -43,7 +43,7 @@ test('no WebGL2, no WebGPU: the GPU-effect item is not drawn, the stage and capt
   await expect(note).toHaveAttribute('role', 'alert');
   await expect(runCanvas(page)).toHaveAttribute('data-frame', '45');
   await expect(runCanvas(page)).toHaveAttribute('data-exact', 'false');
-  expect(maxAlpha(await stagePixels(page)), 'nothing is drawn for the item (never drawn without its effect)').toBe(0);
+  expect(maxRgb(await stagePixels(page)), 'nothing is drawn for the item (never drawn without its effect): only the black backdrop').toBe(0);
 
   // Back-off: a burst of 20 effect frames asks for a context at most once; the paused stage asks again about every GL_RETRY_MS.
   const burst = await page.evaluate(async () => {

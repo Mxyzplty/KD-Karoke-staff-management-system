@@ -132,6 +132,10 @@ export function clusters(frames: number[], gap = CLUSTER_GAP): [number, number][
 }
 /** The export range of frames a…b: floor(startS × fps) = a and ceil(endS × fps) − 1 = b (export/prep.ts, §53.8.4), inside the timeline. */
 export const rangeOf = ([a, b]: [number, number], fps: number, durationMs: number) => ({ startS: (a + 0.5) / fps, endS: Math.min((b + 0.5) / fps, durationMs / 1000) });
+/** Frames a…b in seconds, asked at mid-frame times [(a + 0.25) / fps, (b + 0.75) / fps]: floor(start × fps) = a and
+ *  ceil(end × fps) − 1 = b with or without rangeFrameSpan's 1e-9, as Xapp rounds a range with no slack (lane R). One frame when
+ *  a = b (rangeOf gives [a, a] an empty range, which the export refuses). Capped at the timeline. */
+export const frameSpan = ([a, b]: [number, number], fps: number, durationMs: number) => ({ startS: (a + 0.25) / fps, endS: Math.min((b + 0.75) / fps, durationMs / 1000) });
 
 // ---- Metrics: parity/transition-metrics.ts (shared with ot6-fade.ts and tests/ui/t11-export.spec.ts), re-exported here.
 export { ALPHA_TOLERANCE, MIN_SSIM, alphaFit, ssim };
@@ -193,7 +197,7 @@ export type RangeRun = { range: [number, number]; file?: string; frames?: number
 /** Exports frames a…b of `doc` for each range, in one browser session. `doc` names its media '@<key>' in metadata.assetId; `media`
  *  maps each key to a file. The files are written to <out>/export/frames-<a>-<b>.mp4. With `full`, each range is a full export
  *  (no range passed), written to <out>/export/full.mp4 (T16 W13's G-02 / G-07 runners pass [[0, count − 1]]). `span` turns a
- *  range into seconds; it defaults to rangeOf (G-06 passes its own, g06-export.ts frameSpan). `persistent` opens a persistent context on a
+ *  range into seconds; it defaults to rangeOf (the golden runners pass frameSpan). `persistent` opens a persistent context on a
  *  fresh temp folder: launch()'s in-memory OPFS lost the full export in the G-07 diagnostic (lane A 19 Nov 03:26; golden-export.ts only). */
 export async function exportRanges(doc: ProjectDocument, media: Record<string, string>, ranges: [number, number][], out: string, o: { port?: number; title?: string; full?: boolean; persistent?: boolean; span?: typeof rangeOf } = {}): Promise<RangeRun[]> {
   const fps = fpsOf(doc), dir = path.join(out, 'export');
@@ -329,7 +333,7 @@ export function compareExport(referenceDir: string, o: ExportCompareOptions): G0
     const past = stored.filter(s => s.frame >= plan.count), inPlan = stored.filter(s => s.frame < plan.count);
     for (const s of past) diffs.push({ part: 'frame', path: `frames/export/${s.file}`, expected: `frame ${s.frame}`, actual: null, note: `past the end of Cutframe's export (${plan.count} frames)` });
     const placed = withPlaceholders(doc), media = await mediaFiles(placed.used, o.media ?? {}, o.store ?? process.env.CUTFRAME_FIXTURES);
-    const runs = await exportRanges(placed.doc, media.files, clusters(inPlan.map(s => s.frame)), out, { port: o.port });
+    const runs = await exportRanges(placed.doc, media.files, clusters(inPlan.map(s => s.frame)), out, { port: o.port, span: frameSpan });
     const { width: W, height: H } = doc.size ?? { width: 1080, height: 1920 }, rows: { [key: string]: Json }[] = [];
     for (const run of runs) {
       const [a, b] = run.range, want = inPlan.filter(s => s.frame >= a && s.frame <= b);

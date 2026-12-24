@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T15 60 s playback of two 1080p tracks from S1 (the coordinator runs this one). Gated: set T15_LONG=1 (and have the fixture store).
-// Written-spec oracle (findings §5, part 5 §53.8.3): no frame skipped, no draw without a picture, no dropped video frame over 60 s,
-// and the frame rate within +-2 of the project's 30 fps. Counters are playbackStats (render/playback.ts).
+// Written-spec oracle (findings §5, part 5 §53.8.3): no frame skipped, no draw without a picture, no dropped video frame, no repeated
+// pool frame (stale) over 60 s, and the frame rate within +-2 of the project's 30 fps. Counters are playbackStats (render/playback.ts).
+// stale added by T15 audit F1 (D115, lane A 19 Nov).
 // Sync: no resync and maxDriftMs under one frame (1000 / FPS). maxDriftMs (option G definition, T15 notes / render/playback.ts) is, since the
 // reset, the worst offset of a painted video frame, whichever path drew it: the presented media time of the frame drawn (an element's
 // currentTime, a pool frame's decoded timestamp, a remap-cache frame's source time) minus the expected media time at the paint's clock
@@ -40,6 +41,7 @@ test('60 s of two 1080p tracks: skipped, notReady and droppedVideoFrames are 0 a
   expect(stats.skipped, `frame indices never painted: skippedAt ${JSON.stringify(stats.skippedAt)}, maxRafGapMs ${stats.maxRafGapMs} at clock ${stats.maxRafGapAtMs} ms`).toBe(0);
   expect(stats.notReady, 'draws with no picture yet').toBe(0);
   expect(stats.failed, 'draws that showed the grey failed picture').toBe(0);
+  expect(stats.stale, 'pool draws that repeated an older frame (a repeated picture)').toBe(0);
   expect(stats.droppedVideoFrames, 'dropped video frames').toBe(0);
   expect(Math.abs(fps - FPS), `fps ${fps}`).toBeLessThanOrEqual(2);
   expect(stats.resyncs, 'element resyncs').toBe(0);

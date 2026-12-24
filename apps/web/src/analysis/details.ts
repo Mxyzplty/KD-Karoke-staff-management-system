@@ -12,6 +12,7 @@ import { isCaption, item as itemOf, sourceLength, span } from '../timeline/model
 import { keyframesBlock, prop, rateOf, remapKeyframes, specOf, staticValue } from '../timeline/properties';
 import { MORE_DATA, shapeDetails } from '../timeline/shape-tools';
 import { captionDetails } from '../captions/details';
+import { CLEARED_SHADOW } from '../text/looks';
 import { itemFamily } from '../text/style';
 import { findTemplate } from '../templates/library';
 import { refKind } from '../templates/model';
@@ -70,7 +71,7 @@ export const sourceUnavailable = (x: string) => `The exact source for '${x}' is 
 /** Xapp's exact text (RC 10.4 D08). */
 export const notFound = (x: string) => `'${x}' is not a current timeline item or project asset. Timeline item IDs change when clips are deleted, split or replaced; call context() for current item IDs, or use the asset ID from viewProjectAssets (such as video_1).`;
 export const templateMissing = (x: string) => `'${x}' is a template asset that is not in this project. Add it with addAssetToProject, then inspect the agent ID it returns.`;
-export const stillAdding = (x: string) => `'${x}' is still being added, so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes.`;
+export const stillAdding = (x: string) => `'${x}' is still being added (Preparing this clip), so there is no source to read yet. Keep the clip in place; it fills in when the upload finishes.`;
 export const processingNote = (x: string) => `'${x}' is still being processed; its analysis and transcript appear when processing finishes.`;
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -228,6 +229,11 @@ function properties(i: RecordData): Rec {
     Object.assign(props, { content: String(i.details?.text ?? ''), font: { family: display || face || '', ...(display && face && display !== face ? { face } : {}), size: s('fontSize'), weight: String(s('fontWeight') ?? 'normal') } });
     if (s('color') !== undefined) props.color = s('color');
     if (i.details?.look) props.look = i.details.look;
+    // Not registry keys on a text (text/properties.ts). The colour: when stored, not transparent, and not #000000 on a border without a width
+    // (a value above 0 or keyframes). The shadow: when stored and not the cleared one.
+    const stroke = v('borderColor'), shadow = v('boxShadow'), wide = Number(v('borderWidth') ?? 0) > 0 || !!prop(i, 'borderWidth')?.keyframes?.length;
+    if (stroke !== undefined && stroke !== 'transparent' && (stroke !== '#000000' || wide)) props.borderColor = stroke;
+    if (shadow !== undefined && !same(shadow, CLEARED_SHADOW)) props.boxShadow = shadow;
   }
   return props;
 }
