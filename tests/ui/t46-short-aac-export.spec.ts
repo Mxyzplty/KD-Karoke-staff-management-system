@@ -14,20 +14,25 @@
 //                            alone has peak 0.507 (800 samples) and 0.531 (960) for an input peak of 0.500, so 1.01 and 1.06 x the
 //                            input. A silent packet gives about 0.01 x. The limit, 0.5 x the source's peak per channel, was fixed
 //                            before any run. AAC path only.
-//   "Q-F Opus rule"        = t16a-support expectOpus, where this browser has no AAC-LC encoder.
+//   "short Opus rule"      = where this browser has no AAC-LC encoder: every check of t16a-support expectOpus (Q-F), but exactly 2 Opus
+//                            packets in place of its upper limit, "at most 1 frame of extra sound". An Opus packet is 20 ms, and the
+//                            encoder writes 2 of them for one frame of 16.7 or 20 ms, so 40 ms of sound: the one-frame limit can't
+//                            hold for A. Author, item 172, 24 Dec 2026, this file only.
+//                            The two test titles still say "Opus by the Q-F rule", so that no test list changes (lane A's call).
 // The document: 320 x 180, 2 s. A 2 s testsrc2 + 440 Hz sine clip (makeAudioClip) lies on a video track, fully covered by full-frame
 // rectangles (layerOrder is bottom first): P (0-990 ms) and Q (990-1030 ms) on o1, R (1010-2000 ms) on o2 above them. So Q shows
 // from 990 to 1010 ms only, and only the range's frame falls inside it: at 60 fps frame 60 is 1000 ms (59: 983.3, 61: 1016.7);
 // at 50 fps frame 50 is 1000 ms (49: 980, 51: 1020).
 // Cases: A one frame at 60 fps (800 samples) | B one frame at 50 fps (960 samples); both with the clip, default codec.
 // Predicted before the fix (849a3369): Windows (AAC-LC encodable): A and B red at the first assertion (completed) with
-// "ENCODE_ERROR: Flushing error.". Ubuntu (no AAC-LC, so the export writes Opus): A and B green.
+// "ENCODE_ERROR: Flushing error.". Ubuntu (no AAC-LC, so the export writes Opus): A and B green, by the one-frame limit.
 // Predicted with the fix: Windows: A and B green, with 1 AAC packet and the loudness check passing. Ubuntu: A and B green as before
-// (Opus, so no loudness check).
+// (Opus, so no loudness check). That was wrong for A: in the Ubuntu gate of 24 Dec 2026 A was red at the one-frame limit (0.023333 s
+// against 0.016667 s) and B passed exactly at its limit (20 ms). Predicted with the short Opus rule: Ubuntu: A and B green.
 import { test, expect, type Page } from '@playwright/test';
 import { ffmpegAvailable } from '../media-fixtures';
 import { skipTour } from './t02-support';
-import { aacSupported, completed, decodePcm, decodeRgba, expectOpus, makeAudioClip, rectShape, runExport, setup, streams, videoFrames, type Run } from './t16a-support';
+import { OPUS_MESSAGE, aacSupported, completed, decodePcm, decodeRgba, makeAudioClip, packets, rectShape, runExport, setup, streams, videoFrames, type Run } from './t16a-support';
 
 const W = 320, H = 180, MS = 2000;
 const COLOURS = { P: [255, 0, 0], Q: [0, 255, 0], R: [0, 0, 255] } as const;
@@ -76,13 +81,28 @@ const expectShortAac = (run: Run, fps: number, source: string) => {
     expect(q.out, `${q.c}: peak of the export against 0.5 x the source's`).toBeGreaterThanOrEqual(0.5 * q.source);
   }
 };
+/** The checks of t16a-support expectOpus (Q-F), with exactly 2 Opus packets of 20 ms (960 samples) in place of its upper limit of
+ *  1 frame on audio duration - video duration (Author, item 172, this file only). */
+const expectShortOpus = (run: Run, fps: number) => {
+  const r = run.result!, all = streams(run.file!), v = all.find(s => s.codec_type === 'video'), a = all.find(s => s.codec_type === 'audio');
+  expect(r.audioCodec).toBe('opus'); expect(r.messages).toContain(OPUS_MESSAGE);
+  expect(all.map(s => s.codec_type).sort()).toEqual(['audio', 'video']);
+  expect(a).toMatchObject({ codec_name: 'opus', sample_rate: '48000', channels: 2 });
+  const gap = Number(a.duration) - Number(v.duration), audioPackets = packets(run.file!, 'a:0');
+  note('short Opus', `${audioPackets.length} audio packets, audio duration ${a.duration}, video duration ${v.duration}, audio - video duration ${gap * 1000} ms, audio start ${a.start_time}, video start ${v.start_time}`);
+  expect(Math.abs(Number(a.start_time) - Number(v.start_time))).toBeLessThanOrEqual(1 / fps);
+  expect(gap).toBeGreaterThanOrEqual(-1e-6);
+  expect(audioPackets, 'audio packets (ffprobe)').toHaveLength(2);
+  expect(Number(a.duration) * 48000 / 960, 'audio packets (track duration / 960 samples)').toBeCloseTo(2, 3);
+};
 
 /** Exports the one frame and checks it: 1 completed, 2 result.frames, 3 ffprobe's frame count, 4 the centre pixel nearest Q,
- *  5 the audio (A14, one packet and the loudness on AAC, the Q-F rule on Opus). */
+ *  5 the audio (A14, one packet and the loudness on AAC; on Opus the Q-F checks with exactly 2 packets, 40 ms, in place of the
+ *  one-frame limit, because an Opus packet is 20 ms and the encoder writes 2 for one frame: Author, item 172). */
 async function check(page: Page, fps: number, range: { startS: number; endS: number }) {
   const source = makeAudioClip(2), { id } = await setup(page, doc(fps), { clip: source }, 'T46 fixture');
   const aac = await aacSupported(page);
-  note('codec path', aac ? 'AAC-LC (A14, one packet, loudness)' : 'Opus (Q-F rule)');
+  note('codec path', aac ? 'AAC-LC (A14, one packet, loudness)' : 'Opus (Q-F checks, but exactly 2 packets of 20 ms, 40 ms of sound, in place of the one-frame limit, which one frame of 16.7 ms can\'t meet: Author, item 172, this file only)');
   const run = await runExport(page, id, { range });
   const r = completed(run);
   expect(r.frames).toBe(1);
@@ -92,7 +112,7 @@ async function check(page: Page, fps: number, range: { startS: number; endS: num
   const rgb = centre(decoded[0]);
   note('decoded RGB', rgb.join(','));
   expect(nearest(rgb), `${rgb} nearest`).toBe('Q');
-  if (aac) expectShortAac(run, fps, source); else expectOpus(run, fps);
+  if (aac) expectShortAac(run, fps, source); else expectShortOpus(run, fps);
 }
 
 test.skip(!ffmpegAvailable(), 'ffmpeg makes the source clip and reads the exported file back');
