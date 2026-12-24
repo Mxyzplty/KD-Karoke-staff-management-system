@@ -60,8 +60,10 @@ export class MotionGraphicParityAdapter implements ParityAdapter {
       links: assets.map(id => ({ id: `link-${id}`, projectId: 'parity', assetId: `asset-${id}`, agent_id: id, content_type: 'image', added_at: '', deleted_at: null }) as AssetLink) });
     // T08 notes, 101-frame abort: a content change to a watched module mid-run made Vite full-reload the harness page and
     // the next evaluate died with "Execution context was destroyed". A parity run serves a fixed snapshot: no watcher, no HMR.
+    // entries: the dependency scan starts at the harness page only, not at every .html under the root (index.html, the whole app).
+    // Discovery stays on, but nothing is found late: errors.ts and render/compositor.ts, which frame() imports, import no packages.
     pruneDeadCaches();
-    this.server = await createServer({ configFile: false, root: 'apps/web', cacheDir: CACHE_DIR, server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error', optimizeDeps: { include: ['@babel/standalone','react','react-dom','react-dom/client','@react-three/fiber','three','lottie-web','svg-path-properties','simplex-noise'] } });
+    this.server = await createServer({ configFile: false, root: 'apps/web', cacheDir: CACHE_DIR, server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error', optimizeDeps: { entries: ['src/mg/harness.html'], include: ['@babel/standalone','react','react-dom','react-dom/client','@react-three/fiber','three','lottie-web','svg-path-properties','simplex-noise'] } });
     await this.server.listen(); const address = this.server.httpServer!.address(); if (!address || typeof address === 'string') throw Error('MG parity server did not bind.');
     this.browser = await chromium.launch({ headless: true }); this.page = await this.browser.newPage({ deviceScaleFactor: 1 });
     this.url = `http://127.0.0.1:${address.port}/src/mg/harness.html`; await this.load();
