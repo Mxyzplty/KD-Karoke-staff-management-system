@@ -16,8 +16,8 @@
 //                            before any run. AAC path only.
 //   "short Opus rule"      = where this browser has no AAC-LC encoder: every check of t16a-support expectOpus (Q-F), but exactly 2 Opus
 //                            packets in place of its upper limit, "at most 1 frame of extra sound". An Opus packet is 20 ms, and the
-//                            encoder writes 2 of them for one frame of 16.7 or 20 ms, so 40 ms of sound: the one-frame limit can't
-//                            hold for A. Author, item 172, 24 Dec 2026, this file only.
+//                            encoder writes 2 of them for one frame of 16.7 or 20 ms (measured on Ubuntu, below), so 40 ms of sound:
+//                            the one-frame limit can't hold for A. Author, item 172, 24 Dec 2026, this file only.
 //                            The two test titles still say "Opus by the Q-F rule", so that no test list changes (lane A's call).
 // The document: 320 x 180, 2 s. A 2 s testsrc2 + 440 Hz sine clip (makeAudioClip) lies on a video track, fully covered by full-frame
 // rectangles (layerOrder is bottom first): P (0-990 ms) and Q (990-1030 ms) on o1, R (1010-2000 ms) on o2 above them. So Q shows
@@ -28,7 +28,9 @@
 // "ENCODE_ERROR: Flushing error.". Ubuntu (no AAC-LC, so the export writes Opus): A and B green, by the one-frame limit.
 // Predicted with the fix: Windows: A and B green, with 1 AAC packet and the loudness check passing. Ubuntu: A and B green as before
 // (Opus, so no loudness check). That was wrong for A: in the Ubuntu gate of 24 Dec 2026 A was red at the one-frame limit (0.023333 s
-// against 0.016667 s) and B passed exactly at its limit (20 ms). Predicted with the short Opus rule: Ubuntu: A and B green.
+// against 0.016667 s); B passed, its gap was not recorded. Measured with the short Opus rule on 9723de55, Ubuntu container, 24 Dec
+// 2026: A and B green, each with 2 audio packets and 0.040000 s of audio; video 0.016667 s (A) and 0.020000 s (B), so 23.333 ms and
+// 20 ms of extra sound.
 import { test, expect, type Page } from '@playwright/test';
 import { ffmpegAvailable } from '../media-fixtures';
 import { skipTour } from './t02-support';
@@ -93,6 +95,7 @@ const expectShortOpus = (run: Run, fps: number) => {
   expect(Math.abs(Number(a.start_time) - Number(v.start_time))).toBeLessThanOrEqual(1 / fps);
   expect(gap).toBeGreaterThanOrEqual(-1e-6);
   expect(audioPackets, 'audio packets (ffprobe)').toHaveLength(2);
+  for (const q of audioPackets) expect(q.size, 'bytes in an audio packet').toBeGreaterThan(0);
   expect(Number(a.duration) * 48000 / 960, 'audio packets (track duration / 960 samples)').toBeCloseTo(2, 3);
 };
 
