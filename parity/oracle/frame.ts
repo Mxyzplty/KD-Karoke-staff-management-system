@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Default wiring of the frame renderer: the effect registry, transition pairs from the project's
 // transition records (part 5 §55) and a fixture-store media source decoded with ffmpeg.
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createImage, type Image } from './image';
 import { pickFrame, type Item, type Project } from './item';
@@ -48,6 +48,13 @@ export function displaySize(stream: { width: number; height: number; sample_aspe
   return { width: quarter ? height : width, height: quarter ? width : height, sar, rotation };
 }
 
+// Both calls below run with -v error, so text on stderr is an error. ffmpeg writes a damaged frame too and exits with 0.
+function decode(tool: 'ffmpeg' | 'ffprobe', args: string[]): Buffer {
+  const r = spawnSync(tool, args, { maxBuffer: 1 << 28 });
+  if (r.status !== 0 || r.stderr.length) throw Error(`${tool} ${args.join(' ')}: ${r.error?.message ?? String(r.stderr).slice(-400)}`);
+  return r.stdout;
+}
+
 // Media from the fixture store (`fixture://<store-relative path>`), decoded by ffmpeg to RGBA.
 // The frame shown is the export decoder's pick (§53.3.1): the last frame whose timestamp is at or
 // before the request + 0.1 ms. ffmpeg applies the rotation itself (autorotate); a non-square SAR is
@@ -68,14 +75,14 @@ export function fixtureSource(store = process.env.CUTFRAME_FIXTURES, swsFlags?: 
   return (item, sourceTimeMs) => {
     const file = resolve(item);
     if (!probe.has(file)) {
-      const out = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio,color_transfer:stream_side_data=rotation:frame=best_effort_timestamp_time', '-of', 'json', file], { maxBuffer: 1 << 28 }).toString();
+      const out = decode('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio,color_transfer:stream_side_data=rotation:frame=best_effort_timestamp_time', '-of', 'json', file]).toString();
       const json = JSON.parse(out);
       probe.set(file, { ...displaySize(json.streams[0]), transfer: json.streams[0].color_transfer ?? 'bt709', timestampsMs: (json.frames ?? []).map((f: any) => Number(f.best_effort_timestamp_time) * 1000) });
     }
     const { width, height, sar, timestampsMs } = probe.get(file)!;
     const index = timestampsMs.length > 1 ? pickFrame(timestampsMs, sourceTimeMs) : 0;
     const filter = `select=eq(n\\,${index})` + (sar !== 1 ? `,scale=${width}:${height}:flags=bilinear,setsar=1` : '');
-    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', filter, '-frames:v', '1', ...(swsFlags ? ['-sws_flags', swsFlags] : []), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { maxBuffer: 1 << 28 });
+    const raw = decode('ffmpeg', ['-v', 'error', '-i', file, '-vf', filter, '-frames:v', '1', ...(swsFlags ? ['-sws_flags', swsFlags] : []), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1']);
     if (raw.length !== width * height * 4) throw Error(`Decoded frame of ${file} has the wrong size`);
     const image = createImage(width, height);
     image.transfer = probe.get(file)!.transfer;
