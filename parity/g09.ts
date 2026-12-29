@@ -63,9 +63,10 @@ export function wavBytes(rate: number, data: Float32Array[]): Uint8Array {
 const isWav = (file: string) => /\.wav$/i.test(file);
 // About 2 GiB of decoded PCM (≈ 1.5 h of 48 kHz stereo float); `1 << 31` is int32 −2^31, which Node refuses.
 const MAX_OUTPUT = 2 ** 31;
+/** Every caller passes -v error, so text on stderr is an error. ffmpeg leaves a damaged part out and exits with 0. */
 function ffmpeg(tool: string, args: string[]) {
   const r = spawnSync(tool, args, { maxBuffer: MAX_OUTPUT });
-  if (r.error || r.status !== 0) throw Error(`${tool} failed: ${r.error?.message ?? r.stderr?.toString().slice(-300)}`);
+  if (r.error || r.status !== 0 || r.stderr.length) throw Error(`${tool} failed: ${r.error?.message ?? r.stderr?.toString().slice(-300)}`);
   return r.stdout;
 }
 export async function decodeMedia(file: string): Promise<Float32Array[]> {
