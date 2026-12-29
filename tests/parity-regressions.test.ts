@@ -74,6 +74,18 @@ it('R5 retains literal dotted audit and ID keys as unknown semantic fields', () 
   expect(canonical(normalise(a))).not.toBe(canonical(normalise(b)));
   expect(normalise(a).project).toMatchObject({ audit: { savedAt: '<audit>' }, tracks: [{ id: 'track:1' }] });
 });
+it('compareFrames never scores two almost identical 1080p frames above 1', () => {
+  expect(compareFrames(pixel, { ...pixel, rgba: [1, 0, 0, 1] }).ssim).toBeLessThan(0.5); // a fixed 1 can't pass
+  // Eight flat grey bands: a long run of equal values rounds the same way at every addition, so the error of a sum adds up.
+  const width = 1920, height = 1080, grey = (i: number) => Math.floor(i / (width * 135 * 4)) * 32;
+  const stored = new Float32Array(width * height * 4);
+  for (let i = 0; i < stored.length; i++) stored[i] = i % 4 === 3 ? 1 : grey(i) / 255;
+  const ours = stored.slice();
+  for (const i of [800_000, 1_600_000]) ours[i] = (grey(i) + 1) / 255; // two red values
+  const { ssim } = compareFrames({ width, height, rgba: ours }, { width, height, rgba: stored });
+  expect(ssim).toBeLessThanOrEqual(1);
+  expect(ssim).toBeGreaterThan(0.9999);
+});
 it('media verification rejects missing fixture store before adapter execution', async () => {
   const previous = process.env.CUTFRAME_FIXTURES; process.env.CUTFRAME_FIXTURES = path.join(await temp(), 'absent');
   let opened = false; const s = scenario(); delete s.inputMode;

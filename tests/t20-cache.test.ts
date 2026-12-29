@@ -63,13 +63,14 @@ async function sent(target: Target, request: Partial<ChatRequest>): Promise<stri
   try { for await (const _ of streamProvider(target, fetcher).stream({ messages: [user('Hi.')], tools: [TOOL], ...request })) { /* no events */ } } catch { /* ended early */ }
   return bodies[0];
 }
-/** One loop turn; the state is 'STATE 1', 'STATE 2', … per request. */
+const CHANGED = 'Editor state at this moment, only what changed (times in seconds). Every other field is as before; null means it is not listed any more; items and assets stand under their ids:';
+/** One loop turn; the state is new at every request. */
 async function turn(replies: string[], messages: ChatMessage[], result: ToolResult = { success: true }) {
   const { bodies, fetcher } = recorder(replies);
   let reads = 0;
   const { stop } = await runTurn({
     model: { connection: LOCAL, model: 'm' }, provider: streamProvider(anthropic, fetcher), executor: { execute: async () => result },
-    tools: CHAT_TOOLS, conversationId: 'conv-1', turnId: 'turn-1', messages, editorState: async () => `STATE ${++reads}`,
+    tools: CHAT_TOOLS, conversationId: 'conv-1', turnId: 'turn-1', messages, editorState: async () => `STATE\n{"read":${++reads}}`,
   });
   expect(stop).toBe('done');
   expect(bodies).toHaveLength(replies.length);
@@ -87,27 +88,30 @@ function read(body: string): Place[] {
   ];
   return list.map(([where, { cache_control: mark, ...block }]) => ({ key: `${where} ${JSON.stringify(block)}`, block, mark }));
 }
-/** The places of the marks, after the rules that hold for every body. It throws when (a) or (b) is missing. */
-function marksOf(body: string): { a: number; b: number; c?: number } {
+/** `at`: the places of the marks, after the rules that hold for every body. `a` is the first; `b` is the last block that is no state
+ *  text: the last mark, or the block in front of it when the last mark is on the state. It throws when the messages have no mark. */
+function marksOf(body: string): { a: number; b: number; at: number[] } {
   const places = read(body), at = places.flatMap((p, i) => p.mark === undefined ? [] : [i]);
-  if (at.length < 2) throw new Error(`${at.length} marks: (a) or (b) is missing`);
+  if (at.length < 2) throw new Error(`${at.length} marks: the system's or the messages' is missing`);
   // The provider takes at most 4. None inside another block, such as a tool result's picture.
   expect(body.split('"cache_control"').length - 1).toBe(at.length);
   for (const i of at) {
     expect(places[i].mark).toEqual({ type: 'ephemeral' });
     if (places[i].block.type === 'text') expect(places[i].block.text.trim()).not.toBe('');
+    expect(places[i].key).not.toMatch(/^\d+ assistant /);
   }
   expect(places[at[0]].key).toBe(`system ${JSON.stringify({ type: 'text', text: SYSTEM_TEXT })}`);
-  expect(at.length).toBeLessThanOrEqual(3);
-  return { a: at[0], b: at.at(-1)!, ...(at.length === 3 ? { c: at[1] } : {}) };
+  expect(at.length).toBeLessThanOrEqual(4);
+  const last = at.at(-1)!;
+  return { a: at[0], b: /^(STATE|Editor state at this moment)/.test(places[last].block.text) ? last - 1 : last, at };
 }
 /** The bytes up to and including a place. */
 const prefix = (body: string, at: number) => read(body).slice(0, at + 1).map(p => p.key);
-/** `after` reads what `before` stored: its (c) is on the block of `before`'s (b), with the same bytes up to it. */
-function expectHit(before: string, after: string) {
-  const { b } = marksOf(before);
-  expect(marksOf(after).c).toBe(b);
-  expect(prefix(after, b)).toEqual(prefix(before, b));
+/** `after` reads what `before` stored at a mark, its last one if not given: both have a mark there, with the same bytes up to it. */
+function expectHit(before: string, after: string, place = marksOf(before).at.at(-1)!) {
+  expect(marksOf(before).at).toContain(place);
+  expect(marksOf(after).at).toContain(place);
+  expect(prefix(after, place)).toEqual(prefix(before, place));
 }
 const lastText = (body: string): string => read(body).at(-1)!.block.text;
 
@@ -139,19 +143,19 @@ async function panel(db: ProjectStore, replies: Parameters<typeof recorder>[0], 
 }
 
 describe('the marks of a request to api.anthropic.com', () => {
-  it('Z1: a first request: (a) on system, (b) on the block before the state text, no (c); without a state (b) is on the very last block', async () => {
+  it('Z1: a first request: marks on system, on the state text and on the block before it; without a state on the very last block', async () => {
     const withState = await sent(anthropic, { editorState: 'STATE' }), without = await sent(anthropic, {});
     // One tool, the system text, 'Hi.', then the state.
-    expect(marksOf(withState)).toEqual({ a: 1, b: 2 });
+    expect(marksOf(withState).at).toEqual([1, 2, 3]);
     expect(read(withState)).toHaveLength(4);
-    expect(read(withState)[3]).toMatchObject({ block: { type: 'text', text: 'STATE' }, mark: undefined });
-    expect(marksOf(without)).toEqual({ a: 1, b: 2 });
+    expect(read(withState)[3].block).toEqual({ type: 'text', text: 'STATE' });
+    expect(marksOf(without).at).toEqual([1, 2]);
     expect(read(without)).toHaveLength(3);
   });
 
-  it('Z2: a tool round with the state changed: the second request has the same bytes up to the first one\'s (b), and its (c) is there', async () => {
+  it('Z2: a tool round with the state changed: the second request has the same bytes up to the first one\'s last mark, its state text, and a mark there too', async () => {
     const [first, second] = await turn([call('c1'), text('Done.')], [user('Look.')]);
-    expect([lastText(first), lastText(second)]).toEqual(['STATE 1', 'STATE 2']);
+    expect([lastText(first), lastText(second)]).toEqual(['STATE\n{"read":1}', `${CHANGED}\n{"read":2}`]);
     expectHit(first, second);
     expect(read(second)[marksOf(second).b].block).toMatchObject({ type: 'tool_result', tool_use_id: 'c1' });
   });
@@ -173,41 +177,43 @@ describe('the marks of a request to api.anthropic.com', () => {
     expect(read(first)[b].block.text).toBe('Look.');
   });
 
-  it('Z5: a new turn, and one after a reload: the first request has the same bytes as the last request before, up to that one\'s (b)', async () => {
+  it('Z5: a new turn, and one after a reload: the first request has the same bytes as the first request of the turn before, up to the block before its state', async () => {
     const db = setup(), p = await panel(db, [call('c1'), text('One clip.'), text('Four seconds.')]);
     await p.send('How many clips?');
     setView({ playheadMs: 1500 });
     await p.send('How long is it?');
     expect(p.bodies).toHaveLength(3);
-    expect(lastText(p.bodies[2])).not.toBe(lastText(p.bodies[1]));
-    expectHit(p.bodies[1], p.bodies[2]);
+    expect(lastText(p.bodies[2])).not.toBe(lastText(p.bodies[0]));
+    expectHit(p.bodies[0], p.bodies[2], marksOf(p.bodies[0]).b);
     const again = await panel(db, [text('Yes.')]);
     await again.send('Is that all?');
     expect(again.bodies).toHaveLength(1);
-    expectHit(p.bodies[2], again.bodies[0]);
+    expectHit(p.bodies[2], again.bodies[0], marksOf(p.bodies[2]).b);
   });
 
-  it('Z6 (a limit, no fault): after a turn with a tool\'s picture the bytes are the same up to the block before that result, and differ from there', async () => {
+  it('Z6 (a limit, no fault): after a turn with tool steps the bytes are the same up to that turn\'s own text, where the marks are, and differ from there', async () => {
     const p = await panel(setup(), [call('c1'), call('c2'), text('Seen.'), text('Yes.')], [{ success: true }, PICTURE]);
     await p.send('Look.');
     await p.send('Is that all?');
     expect(p.bodies).toHaveLength(4);
-    const [, , before, after] = p.bodies, { b } = marksOf(before);
-    expect(marksOf(after).c).toBe(b);
-    expect(read(before)[b].block).toMatchObject({ type: 'tool_result', tool_use_id: 'c2' });
-    expect(prefix(after, b - 1)).toEqual(prefix(before, b - 1));
-    expect(read(after)[b].key).not.toBe(read(before)[b].key);
+    const [first, , before, after] = p.bodies, { b } = marksOf(first);
+    expect(read(first)[b].block.text).toBe('Look.');
+    expect(marksOf(after).at.slice(1).map(i => read(after)[i].block.text)).toEqual(['Look.', 'Is that all?', lastText(after)]);
+    expect(prefix(after, b)).toEqual(prefix(before, b));
+    expect(read(after)[b + 1].key).not.toBe(read(before)[b + 1].key);
   });
 
   it('Z7: 25 calls in one step; a blank text never gets a mark', async () => {
-    const ids = Array.from({ length: 25 }, (_, i) => `c${i + 1}`);
-    const first = [user('Look.')], second: ChatMessage[] = [
-      ...first, { role: 'assistant', text: '', calls: ids.map(id => ({ id, name: 'context', input: {} })) }, ...ids.map((id): ChatMessage => ({ role: 'tool', id, result: { success: true } })),
-    ];
-    const bodies = await Promise.all([first, second, [...second, said('Done.'), user('Next.')]].map(messages => sent(anthropic, { messages, editorState: 'STATE' })));
-    expectHit(bodies[0], bodies[1]);
-    expect(read(bodies[1])[marksOf(bodies[1]).b].block.tool_use_id).toBe('c25');
-    expectHit(bodies[1], bodies[2]);
+    const ids = Array.from({ length: 25 }, (_, i) => `c${i + 1}`), messages = [user('Look.')];
+    const calls = sse(...ids.flatMap((id, index) => [{ type: 'content_block_start', index, content_block: { type: 'tool_use', id, name: 'context', input: {} } }, { type: 'content_block_stop', index }]), { type: 'message_stop' });
+    const [first, second] = await turn([calls, text('Done.')], messages);
+    expectHit(first, second);
+    expect(read(second)[marksOf(second).b].block.tool_use_id).toBe('c25');
+    // The next turn: its request has a mark on the turn's start before it, with no state text there.
+    const next = await sent(anthropic, { tools: CHAT_TOOLS, editorState: 'STATE', messages: [
+      ...messages, { role: 'assistant', text: '', calls: ids.map(id => ({ id, name: 'context', input: {} })) }, ...ids.map((id): ChatMessage => ({ role: 'tool', id, result: { success: true } })), said('Done.'), user('Next.'),
+    ] });
+    expectHit(first, next, marksOf(first).b);
     const blank = await sent(anthropic, { messages: [user(' ', [PNG])], editorState: 'STATE' });
     expect(read(blank)[marksOf(blank).b].block.type).toBe('image');
     // `userParts` sends no blank text beside a file, so the step back over one is checked on `markCache` itself.
@@ -218,17 +224,16 @@ describe('the marks of a request to api.anthropic.com', () => {
     expect(markCache(only)).toEqual(only);
   });
 
-  it('Z13: after a summary (a), (b) and (c) are right, also when the summary covers every turn', async () => {
+  it('Z13: after a summary the marks are right, also when the summary covers every turn', async () => {
     const made = (id: string, ask: string, answer: string): StoredTurn => ({ id, at: 1, user: ask, messages: [user(ask), said(answer)], rows: [], todo: { tasks: [] }, stop: 'done' });
     const talk = (throughTurnId: string): Conversation => ({
       id: 'conv-1', projectId: 'p1', createdAt: 1, updatedAt: 1, notSent: [], turns: [made('t1', 'One?', 'One.'), made('t2', 'Two?', 'Two.')], compacted: { text: 'Counted.', throughTurnId, atTurnId: 't3' },
     });
     const some = await sent(anthropic, { messages: [...contextOf(talk('t1')), user('Next.')], editorState: 'STATE' }), marks = marksOf(some);
     expect(read(some)[marks.b].block.text).toBe('Next.');
-    expect(read(some)[marks.c!].block.text).toMatch(/^Summary of the earlier conversation:\nCounted\.[^]*Two\?$/);
+    expect(read(some)[marks.at[1]].block.text).toMatch(/^Summary of the earlier conversation:\nCounted\.[^]*Two\?$/);
     const all = await sent(anthropic, { messages: [...contextOf(talk('t2')), user('Next.')], editorState: 'STATE' });
-    expect(marksOf(all).c).toBeUndefined();
-    expect(read(all)[marksOf(all).b].block.text).toBe('Next.');
+    expect(marksOf(all).at.slice(1).map(i => read(all)[i].block.text)).toEqual(['Next.', 'STATE']);
   });
 });
 

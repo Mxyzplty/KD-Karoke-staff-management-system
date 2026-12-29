@@ -83,8 +83,9 @@ export async function linkCatalogueAsset(store: ProjectStore, projectId: string,
 
 /** Tries the call on a draft with stand-in assets; a refusal is returned as it is and nothing is imported. Then `ensure`
  *  each known id (the caller indexes it under that id) and `run` the real call. `ensure` resolves to its undo: when a later
- *  id fails, the ids already ensured are undone, last first, so a failed call leaves no link. */
-export async function callCatalogueTool(ctx: ToolContext, args: RecordData, options: { ensure: (id: string) => Promise<() => Promise<void>>; run: () => ToolResult | Promise<ToolResult> }): Promise<ToolResult> {
+ *  id fails, the ids already ensured are undone, last first, so a failed call leaves no link. T20 row 17: the same when `run`
+ *  refuses, and when the project is `gone` (a Stop, another project): then no further id is ensured, and `run` gives the answer. */
+export async function callCatalogueTool(ctx: ToolContext, args: RecordData, options: { ensure: (id: string) => Promise<() => Promise<void>>; run: () => ToolResult | Promise<ToolResult>; gone?: () => boolean }): Promise<ToolResult> {
   const standIn = (id: string): Asset | undefined => {
     const e = entry(id);
     return e && { id, name: id, type: e.type, sizeBytes: 0, mimeType: '', folderId: null, created_at: '', recorded_at: null, location: null, durationMs: e.durationMs ?? null };
@@ -92,12 +93,21 @@ export async function callCatalogueTool(ctx: ToolContext, args: RecordData, opti
   const dry = callTool({ ...ctx, dryRun: true, asset: id => standIn(id) ?? ctx.asset(id) }, 'addMedia', args);
   if (dry.code !== 'DRY_RUN_OK') return dry;
   const undos: (() => Promise<void>)[] = [];
+  /** Runs every undo, last first, also when one fails; false when one failed. */
+  const takeBack = async () => {
+    let all = true;
+    for (const undo of undos.reverse()) await undo().catch(() => { all = false; });
+    return all;
+  };
   for (const id of catalogueIds(args)) {
+    if (options.gone?.()) break;
     try { undos.push(await options.ensure(id)); } catch (e) {
-      for (const undo of undos.reverse()) await undo().catch(() => {});
       const code = (e as { code?: unknown })?.code;
-      return { success: false, code: typeof code === 'string' && code ? code : 'UPLOAD_FAILED', error: `The built-in ${id} could not be added to the project. No items were added.`, operationMayHaveRun: false };
+      return { success: false, code: typeof code === 'string' && code ? code : 'UPLOAD_FAILED', error: `The built-in ${id} could not be added to the project. No items were added.`, operationMayHaveRun: !(await takeBack()) };
     }
   }
-  return options.run();
+  // `gone` is read before `run`: with another project open, `run` does the whole call there, and the links made here still go.
+  const gone = options.gone?.(), result = await options.run();
+  if (result.success && !gone) return result;
+  return await takeBack() || result.success ? result : { ...result, operationMayHaveRun: true };
 }

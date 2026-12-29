@@ -10,8 +10,10 @@
 // - lane R RC 8.1 D4 / B3 (searchExternalMedia top-level snake_case candidates, partial and provider fields, the D26 plural
 //   rule; addExternalToProject per-item added / failed, agent_id + project_asset_id, "candidate not found or expired");
 // - results §4 rule 2 (code-less Xapp failures keep `error`, Cutframe adds `code`);
-// - lane G review r1 F1 / F5 (import reloads the runtime index once after >=1 upload, none when all fail; a runtime gone
-//   after anything started is NO_PROJECT with operationMayHaveRun true);
+// - lane G review r1 F1 (import reloads the runtime index once after >=1 upload, none when all fail; a runtime gone after an
+//   import started is NO_PROJECT with operationMayHaveRun true);
+// - T20 ticket row 17, item 180 (6), in place of review r1 F5: addExternalToProject takes its links back when the runtime is
+//   gone, so its answer is the plain NO_PROJECT (more in tests/t20-takeback.test.ts);
 // - T18 r2 N1 (rulings N1, U2 plan): the agent addMedia reloads the runtime asset index once for an id it does not know;
 // - contracts §3h item 53 / §2 addExternalToProject items[].description: "the optional one-line description becomes the searchable
 //   summary" (stored trimmed on Asset.source.description; indexed as its own 'summary' chunk by analysis/search.ts FootageIndex).
@@ -68,7 +70,7 @@ function dirHandle(name: string, tree: Tree, permission: PermissionState = 'gran
 }
 const folder = (name: string, tree: Tree, permission?: PermissionState) => ({ id: name, name, handle: dirHandle(name, tree, permission), added_at: '2026-10-01T00:00:00Z' });
 
-const runtime = { projectId: 'p1', reloadAssets: vi.fn(async () => undefined) };
+const runtime = { projectId: 'p1', reloadAssets: vi.fn(async () => undefined), relink: async (ids: string[]) => { db.links = db.links.filter(l => !ids.includes((l as Any).assetId)); } };
 function ctxOf(rt: unknown = runtime): ToolContext { // ctxOf(null): no project open
   return { session: 's1', runtime: () => (rt ?? undefined) as Any, asAgent: <T>(fn: () => T) => fn(), markRead: vi.fn(), analysis: async () => ({ store: {} as Any, service: {} as Any }), dryRun: async () => undefined, ui: () => ({ selection: [], playheadMs: 0 }) };
 }
@@ -449,11 +451,12 @@ describe('t18 media: addExternalToProject (contracts §2, §3h item 53; lane R R
     // Review r1 F5: gone before anything starts stays the plain NO_PROJECT (no operationMayHaveRun).
     expect(await h('addExternalToProject', { items: [{ candidateId: p.candidate_id, type: 'image' }] }, ctxOf(null))).toEqual(NO_PROJECT);
   });
-  it('review r1 F5: the runtime gone after the first stock item started → NO_PROJECT with operationMayHaveRun true', async () => {
+  it('T20 row 17: the runtime gone after the first stock item → its link is taken back, the plain NO_PROJECT', async () => {
     const [p, u] = await search();
     const ctx = { ...ctxOf(), runtime: () => (uploads.calls.length ? undefined : runtime) as Any };
-    expect(await h('addExternalToProject', { items: [{ candidateId: p.candidate_id, type: 'image' }, { candidateId: u.candidate_id, type: 'image' }] }, ctx)).toEqual({ ...NO_PROJECT, operationMayHaveRun: true });
+    expect(await h('addExternalToProject', { items: [{ candidateId: p.candidate_id, type: 'image' }, { candidateId: u.candidate_id, type: 'image' }] }, ctx)).toEqual(NO_PROJECT);
     expect(uploads.calls).toHaveLength(1);
+    expect(db.links).toEqual([]);
   });
 });
 

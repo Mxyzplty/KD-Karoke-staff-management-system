@@ -270,7 +270,7 @@ export class Executor {
     // T22: addMedia with a built-in element or sound first imports its file into the project (async); a call that would be
     // refused imports nothing.
     if (usesCatalogue(tool, input))
-      return callCatalogueTool(runtime.tools, input, { ensure: id => runtime.addCatalogue(id), run: () => this.live() !== runtime ? this.handle(tool, input, session)
+      return callCatalogueTool(runtime.tools, input, { ensure: id => runtime.addCatalogue(id), gone: () => this.live() !== runtime, run: () => this.live() !== runtime ? this.handle(tool, input, session)
         : this.gated(runtime, tool, input, session) ?? this.watcher.asAgent(() => runtime.call(tool, input)) }).catch(unavailable);
     // T22: `fonts` first loads this browser's uploaded fonts (async), so they count and can be asked for by name.
     if (tool === 'fonts') return loadUserFonts().then(() => this.live() !== runtime ? this.handle(tool, input, session) : this.watcher.asAgent(() => runtime.call(tool, input))).catch(unavailable);

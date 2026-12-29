@@ -119,7 +119,7 @@ describe('the state in a turn (row 12)', () => {
     expect(p.controller.getState().history[0].title).toBe('Where am I?');
   });
 
-  it('S5: the state is read again for every request: the second one shows the edit and the playhead of now', async () => {
+  it('S5: the state is read again for every request: the second one shows the edit and the playhead of now, and nothing that is as before', async () => {
     const p = await panel([
       [...toolCall('c1', 'context', {}), ...toolCall('d1', 'deleteItems', { itemIds: ['v1'] }), () => setView({ playheadMs: 2500 }), stop('tool_calls')],
       [say('Deleted.'), stop('end')],
@@ -130,21 +130,24 @@ describe('the state in a turn (row 12)', () => {
     expect(p.provider.requests).toHaveLength(2);
     expect(String(p.provider.requests[1].editorState)).toContain('"playheadSeconds":2.5');
     expect(String(p.provider.requests[1].editorState)).not.toContain('"id":"v1"');
+    expect(String(p.provider.requests[1].editorState)).toContain('"items":{"v1":null}');
+    expect(String(p.provider.requests[1].editorState)).not.toContain('"canvas"');
   });
 });
 
 // ---- too large
 const failing = (status: number): Step => () => { throw new ProviderError('refused by the provider', status); };
 const file = (id: string): ChatAttachment => ({ id, name: `${id}.png`, type: 'image/png', size: 3, data: 'AAAA' });
-/** One turn on world(); the state is 'STATE 1', 'STATE 2', … per read. */
+const CHANGED = 'Editor state at this moment, only what changed (times in seconds). Every other field is as before; null means it is not listed any more; items and assets stand under their ids:';
+/** One turn on world(). The state counts its reads; `states` has each text on one line: 'STATE 1', or CHANGED and the count. */
 async function turn(replies: Step[][], messages: ChatMessage[] = [{ role: 'user', text: 'Look.' }]) {
   const editor = editorOn(world()), provider = new ScriptedProvider(replies);
   let reads = 0;
   const result = await runTurn({
     model: { connection: LOCAL, model: 'scripted' }, provider, executor: executorOn(editor), tools: CHAT_TOOLS, conversationId: 'conv-1', turnId: 'turn-1',
-    messages, editorState: async () => `STATE ${++reads}`,
+    messages, editorState: async () => `STATE\n{"read":${++reads}}`,
   });
-  return { result, requests: provider.requests, states: provider.requests.map(r => r.editorState), events: result.rows.flatMap(r => r.kind === 'event' ? [r.text] : []) };
+  return { result, requests: provider.requests, states: provider.requests.map(r => r.editorState?.replace(/\n\{"read":(\d+)\}$/, ' $1')), events: result.rows.flatMap(r => r.kind === 'event' ? [r.text] : []) };
 }
 const REFUSED = 'Earlier attachments were left out: the provider refused the request.';
 const dataOf = (request: ChatRequest) => request.messages.map(m => m.role === 'user' ? m.attachments?.[0].data : undefined);
@@ -183,7 +186,7 @@ describe('a request that is too large (row 31)', () => {
   it('S10: once earlier files are gone the state comes back; the row names only what was left out, and it stays out; this turn\'s own files never go', async () => {
     const r = await turn([[failing(413)], [failing(413)], [...toolCall('c1', 'context', {}), stop('tool_calls')], [say('One picture.'), stop('end')]], HISTORY);
     expect(r.requests).toHaveLength(4);
-    expect(r.states).toEqual(['STATE 1', undefined, 'STATE 2', 'STATE 3']);
+    expect(r.states).toEqual(['STATE 1', undefined, 'STATE 2', `${CHANGED} 3`]);
     expect(r.requests.map(q => dataOf(q).slice(0, 3))).toEqual([['AAAA', undefined, 'AAAA'], ['AAAA', undefined, 'AAAA'], [undefined, undefined, 'AAAA'], [undefined, undefined, 'AAAA']]);
     expect(r.requests[2].messages[0]).toMatchObject({ text: 'Old.', attachments: [{ name: 'old.png', type: 'image/png' }] });
     expect(r.events).toEqual([FILES_LEFT_OUT]);
@@ -242,10 +245,11 @@ const TARGETS: Target[] = [
   { protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-x', key: 'k' },
   { protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gem-x', key: 'k' },
 ];
-/** The messages list of the body streamProvider sends; the empty reply's error is not this test's concern. */
+/** The messages list of the body streamProvider sends, without the cache marks (Z1 and Z2 in t20-cache.test.ts read those); the empty
+ *  reply's error is not this test's concern. */
 async function sent(target: Target, request: Partial<ChatRequest>): Promise<any[]> {
   let body: any;
-  const fetcher = (async (_url: unknown, init?: RequestInit) => { body = JSON.parse(String(init?.body)); return new Response(''); }) as typeof fetch;
+  const fetcher = (async (_url: unknown, init?: RequestInit) => { body = JSON.parse(String(init?.body), (key, value) => key === 'cache_control' ? undefined : value); return new Response(''); }) as typeof fetch;
   try { for await (const _ of streamProvider(target, fetcher).stream({ messages: [], tools: [], ...request })) { /* no events */ } } catch { /* ended early */ }
   return body.messages ?? body.contents;
 }

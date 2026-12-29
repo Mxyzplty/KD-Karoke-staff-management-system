@@ -39,6 +39,7 @@ import { remuxCandidate, remuxTracks } from './remux';
 import { AAC_FLUSH_SAMPLES, AAC_FRAME, encodeShortAac, isShortAac } from './short-aac';
 import { estimateBytes, openSink, removeExportFile } from './sinks';
 import type { Sink, SinkKind, SinkOptions, SinkResult, WritableHandle } from './sinks';
+import { skipGuardFor } from './skip-guard';
 import { negotiateContainerAudio, negotiateOutput, outputFormat, typedBlob } from './webm';
 import type { Container } from './webm';
 
@@ -228,6 +229,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     await graphicCacheCounter.start();
     const canvas = new OffscreenCanvas(size.width, size.height), ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const i420 = new Uint8Array(size.width * size.height * 3 / 2), keyEvery = Math.max(1, Math.round(KEYFRAME_S * fps));
+    const skipGuard = skipGuardFor(negotiated.packet, size.width, size.height);
     const notRendered = new Map<string, Pending & { firstMs: number }>();
     const refs = new Map<string, Promise<VideoRef>>();
     const videoItems = withCellItems(exportedItems(doc)).filter(i => i.type === 'video').map(item => ({ item, key: keyOf(item) }));
@@ -288,6 +290,8 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
       const image = ctx.getImageData(0, 0, size.width, size.height);
       lap('readbackMs');
       rgbaToI420(image.data, size.width, size.height, i420);
+      // T43 (skip-guard.ts): H.264 only. The warm-up frame copies this frame 0, which is a key frame, so it is never nudged.
+      skipGuard?.(i420, k % keyEvery === 0);
       const frame = new VideoFrame(i420, { format: 'I420', codedWidth: size.width, codedHeight: size.height, timestamp: Math.round(ts * 1e6), duration: Math.round(1e6 / fps), colorSpace: BT709 });
       lap('convertMs');
       while (!exportFaults.noBackpressure && encoder.encodeQueueSize >= MAX_ENCODE_QUEUE && !encodeError) { stats.encodeWaits++; await waitFor(encoder, 'dequeue', 250); }

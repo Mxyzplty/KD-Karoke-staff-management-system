@@ -6,8 +6,8 @@ import { userParts } from './attachments';
 import { cachedSystem, markCache } from './cache';
 import { answerError, callIds, ChatProviderError, checked } from './errors';
 import { imagePart, pictureParts, splitImages } from './images';
-import { CHAT_MAX_TOKENS, sendable } from './outgoing';
-import type { ChatEvent, ChatMessage, ChatProvider, ChatRequest, TokenUsage } from './provider';
+import { CHAT_MAX_TOKENS, isRecord, sendable } from './outgoing';
+import type { ChatEvent, ChatMessage, ChatProvider, ChatRequest, SentMessage, TokenUsage } from './provider';
 import { addState, REQUEST_LIMIT, TOO_LARGE } from './snapshot';
 import { SYSTEM_TEXT } from './system';
 
@@ -88,15 +88,18 @@ function openaiMessages(messages: ChatMessage[]): unknown[] {
   flush();
   return out;
 }
-/** Anthropic folds a run of tool results, then the guidance text, into one user message (D-b); pictures stay in their own result. */
-function anthropicMessages(messages: ChatMessage[]): unknown[] {
+/** Only Anthropic's own server gets cache marks and its reasoning back; another compatible server gets the body as before (lane A, 23 Dec). */
+const isAnthropic = (url: string) => originOf(url) === 'https://api.anthropic.com';
+/** Anthropic folds a run of tool results, then the guidance text, into one user message (D-b); pictures stay in their own result.
+ *  A reply of this turn with reasoning goes back as it came (`content`): the server checks that its blocks are whole and in order. */
+function anthropicMessages(messages: SentMessage[]): unknown[] {
   const out: unknown[] = [];
   let results: unknown[] | null = null, texts: unknown[] = [];
   const flush = () => { if (results) { out.push({ role: 'user', content: [...results, ...texts] }); results = null; texts = []; } };
   for (const m of messages) {
     if (m.role === 'assistant') {
       flush();
-      out.push({ role: 'assistant', content: [
+      out.push({ role: 'assistant', content: m.content ?? [
         ...(m.text ? [{ type: 'text', text: m.text }] : []),
         ...m.calls.map(c => ({ type: 'tool_use', id: c.id, name: c.name, input: c.input })),
       ] });
@@ -133,21 +136,31 @@ function geminiContents(messages: ChatMessage[]): unknown[] {
   flush();
   return out;
 }
+/** The request's messages as one protocol has them, each with the state text that stands behind it. They are built in parts that end at
+ *  a state, so a later message is never joined to an earlier part: that stays as the request before sent it. */
+function withStates(protocol: Target['protocol'], { messages, kept, editorState }: ChatRequest, build: (messages: SentMessage[]) => unknown[]): unknown[] {
+  const list = sendable(messages.map((m, i) => ({ ...m, ...kept?.[i] }))), out: unknown[] = [];
+  let start = 0;
+  for (const [i, m] of list.entries()) {
+    const last = i === list.length - 1, state = last ? editorState : m.state;
+    if (last || state !== undefined) { out.push(...addState(protocol, build(list.slice(start, i + 1)), state)); start = i + 1; }
+  }
+  return out;
+}
 function buildRequest(target: Target, request: ChatRequest): { url: string; body: unknown } {
-  const b = base(target.baseUrl), messages = sendable(request.messages);
+  const b = base(target.baseUrl);
   if (target.protocol === 'anthropic') {
-    // Only Anthropic's own server gets cache marks; another compatible server gets the body as before (lane A, 23 Dec).
-    const cache = originOf(target.baseUrl) === 'https://api.anthropic.com', built = anthropicMessages(messages);
+    const cache = isAnthropic(target.baseUrl), messages = withStates('anthropic', request, anthropicMessages);
     return {
       url: `${b}/v1/messages`,
       body: { model: target.model, max_tokens: CHAT_MAX_TOKENS, stream: true, system: cache ? cachedSystem(SYSTEM_TEXT) : SYSTEM_TEXT,
-        messages: addState('anthropic', cache ? markCache(built) : built, request.editorState),
+        messages: cache ? markCache(messages, request.editorState !== undefined) : messages,
         tools: request.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) },
     };
   }
   if (target.protocol === 'gemini') return {
     url: `${b}/v1beta/models/${encodeURIComponent(target.model)}:streamGenerateContent?alt=sse`,
-    body: { systemInstruction: { parts: [{ text: SYSTEM_TEXT }] }, contents: addState('gemini', geminiContents(messages), request.editorState),
+    body: { systemInstruction: { parts: [{ text: SYSTEM_TEXT }] }, contents: withStates('gemini', request, geminiContents),
       tools: [{ functionDeclarations: request.tools.map(t => ({ name: t.name, description: t.description, parametersJsonSchema: t.inputSchema })) }] },
   };
   return {
@@ -155,7 +168,7 @@ function buildRequest(target: Target, request: ChatRequest): { url: string; body
     body: { model: target.model, stream: true,
       // OpenAI sends usage only when asked (plan v2 §5.2, Q2 (b)); another compatible server gets the body as before.
       ...(originOf(target.baseUrl) === 'https://api.openai.com' ? { stream_options: { include_usage: true } } : {}),
-      messages: [{ role: 'system', content: SYSTEM_TEXT }, ...addState('openai', openaiMessages(messages), request.editorState)],
+      messages: [{ role: 'system', content: SYSTEM_TEXT }, ...withStates('openai', request, openaiMessages)],
       tools: request.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })) },
   };
 }
@@ -192,9 +205,12 @@ async function* openaiEvents(src: AsyncGenerator<SseEvent>, url: string, own: (i
   if (!ended) throw earlyEnd(url);
 }
 /** Anthropic: message_start gives the input counts at once, with output 0 (row 17), message_delta the output; a tool_use block gives toolStart, input_json_delta
- *  joins the input, content_block_stop gives toolEnd; message_stop stops; an error event throws; ping is ignored (D-e). */
+ *  joins the input, content_block_stop gives toolEnd; message_stop stops; an error event throws; ping is ignored (D-e). A reply with
+ *  reasoning from Anthropic's own server gives its whole content with the stop: thinking and signature joined from their deltas, any
+ *  other block as received, and a call with our id and an object input, as its result and `sendable` have them. */
 async function* anthropicEvents(src: AsyncGenerator<SseEvent>, url: string, own: (id: unknown) => string): AsyncGenerator<ChatEvent> {
-  const blocks = new Map<number, { id: string; name: string; args: string; tool: boolean }>();
+  const blocks = new Map<number, { id: string; name: string; args: string; tool: boolean }>(), content = new Map<number, Record<string, any>>();
+  const join = (index: number, key: string, delta: string) => { const block = content.get(index); if (block) block[key] = (block[key] ?? '') + delta; };
   let known: TokenUsage = { input: 0, output: 0 }, hadCall = false, ended = false;
   // The last known value of each count, never a sum: message_delta's counts are cumulative. A cache count the server never sent is left out.
   const usage = (sent: any, output: number): ChatEvent => {
@@ -209,23 +225,34 @@ async function* anthropicEvents(src: AsyncGenerator<SseEvent>, url: string, own:
       const cb = json.content_block;
       if (cb?.type === 'tool_use') {
         const entry = { id: own(cb.id), name: cb.name, args: '', tool: true };
-        blocks.set(json.index, entry); hadCall = true;
+        blocks.set(json.index, entry); content.set(json.index, { ...cb, id: entry.id, input: {} }); hadCall = true;
         yield { type: 'toolStart', id: entry.id, name: entry.name };
-      } else blocks.set(json.index, { id: '', name: '', args: '', tool: false });
+      } else { blocks.set(json.index, { id: '', name: '', args: '', tool: false }); content.set(json.index, { ...cb }); }
     } else if (json.type === 'content_block_delta') {
       const d = json.delta;
-      if (d?.type === 'text_delta') yield { type: 'text', text: d.text };
+      if (d?.type === 'text_delta') { join(json.index, 'text', d.text); yield { type: 'text', text: d.text }; }
+      else if (d?.type === 'thinking_delta') join(json.index, 'thinking', d.thinking);
+      else if (d?.type === 'signature_delta') join(json.index, 'signature', d.signature);
       else if (d?.type === 'input_json_delta') {
         const b = blocks.get(json.index);
         if (b) { b.args += d.partial_json; if (d.partial_json !== '') yield { type: 'toolInput', id: b.id, delta: d.partial_json }; }
       }
     } else if (json.type === 'content_block_stop') {
       const b = blocks.get(json.index);
-      if (b?.tool) yield { type: 'toolEnd', id: b.id, input: parseInput(b.args) };
+      if (b?.tool) {
+        const input = parseInput(b.args);
+        if (isRecord(input)) content.get(json.index)!.input = input;
+        yield { type: 'toolEnd', id: b.id, input };
+      }
     } else if (json.type === 'message_delta') {
       if (json.usage) yield usage(json.usage, json.usage.output_tokens ?? known.output);
-    } else if (json.type === 'message_stop') { yield { type: 'stop', reason: hadCall ? 'tool_calls' : 'end' }; ended = true; }
-    else if (json.type === 'error') throw new ProviderError(String(json.error?.message ?? 'stream error'));
+    } else if (json.type === 'message_stop') {
+      // The server refuses a text of blanks only.
+      const whole = [...content.values()].filter(block => block.type !== 'text' || block.text?.trim());
+      const reasoned = isAnthropic(url) && whole.some(block => block.type === 'thinking' || block.type === 'redacted_thinking');
+      yield { type: 'stop', reason: hadCall ? 'tool_calls' : 'end', ...(reasoned ? { content: whole } : {}) };
+      ended = true;
+    } else if (json.type === 'error') throw new ProviderError(String(json.error?.message ?? 'stream error'));
   }
   if (!ended) throw earlyEnd(url);
 }

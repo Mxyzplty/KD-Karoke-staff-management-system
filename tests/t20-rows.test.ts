@@ -173,7 +173,7 @@ describe('a failed Revert (ticket row 19)', () => {
 });
 
 describe('undo after an agent turn (ticket row 21)', () => {
-  // The clause "the next request reflects the undone state" with no tool call waits for the editor snapshot in each request (row 12).
+  // The clause "the next request reflects the undone state": R21 by a read, R21b by the editor state in the request itself (row 12).
   it('R21: undo takes back the agent\'s last command and only that one; the next turn\'s read shows the undone state to the model', async () => {
     const { controller, editor, provider } = await chat({ replies: () => [
       [...toolCall('c1', 'context', {}), ...shape('s1', 0), ...toolCall('d1', 'deleteItems', { itemIds: ['v1'] }), ...toolCall('c2', 'context', {}), stop('tool_calls')], [say('Added a shape and deleted the clip.'), stop('end')],
@@ -190,6 +190,21 @@ describe('undo after an agent turn (ticket row 21)', () => {
     const request = provider.requests.at(-1)!;
     expect(JSON.stringify(resultIn(request, 'c2'))).not.toContain('"v1"');
     expect(JSON.stringify(resultIn(request, 'c3')), 'the read after the undo').toContain('"v1"');
+  });
+
+  it('R21b: the first request of the next turn carries the undone state itself, with no tool call', async () => {
+    const { controller, editor, provider } = await chat({ replies: () => [
+      [...toolCall('c1', 'context', {}), ...toolCall('d1', 'deleteItems', { itemIds: ['v1'] }), stop('tool_calls')], [say('Deleted the first clip.'), stop('end')],
+      [say('The clip is back.'), stop('end')],
+    ] });
+    await send(controller, 'Delete the first clip.');
+    expect(itemIds(editor)).toEqual(['v2']);
+    const sent = provider.requests.length;
+    expect(String(provider.requests.at(-1)!.editorState), 'before the undo').not.toContain('"id":"v1"');
+    expect(editor.intent({ type: 'undo' })).toEqual({ ok: true });
+    await send(controller, 'What is on the timeline?');
+    // Only the first request of the turn: what the later ones carry is not this row's.
+    expect(String(provider.requests[sent].editorState), 'after the undo').toContain('"id":"v1"');
   });
 });
 

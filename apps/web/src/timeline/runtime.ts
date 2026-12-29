@@ -294,13 +294,25 @@ export function createRuntime(host: Host, options: RuntimeOptions = {}) {
   const call = (name: string, args: RecordData = {}): ToolResult => callTool(tools, name, args);
   /** Set duration / Set fps / Set background, one undo step each (no UI control or agent tool reaches them yet). */
   const setSetting = (label: 'Set duration' | 'Set fps' | 'Set background', change: Parameters<typeof setSettings>[1]) => run(label, doc => setSettings(doc, change));
+  /** The assets that the document uses now, also in a layout cell: their links stay. T20 row 17: also the open editor's document when
+   *  it is the same project, opened again while an old call still ran in this runtime. */
+  const usedAssets = (): Set<unknown> => {
+    const docs = [bus.doc];
+    if (activeRuntime && options.projectId && activeRuntime.projectId === options.projectId) docs.push(activeRuntime.bus.doc);
+    return new Set<unknown>(docs.flatMap(doc => withCellItems(doc.items)).map(i => i.metadata?.assetId));
+  };
   /** T22 (agent addMedia): the built-in's project asset, indexed under its stored id and under the catalogue id. Resolves
-   *  to an undo: the index keys this call added are removed and the link it made is taken back. */
+   *  to an undo: the index keys this call added are removed and the link it made is taken back. T20 row 17: not when the
+   *  document uses the asset by then: a call that a Stop left behind can end after the next turn placed the same element. */
   const addCatalogue = async (id: string) => {
     if (!options.addCatalogue) throw new CommandError('UPLOAD_FAILED', 'Built-in elements and sounds cannot be added here.');
     const { asset: a, undo } = await options.addCatalogue(id), added = [a.id, id].filter(key => !assets.has(key));
     assets.set(a.id, a); assets.set(id, a);
-    return async () => { for (const key of added) assets.delete(key); await undo(); };
+    return async () => {
+      if (usedAssets().has(a.id)) return;
+      for (const key of added) assets.delete(key);
+      await undo();
+    };
   };
   /** T18: reloads the asset index now, so assets an agent tool just linked resolve by agent id in the next call. */
   const reloadAssets = async (): Promise<void> => {
@@ -315,9 +327,9 @@ export function createRuntime(host: Host, options: RuntimeOptions = {}) {
    *  does not stop the rest and is told in one notice. */
   let linking: Promise<void> = Promise.resolve();
   const relink = (assetIds: string[], linked: boolean): Promise<void> => linking = linking.then(async () => {
-    const used = new Set(linked ? [] : withCellItems(bus.doc.items).map(i => i.metadata?.assetId)), failed = new Set<string>();
+    const failed = new Set<string>();
     const attempt = async (step: () => Promise<void> | undefined) => { try { await step(); } catch (e) { failed.add((e as Error).message); } };
-    for (const id of assetIds) if (!used.has(id)) await attempt(() => options.linkAsset?.(id, linked));
+    for (const id of assetIds) if (linked || !usedAssets().has(id)) await attempt(() => options.linkAsset?.(id, linked));
     await attempt(reloadAssets);
     if (failed.size) notify(`The project's media could not be updated: ${[...failed].join(' ')}`);
   });

@@ -4,7 +4,7 @@
 // failures keep Xapp's shape (the lower-snake code in `error`) and add the same value as `code` (error codes §11).
 import { fileKind, folderPermission, folders, importFromAllowedDir } from '../../media/folders';
 import { parseAllowedPath } from '../../media/files';
-import { addStockToProject, readKeys, searchPhotos, searchSounds, searchVideos } from '../../media/stock';
+import { addStockToProject, keepStock, leaveStock, readKeys, searchPhotos, searchSounds, searchVideos, takeBackStock } from '../../media/stock';
 import type { Provider, StockItem, StockKeys, StockPage } from '../../media/stock';
 import type { ProjectStore } from '../../store/database';
 import { NO_PROJECT } from '../protocol';
@@ -129,24 +129,36 @@ async function searchStock(input: Record<string, unknown>): Promise<ToolResult> 
 }
 async function addStock(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const items = (Array.isArray(input.items) ? input.items : []) as { candidateId: string; type: MediaType; description?: string }[];
-  const projectId = ctx.runtime()?.projectId;
-  if (!projectId) return NO_PROJECT;
+  const home = ctx.runtime(), projectId = home?.projectId;
+  if (!home || !projectId) return NO_PROJECT;
   // RC 8.1 D4 / B3: per-item results; `failed` uses snake_case candidate_id as stored (Xapp code-less; we add `code`).
   const db = await store(), done: { candidateId: string; item: StockItem; assetId: string; alreadyInProject: boolean }[] = [], failed: { candidate_id: string; error: string; code: string }[] = [];
-  // Results §1 rule 2 (review r1 F5): once a download has started, a lost runtime may leave links behind.
-  let started = false;
-  const gone = (): ToolResult => started ? { ...NO_PROJECT, operationMayHaveRun: true } : NO_PROJECT;
+  // T20 row 17: a call that a Stop or a closed project leaves behind takes its links back, last first, but not one that another running
+  // call has asked for too: the last of them that is stopped does that (media/stock.ts, `askers`). The library copies stay.
+  // A link that is still there (the unlink failed, or the timeline uses the asset by now) means that the call may have run. That is
+  // read under the item's lock too: a later call that waits for the item makes the link again, and that one is its own.
+  const call = {};
+  const gone = async (): Promise<ToolResult> => {
+    let left = false;
+    for (const d of [...done].reverse()) await takeBackStock(projectId, d.item, call, async () => {
+      await home.relink([d.assetId], false);
+      if ((await db.projectAssets(projectId)).some(l => l.assetId === d.assetId)) left = true;
+    });
+    return left ? { ...NO_PROJECT, operationMayHaveRun: true } : NO_PROJECT;
+  };
+  // A throw ends the call: it no longer counts for any of its items, so another call that asked for one can still take it back.
+  const orLeave = <T>(step: Promise<T>): Promise<T> => step.catch(e => { for (const d of done) leaveStock(projectId, d.item, call); throw e; });
   for (const it of items) {
     const item = CANDIDATES.get(it.candidateId);
     if (!item) { failed.push({ candidate_id: it.candidateId, error: 'candidate not found or expired', code: 'CANDIDATE_NOT_FOUND' }); continue; }
     if (item.type !== it.type) { failed.push({ candidate_id: it.candidateId, error: `candidate is ${item.type}, not ${it.type}`, code: 'CANDIDATE_TYPE_MISMATCH' }); continue; }
-    started = true;
-    try { const r = await addStockToProject(db, projectId, item, {}, it.description); done.push({ candidateId: it.candidateId, item, assetId: r.asset.id, alreadyInProject: r.alreadyInProject }); }
+    try { const r = await addStockToProject(db, projectId, item, {}, it.description, call); done.push({ candidateId: it.candidateId, item, assetId: r.asset.id, alreadyInProject: r.alreadyInProject }); }
     catch (e) { const err = e as { code?: string; message?: string }; failed.push({ candidate_id: it.candidateId, error: err.message || 'The stock download failed.', code: err.code || 'UPLOAD_FAILED' }); }
-    if (!ctx.runtime()) return gone();
+    if (!ctx.runtime()) return orLeave(gone());
   }
-  const ids = await agentIds(ctx, db, projectId, done.map(d => d.assetId));
-  if (!ids) return gone();
+  const ids = await orLeave(agentIds(ctx, db, projectId, done.map(d => d.assetId)));
+  if (!ids) return orLeave(gone());
+  for (const d of done) keepStock(projectId, d.item);
   const added = done.map((d, i) => ({ candidateId: d.candidateId, title: d.item.name, agent_id: ids[i], project_asset_id: d.assetId, source: d.item.provider, type: d.item.type, already_in_project: d.alreadyInProject }));
   if (!added.length && failed.length) return { success: false, code: failed[0].code, added, failed };
   return { success: true, added, failed };

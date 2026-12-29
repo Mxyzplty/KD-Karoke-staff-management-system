@@ -44,7 +44,7 @@ export interface TurnOptions {
   // T20 slice 2a (lane A 00:41, Q1; supersedes C4/C5).
   todo?: TodoState;
   onStep?: (state: TurnState) => Promise<void>;
-  /** Read again before every model request (row 12). */
+  /** Read again before every model request (row 12). The turn's first one has it whole, the later ones what changed (snapshot.ts). */
   editorState?: () => Promise<string>;
   /** What interact's check reads from the editor. */
   cards?: CardContext;

@@ -105,14 +105,39 @@ export async function searchSounds(keys: StockKeys, query: string, page: number,
 /** Sound row duration: one decimal + "s" (part 3 §46.3). */
 export const soundDuration = (ms: number | null) => `${((ms ?? 0) / 1000).toFixed(1)}s`;
 const extensionFor = (type: string, url: string) => (url.match(/\.(jpe?g|png|webp|mp4|mov|webm|mp3|ogg|wav)(?:$|\?)/i)?.[1] ?? (type === 'image' ? 'jpg' : type === 'video' ? 'mp4' : 'mp3')).toLowerCase();
+const stockLock = (item: StockItem) => lockNames.identity(`stock:${item.provider}:${item.type}:${item.provider_id}`);
+/** T20 row 17: the running agent calls that asked for a project's stock link which one of them made. Only the last of them that is
+ *  stopped may take the link back: another one may still answer that the item is in the project. No entry: the link stays (it is older
+ *  than the calls, the user added it, or a call that asked for it has ended well). */
+const askers = new Map<string, Set<object>>();
+const askersKey = (projectId: string, item: StockItem) => JSON.stringify([projectId, item.provider, item.type, item.provider_id]);
+/** `call` no longer asks for the item. True if it was the last one that did. */
+function leave(key: string, call: object): boolean {
+  const calls = askers.get(key);
+  return !!calls?.delete(call) && !calls.size && askers.delete(key);
+}
+/** A stopped call leaves the item, and runs `unlink` if it was the last one that asked for it. Under the item's lock: a call that asks
+ *  for the item meanwhile waits, finds no link and makes it again; one that waited already is among the askers by now. */
+export function takeBackStock(projectId: string, item: StockItem, call: object, unlink: () => Promise<void>): Promise<void> {
+  return withLock(stockLock(item), async () => { if (leave(askersKey(projectId, item), call)) await unlink(); });
+}
+/** A call has ended by a throw: it takes nothing back. Another call that still asks for the item decides; without one the link stays. */
+export const leaveStock = (projectId: string, item: StockItem, call: object) => { leave(askersKey(projectId, item), call); };
+/** A call has ended well and has answered that the item is in the project: no call takes the link back any more. */
+export const keepStock = (projectId: string, item: StockItem) => { askers.delete(askersKey(projectId, item)); };
 /**
  * Add to project (§32): download into the library with attribution and licence, link to the project. An item already
  * linked to the project ("already in project", Xapp's 409) adds no new asset and returns the existing one.
- * `description` (T18 addExternalToProject) is stored on a new asset's source as its searchable summary.
+ * `description` (T18 addExternalToProject) is stored on a new asset's source as its searchable summary. `call` is the agent
+ * call that asks: it joins the `askers` of a link that one of them made. Without one it is the user, and the link stays.
  */
-export function addStockToProject(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions = {}, description?: string): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
+export function addStockToProject(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions = {}, description?: string, call?: object): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
   // Lookup, download and insert are serialized per provider item (review F6): a double click or a second tab reuses it.
-  return withLock(lockNames.identity(`stock:${item.provider}:${item.type}:${item.provider_id}`), () => addUnderLock(store, projectId, item, options, description));
+  return withLock(stockLock(item), async () => {
+    const added = await addUnderLock(store, projectId, item, options, description), key = askersKey(projectId, item), calls = askers.get(key);
+    if (!call) askers.delete(key); else if (calls) calls.add(call); else if (!added.alreadyInProject) askers.set(key, new Set([call]));
+    return added;
+  });
 }
 async function addUnderLock(store: ProjectStore, projectId: string, item: StockItem, options: IngestOptions, description?: string): Promise<{ asset: Asset; alreadyInProject: boolean; preparing: Promise<unknown>[] }> {
   const links = await store.projectAssets(projectId), library = (await store.library()).assets;
