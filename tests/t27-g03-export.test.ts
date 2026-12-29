@@ -150,7 +150,7 @@ describe('G-03 --export (T27 slice 3; synthetic stored folder and an injected ex
       expect(report.export?.status).toBe('failed');
       const diffs = report.export!.diffs as FrameDiff[];
       expect(diffs.length).toBeGreaterThan(0);
-      expect(diffs.every(d => d.slot === want.slot && Number.isInteger(d.frame) && d.path.startsWith(`frames/export/slot${String(want.slot).padStart(2, '0')}-`))).toBe(true);
+      expect(diffs.every(d => d.slot === want.slot && Number.isInteger(d.frame) && d.path.startsWith(`frames/export/slot${String(want.slot).padStart(2, '0')}-`)), JSON.stringify(diffs.filter(d => !(d.slot === want.slot && Number.isInteger(d.frame) && d.path.startsWith(`frames/export/slot${String(want.slot).padStart(2, '0')}-`))).map(({ path, check, expected, actual }) => ({ path, check, expected, actual })))).toBe(true);
       expect(diffs).toContainEqual(expect.objectContaining({ part: 'frame', check: want.check, frame: want.frame,
         ...want.grapheme === undefined ? {} : { grapheme: want.grapheme } }));
       if (want.check === 'ssim') expect(diffs.find(d => d.check === 'ssim')!.actual as number).toBeLessThan(MIN_SSIM);

@@ -34,6 +34,7 @@ import { BT709, rgbaToI420 } from './i420';
 import { exportedItems, outputSize, precheck, prepare } from './prep';
 import { primedEncoder } from './prime';
 import type { Range, Resolution } from './prep';
+import { opusEnd } from './opus-end';
 import { AUDIO, audioSupported, DEFAULT_BITRATE } from './probe';
 import { remuxCandidate, remuxTracks } from './remux';
 import { AAC_FLUSH_SAMPLES, AAC_FRAME, encodeShortAac, isShortAac } from './short-aac';
@@ -176,7 +177,7 @@ export async function runExport(o: ExportOptions): Promise<ExportResult> {
     output.addVideoTrack(videoSource, { frameRate: fps });
     const totalAudio = Math.round(durationS * SAMPLE_RATE);
     const shortSource = isShortAac(audio?.codec, totalAudio) ? new EncodedAudioPacketSource('aac') : null;
-    const audioSource = audio && !shortSource ? new AudioSampleSource({ codec: audio.codec, bitrate: AUDIO.bitrate }) : null;
+    const audioSource = audio && !shortSource ? new AudioSampleSource({ codec: audio.codec, bitrate: AUDIO.bitrate, onEncodedPacket: audio.codec === 'opus' ? opusEnd(totalAudio) : undefined }) : null;
     if (shortSource) output.addAudioTrack(shortSource);
     if (audioSource) output.addAudioTrack(audioSource);
     setupFault();

@@ -12,7 +12,7 @@ import { completed, runExport, type Run } from './t16a-support';
 
 export const PIPELINE_PATH = '/src/export/pipeline.ts';
 /** Repository source pin of apps/web/src/export/pipeline.ts (D39 method §8). */
-export const PIPELINE_SHA256 = '702897bcf33f4d30299b5ad3209c3306eba273bed6f98bd534cea742b5968123';
+export const PIPELINE_SHA256 = '6d1c752411b4ec77690e12725cc8a9d6fd4b29c0d24dd6653f0eb201a6ab25a8';
 /** vendor/roboto/Roboto-Bold.ttf, the bundled caption face. */
 export const FONT_SHA256 = 'baf44ce81636cc927fc27768437e5da853bac699e8aaf832d042f0dfed29b4b4';
 export const ANCHOR = 'const image = ctx.getImageData(0, 0, size.width, size.height);';

@@ -34,7 +34,8 @@ export function AgentLink({ path }: { path: string }) {
   useEffect(() => { agentLink.setProject(projectId); agentStatus.set(null); }, [projectId]);
   return null;
 }
-export function AgentPanel() {
+/** hideStatus: an upload or export runs, whose progress wins over the agent's line (the editor's badge popover sets it). */
+export function AgentPanel({ hideStatus }: { hideStatus?: boolean }) {
   const state = useLink(), [code, setCode] = useState(''), [port, setPort] = useState('');
   // Contract A: discovery runs when the user opens this panel, never in the background.
   useEffect(() => { if ((state.status === 'idle' || state.status === 'lost') && !agentLink.state.probing) void agentLink.probe(Number(port) || undefined); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -42,7 +43,7 @@ export function AgentPanel() {
   useEffect(() => { agentLink.refreshClients(); }, [s]);
   const portNumber = () => { const n = Number(port); return Number.isInteger(n) && n > 0 && n <= 65535 ? n : undefined; };
   return <section style={panel} aria-label="Agent link" data-testid="agent-link-panel">
-    <AgentStatusLine testId="agent-panel-status" />
+    {!hideStatus && <AgentStatusLine testId="agent-panel-status" />}
     {(s === 'idle' || s === 'lost') && <>
       <p style={{ margin: 0 }}>{s === 'lost' ? 'The connection to the helper was lost.' : 'Let an MCP client (Claude Code, Codex, …) edit this project through the local helper.'}</p>
       <p style={{ margin: 0, color: 'var(--muted)' }} data-testid="agent-link-helper">{state.probing ? 'Looking for the helper…' : state.helper ? `Helper ${state.helper.version} found on port ${state.helper.port}.` : state.helper === null ? 'No helper is running. Start it with npx cutframe-connect.' : ''}</p>

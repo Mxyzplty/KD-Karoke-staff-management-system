@@ -14,11 +14,11 @@
 //                            alone has peak 0.507 (800 samples) and 0.531 (960) for an input peak of 0.500, so 1.01 and 1.06 x the
 //                            input. A silent packet gives about 0.01 x. The limit, 0.5 x the source's peak per channel, was fixed
 //                            before any run. AAC path only.
-//   "short Opus rule"      = where this browser has no AAC-LC encoder: every check of t16a-support expectOpus (Q-F), but exactly 2 Opus
-//                            packets in place of its upper limit, "at most 1 frame of extra sound". An Opus packet is 20 ms, and the
-//                            encoder writes 2 of them for one frame of 16.7 or 20 ms (measured on Ubuntu, below), so 40 ms of sound:
-//                            the one-frame limit can't hold for A. Author, item 172, 24 Dec 2026, this file only.
-//                            The two test titles still say "Opus by the Q-F rule", so that no test list changes (lane A's call).
+//   "short Opus rule"      = where this browser has no AAC-LC encoder: t16a-support expectOpus (Q-F, at most 1 frame of extra sound), and
+//                            exactly 2 Opus packets that hold data (Author, item 172, 24 Dec 2026). An Opus packet is 20 ms, and the
+//                            encoder writes 2 of them for one frame of 16.7 or 20 ms (measured on Ubuntu, below). From 24 to 28 Dec the
+//                            2 packets stood in place of the one-frame limit, because they lasted 40 ms. Since export/opus-end.ts the
+//                            last packet ends with the sound, so the limit holds again (lane A, 28 Dec 2026).
 // The document: 320 x 180, 2 s. A 2 s testsrc2 + 440 Hz sine clip (makeAudioClip) lies on a video track, fully covered by full-frame
 // rectangles (layerOrder is bottom first): P (0-990 ms) and Q (990-1030 ms) on o1, R (1010-2000 ms) on o2 above them. So Q shows
 // from 990 to 1010 ms only, and only the range's frame falls inside it: at 60 fps frame 60 is 1000 ms (59: 983.3, 61: 1016.7);
@@ -30,11 +30,11 @@
 // (Opus, so no loudness check). That was wrong for A: in the Ubuntu gate of 24 Dec 2026 A was red at the one-frame limit (0.023333 s
 // against 0.016667 s); B passed, its gap was not recorded. Measured with the short Opus rule on 9723de55, Ubuntu container, 24 Dec
 // 2026: A and B green, each with 2 audio packets and 0.040000 s of audio; video 0.016667 s (A) and 0.020000 s (B), so 23.333 ms and
-// 20 ms of extra sound.
+// 20 ms of extra sound. Predicted with export/opus-end.ts, Ubuntu: A and B green, still 2 packets, 6.5 ms of extra sound in both.
 import { test, expect, type Page } from '@playwright/test';
 import { ffmpegAvailable } from '../media-fixtures';
 import { skipTour } from './t02-support';
-import { OPUS_MESSAGE, aacSupported, completed, decodePcm, decodeRgba, makeAudioClip, packets, rectShape, runExport, setup, streams, videoFrames, type Run } from './t16a-support';
+import { aacSupported, completed, decodePcm, decodeRgba, expectOpus, makeAudioClip, packets, rectShape, runExport, setup, streams, videoFrames, type Run } from './t16a-support';
 
 const W = 320, H = 180, MS = 2000;
 const COLOURS = { P: [255, 0, 0], Q: [0, 255, 0], R: [0, 0, 255] } as const;
@@ -83,29 +83,23 @@ const expectShortAac = (run: Run, fps: number, source: string) => {
     expect(q.out, `${q.c}: peak of the export against 0.5 x the source's`).toBeGreaterThanOrEqual(0.5 * q.source);
   }
 };
-/** The checks of t16a-support expectOpus (Q-F), with exactly 2 Opus packets of 20 ms (960 samples) in place of its upper limit of
- *  1 frame on audio duration - video duration (Author, item 172, this file only). */
+/** t16a-support expectOpus (Q-F, the one-frame limit included), and exactly 2 Opus packets that hold data (Author, item 172). */
 const expectShortOpus = (run: Run, fps: number) => {
-  const r = run.result!, all = streams(run.file!), v = all.find(s => s.codec_type === 'video'), a = all.find(s => s.codec_type === 'audio');
-  expect(r.audioCodec).toBe('opus'); expect(r.messages).toContain(OPUS_MESSAGE);
-  expect(all.map(s => s.codec_type).sort()).toEqual(['audio', 'video']);
-  expect(a).toMatchObject({ codec_name: 'opus', sample_rate: '48000', channels: 2 });
+  const all = streams(run.file!), v = all.find(s => s.codec_type === 'video'), a = all.find(s => s.codec_type === 'audio');
   const gap = Number(a.duration) - Number(v.duration), audioPackets = packets(run.file!, 'a:0');
   note('short Opus', `${audioPackets.length} audio packets, audio duration ${a.duration}, video duration ${v.duration}, audio - video duration ${gap * 1000} ms, audio start ${a.start_time}, video start ${v.start_time}`);
-  expect(Math.abs(Number(a.start_time) - Number(v.start_time))).toBeLessThanOrEqual(1 / fps);
-  expect(gap).toBeGreaterThanOrEqual(-1e-6);
+  expectOpus(run, fps);
   expect(audioPackets, 'audio packets (ffprobe)').toHaveLength(2);
   for (const q of audioPackets) expect(q.size, 'bytes in an audio packet').toBeGreaterThan(0);
-  expect(Number(a.duration) * 48000 / 960, 'audio packets (track duration / 960 samples)').toBeCloseTo(2, 3);
 };
 
 /** Exports the one frame and checks it: 1 completed, 2 result.frames, 3 ffprobe's frame count, 4 the centre pixel nearest Q,
- *  5 the audio (A14, one packet and the loudness on AAC; on Opus the Q-F checks with exactly 2 packets, 40 ms, in place of the
- *  one-frame limit, because an Opus packet is 20 ms and the encoder writes 2 for one frame: Author, item 172). */
+ *  5 the audio (A14, one packet and the loudness on AAC; on Opus the Q-F checks and exactly 2 packets, the number the encoder
+ *  writes for one frame: Author, item 172). */
 async function check(page: Page, fps: number, range: { startS: number; endS: number }) {
   const source = makeAudioClip(2), { id } = await setup(page, doc(fps), { clip: source }, 'T46 fixture');
   const aac = await aacSupported(page);
-  note('codec path', aac ? 'AAC-LC (A14, one packet, loudness)' : 'Opus (Q-F checks, but exactly 2 packets of 20 ms, 40 ms of sound, in place of the one-frame limit, which one frame of 16.7 ms can\'t meet: Author, item 172, this file only)');
+  note('codec path', aac ? 'AAC-LC (A14, one packet, loudness)' : 'Opus (Q-F checks, and exactly 2 packets: Author, item 172)');
   const run = await runExport(page, id, { range });
   const r = completed(run);
   expect(r.frames).toBe(1);

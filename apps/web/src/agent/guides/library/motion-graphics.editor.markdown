@@ -13,8 +13,16 @@ Build animated graphics that no preset covers (titles, charts, counters, kinetic
 
 - The user asks for a custom animated graphic, an animated chart or a designed title sequence.
 - You need to read, fix or change the code of an existing motion graphic.
+- The user asks for a ready-made title or card, or for a plain shape.
 
 ## Workflow
+
+Try the ways that need no code first:
+
+- A title, a lower third, a card, a panel, an overlay or a collage: look for a preset with `browsePresets`, then place it with `applyPreset`.
+- A plain shape or outline: `addShape`. Change its outline with `writeShapePoints`.
+
+When neither fits, write the graphic as code:
 
 1. `context`: pick an overlay track and a free time range, or an overlay item (text, shape, graphic) to insert after. Note the canvas size.
 2. Write the component (rules below). Lay it out from `itemWidth` and `itemHeight`, drive every motion from `useCurrentFrame()`.
@@ -28,6 +36,25 @@ Build animated graphics that no preset covers (titles, charts, counters, kinetic
 - Length: with `animationDuration` set, `duration` defaults to it and a longer `duration` is cut to it (`cappedToDesignedLength: true`). Without either, the default in the table applies. `editMotionGraphic` takes no `animationDuration` and trimming cannot pass the designed length: for a longer graphic, add it again with a longer `animationDuration` (copy the code from `view`), then delete the old item.
 - `editMotionGraphic`: `itemId`, `action` = `view` (default, read-only: returns `code` and `summary`), `patchCode` (`patches: [{old_string, new_string}]`) or `updateCode` (`code`). `summary` is required when the item has none.
 - `patchCode` applies each patch in order to the result of the previous one, replacing the first exact match.
+
+### Presets
+
+- `browsePresets {category?, query?}`: lists the style presets with their `id`, `name`, `category`, `description` and `type`. The categories are in the table. `query` is looked for in the name and the description, in any letter case.
+- `applyPreset {presetId, timelineStart?}`: puts the preset with that `id` on new overlay tracks, scaled to the canvas. It starts at `timelineStart` (seconds), or at 0 s without it.
+
+### Shapes
+
+- `addShape` takes exactly one of `shape` or `points`:
+  - `shape`: a preset shape from the table, with `bounds {width, height, x?, y?, cx?, cy?}` in canvas px (`x`/`y` top-left or `cx`/`cy` centre; default the canvas centre). `roundness` rounds the corners of the shapes that have them.
+  - `points`: your own outline, `[{anchor: {x, y}, handleIn?, handleOut?}]`, anchors in canvas px, handles as offsets from their anchor. `closed: false` leaves it open. A straight level or upright line has no height or no width and is refused with `NO_SHAPE_PATH_BOUNDS`: use a thin rectangle for it.
+  - Look: `fillColor`, `fillOpacity`, `strokeColor`, `strokeWidth`, `strokeOpacity`.
+  - Place: `trackId` (an overlay track) with `timelineStart`, or `insertAfterItemId` (later items on its track move right; never with `trackId` or `timelineStart`). `duration` is in seconds.
+- `writeShapePoints`: `itemId`, then:
+  - `update: [{pointIndex, anchor?, handleIn?, handleOut?}]`: one axis alone works, and `null` removes a handle.
+  - `add: [{anchor, handleIn?, handleOut?}]`: the new points go in at the index `insertAt`; default end.
+  - `remove`: point indices.
+  - `at` (timeline seconds) or `keyframeIndex`, never both, picks a path keyframe, so that the outline changes over time. An `at` more than one frame from every path keyframe makes a new one. `easing`, `inHandle` and `outHandle` go with that keyframe, but not in the call that makes the shape's first one: set them in a later call.
+  - `clearKeyframes: true`, without other edits, removes the path keyframes. Add `keepStateAt` (timeline seconds) to keep the outline drawn at that time.
 
 ### The compile rule
 
@@ -73,6 +100,9 @@ Build animated graphics that no preset covers (titles, charts, counters, kinetic
 | fact:mg.elementsMax | 2000 | count | Elements in one drawn frame |
 | fact:mg.canvasMaxPixels | 16777216 | count | Largest canvas or box area (width × height, in pixels) |
 | fact:mg.fontWeights | [400, 700] | none | `Roboto` weights the sandbox draws |
+| schema:browsePresets.category.enum | ["text","title-cards","lower-thirds","info-cards","slide-in-panels","misc","overlays","collages"] | none | Preset categories |
+| schema:applyPreset.timelineStart.default | 0 | s | Start of a preset when `timelineStart` is omitted |
+| schema:addShape.shape.enum | ["rectangle","ellipse","triangle","pentagon","star","heart"] | none | Preset shapes |
 
 ## Verification
 
@@ -92,3 +122,8 @@ Build animated graphics that no preset covers (titles, charts, counters, kinetic
 - A `fontFamily` outside the sandbox font catalogue still adds, with a FONT WARNING suffix and `fontWarnings`; the render falls back to a system font.
 - An occupied range answers `TRACK_OVERLAP` with the next free start on that track and the free tracks.
 - A summary that is empty or too long answers `MISSING_PARAM`.
+- An unknown `presetId` answers `PRESET_NOT_FOUND`: take the `id` from `browsePresets`.
+- `addShape` is refused with `INVALID_TOOL_INPUT` when it has both or neither of `shape` and `points`, or a `shape` without `bounds`, or `bounds` without `width` or `height`. A width or height that is not above zero answers `INVALID_BOUNDS`, a `duration` that is not above zero `INVALID_DURATION`, a `timelineStart` below zero `INVALID_TIMELINE_START`, and a `roundness` or a look value out of range `INVALID_PROPERTY_VALUE`. Faulty points answer `NO_SHAPE_POINTS`, `INVALID_POINT` or `INVALID_POINT_COORDINATES`.
+- `writeShapePoints` is not atomic: `update`, `add` and `remove` are saved one after the other. When a later one fails, the earlier ones stay. Send one kind of change per call.
+- Once a shape has path keyframes, `update` without `at` or `keyframeIndex` answers `TIME_TARGET_REQUIRED`, `add` answers `KEYFRAMED_SHAPE_NO_ADD` and `remove` answers `KEYFRAMED_SHAPE_NO_REMOVE`. To add or remove points, clear the keyframes first: `clearKeyframes: true` with `keepStateAt`, or the edits made at the keyframes are lost.
+- `easing`, `inHandle` or `outHandle` on a shape without path keyframes answers `CURVE_REQUIRES_KEYFRAME`.

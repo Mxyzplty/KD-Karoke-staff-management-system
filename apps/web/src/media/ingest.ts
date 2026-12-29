@@ -81,6 +81,16 @@ export async function uploadReusing(store: ProjectStore, files: File[], options:
   }
   return result;
 }
+/** The uploads into a project that run in this tab, one entry per uploadToProject: done files of total. The array is replaced on every
+ *  change (a useSyncExternalStore snapshot). The editor's status line reads it (editor/status-line.tsx). */
+export type Upload = { projectId: string; done: number; total: number };
+let running: readonly Upload[] = [];
+const uploadListeners = new Set<() => void>();
+const setUploads = (next: readonly Upload[]) => { running = next; for (const l of uploadListeners) l(); };
+export const uploads = {
+  get state() { return running; },
+  subscribe(l: () => void) { uploadListeners.add(l); return () => { uploadListeners.delete(l); }; },
+};
 /**
  * Inside a project (wizard, project footage): reuse silently, else upload; link every file to the project in order.
  * A deleted project fails the current file with PROJECT_NOT_FOUND and cancels the rest (UPLOAD_CANCELLED).
@@ -88,28 +98,33 @@ export async function uploadReusing(store: ProjectStore, files: File[], options:
 export async function uploadToProject(store: ProjectStore, projectId: string, files: File[], options: IngestOptions = {}): Promise<IngestResult> {
   const result = empty();
   let cancelled: MediaError | undefined;
-  for (const file of files) {
-    if (options.signal?.aborted) cancelled ??= mediaError('UPLOAD_CANCELLED');
-    if (cancelled) { result.failed.push({ file, error: cancelled }); continue; }
-    try {
-      await checkUploadable(file);
-      if (!await store.row<ProjectRecord>('projects', projectId)) throw mediaError('PROJECT_NOT_FOUND');
-      const asset = await underIdentity(file, async () => {
-        const existing = findReusable(file, (await store.library()).assets);
-        // A failed or unfinished match is retried (§25: "failed ones are retried"); a missing original is recovered.
-        if (existing) return reuse(store, existing, file, result, options);
-        const uploaded = await store.upload(file, options.folderId ?? null, { source: options.source });
-        result.uploaded.push(uploaded.id); startPreparation(store, result, uploaded.id, options);
-        return uploaded;
-      });
-      await store.attach(projectId, asset.id).catch(e => { throw (e as StoreError).code === 'NOT_FOUND' ? mediaError('PROJECT_NOT_FOUND') : e; });
-      result.assets.push(asset);
-    } catch (e) {
-      const error = uploadError(e);
-      result.failed.push({ file, error });
-      if ((error as StoreError).code === 'PROJECT_NOT_FOUND') cancelled = mediaError('UPLOAD_CANCELLED', 'The project for this upload was deleted');
+  let mine: Upload = { projectId, done: 0, total: files.length };
+  if (files.length) setUploads([...running, mine]);
+  try {
+    for (const [done, file] of files.entries()) {
+      const next = { ...mine, done }; setUploads(running.map(u => u === mine ? next : u)); mine = next;
+      if (options.signal?.aborted) cancelled ??= mediaError('UPLOAD_CANCELLED');
+      if (cancelled) { result.failed.push({ file, error: cancelled }); continue; }
+      try {
+        await checkUploadable(file);
+        if (!await store.row<ProjectRecord>('projects', projectId)) throw mediaError('PROJECT_NOT_FOUND');
+        const asset = await underIdentity(file, async () => {
+          const existing = findReusable(file, (await store.library()).assets);
+          // A failed or unfinished match is retried (§25: "failed ones are retried"); a missing original is recovered.
+          if (existing) return reuse(store, existing, file, result, options);
+          const uploaded = await store.upload(file, options.folderId ?? null, { source: options.source });
+          result.uploaded.push(uploaded.id); startPreparation(store, result, uploaded.id, options);
+          return uploaded;
+        });
+        await store.attach(projectId, asset.id).catch(e => { throw (e as StoreError).code === 'NOT_FOUND' ? mediaError('PROJECT_NOT_FOUND') : e; });
+        result.assets.push(asset);
+      } catch (e) {
+        const error = uploadError(e);
+        result.failed.push({ file, error });
+        if ((error as StoreError).code === 'PROJECT_NOT_FOUND') cancelled = mediaError('UPLOAD_CANCELLED', 'The project for this upload was deleted');
+      }
     }
-  }
+  } finally { setUploads(running.filter(u => u !== mine)); }
   return result;
 }
 /** Wizard Create: the project is "uploading" while its footage uploads, then "ready"; library picks are linked as they are. */

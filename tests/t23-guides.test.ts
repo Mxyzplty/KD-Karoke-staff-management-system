@@ -307,6 +307,10 @@ describe('T23 guide check: the real guides', () => {
   it('every related topic is a mechanics guide', () => {
     for (const file of FILES) for (const topic of relatedOf(read(file))) expect(FILES, `${file} related ${topic}`).toContain(`${topic}.editor.markdown`);
   });
+  it('every served tool stands in backticks in at least one guide', () => { // an agent that follows the guides never learns of a tool that none of them names
+    const named = new Set(FILES.flatMap(f => read(f).split('\n').flatMap(spanWords)));
+    expect(TOOLS.map(t => t.name).filter(n => !named.has(n)).sort()).toEqual([]);
+  });
   it('every fact: key a guide uses exists, and no FACTS key is unused', () => {
     const used = new Set(FILES.filter(f => !f.endsWith('.creative.markdown')).flatMap(f => tableRows(read(f)).filter(r => r.check.startsWith('fact:')).map(r => r.check.slice(5))));
     expect([...used].filter(k => !(k in FACTS)).sort()).toEqual([]);

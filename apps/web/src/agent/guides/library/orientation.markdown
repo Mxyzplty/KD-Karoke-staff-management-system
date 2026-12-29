@@ -74,6 +74,9 @@ Commands: `ls`, `view`, `cat`, `grep`, `write`, `edit`, `copy`, `delete`. Use pa
 - `context {include?, types?, startSeconds?, endSeconds?}`: call it with no arguments for the overview.
 - `viewItemDetails {itemId | itemIds | assetId | assetIds, include?}`: deep reads of items or assets.
 - `workspace {command, path?, text?, old?, new?, from?, to?, pattern?, limit?, maxChars?, offset?}`.
+- `setStatus {label, detail?, done?}`: the one status line of the agent panel, for work that spans several messages. Keep `label` short; `detail` is a quieter second line. Each call replaces the line, so send both again when both still apply. Finish with `done: true`: the line then clears by itself soon after. While an upload or an export runs, the editor shows its progress in place of your line, so do not report that here. Your line is back when it ends, unless a finished line has cleared by then. The line changes nothing in the project, and it does not replace your answer to the user.
+- `searchHelpDocs {query, match_count?}`: searches the help pages written for the user. Use it when the user asks how Cutframe itself works, instead of answering from memory. Write `query` as a question of a few words, because a single word finds nothing. It returns at most 5 sections.
+- `getHelpSection {section_id}`: reads one help section, by a `section_id` that `searchHelpDocs` returned.
 
 ## Units and limits
 
@@ -99,3 +102,4 @@ Commands: `ls`, `view`, `cat`, `grep`, `write`, `edit`, `copy`, `delete`. Use pa
 | Check | Value | Unit | Meaning |
 |---|---|---|---|
 | fact:agent.maxFailedAttempts | 2 | count | Failed attempts of one approach before you stop and report |
+| schema:searchHelpDocs.match_count.maximum | 5 | count | Largest `match_count` of a help search |

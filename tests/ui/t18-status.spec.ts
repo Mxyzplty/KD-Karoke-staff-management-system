@@ -27,11 +27,11 @@ test.afterEach(async ({ page }) => {
 });
 
 /** A paired tab on a fresh project, linked to a fresh helper, plus an MCP client on that helper. */
-async function connected(page: Page) {
+async function connected(page: Page, doc: unknown = richDoc()) {
   const configDir = mkdtempSync(join(tmpdir(), 't18-status-'));
   const helper = await startHelper({ port: 0, log: () => {}, configDir, allowOrigins: [test.info().project.use.baseURL!] });
   cleanups.push(() => helper.close(), () => rmSync(configDir, { recursive: true, force: true }));
-  const projectId = await createProject(page, richDoc(), 'T18 status');
+  const projectId = await createProject(page, doc, 'T18 status');
   const token = newToken(); helper.store.add(token);
   await page.evaluate(t => new Promise<void>(resolve => {
     const open = indexedDB.open('cutframe-agent', 1);
@@ -114,4 +114,83 @@ test('opening another project clears the status line', async ({ page }) => {
   const other = await createProject(page, richDoc(), 'T18 status 2');
   await page.goto(`/project/${other}`); await expect(page.getByRole('status')).toHaveText('Saved locally');
   await expect(page.getByTestId('agent-status')).toHaveCount(0);
+});
+
+// Contracts l.724, "Pipeline wins: upload and render status is shown automatically and overrides this line". The words of the upload's
+// progress are our design. While something runs, the page has more than one role=status, so nothing below reads it without a name.
+/** A 2 s text-only timeline: the export has no media to read. */
+const textDoc = () => richDoc({ duration: 2000, items: richDoc().items.filter(i => i.id === 'title').map(i => ({ ...i, display: { from: 0, to: 2000 }, trim: { from: 0, to: 2000 } })), markers: [] });
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+type Held = { __hold: boolean; __held: boolean; __letGo: () => void };
+const letGo = (page: Page) => page.evaluate(() => (window as unknown as Held).__letGo());
+/** Before the first load: every file opened for writing while __hold is set waits for __letGo; __held says one waits. */
+const holdWrites = (page: Page) => page.addInitScript(() => {
+  const w = window as unknown as Held, released = new Promise<void>(r => { w.__letGo = r; }), orig = FileSystemFileHandle.prototype.createWritable;
+  w.__hold = w.__held = false;
+  FileSystemFileHandle.prototype.createWritable = async function (this: FileSystemFileHandle, x?: FileSystemCreateWritableOptions) {
+    if (w.__hold) { w.__held = true; await released; }
+    return orig.call(this, x);
+  };
+});
+/** Two files through the preview's own input; resolves while the first one's write is held. */
+async function uploadTwo(page: Page) {
+  await page.evaluate(() => { (window as unknown as Held).__hold = true; });
+  await page.getByLabel('Upload media to this project').setInputFiles([{ name: 'one.png', mimeType: 'image/png', buffer: PNG }, { name: 'two.png', mimeType: 'image/png', buffer: PNG }]);
+  await expect.poll(() => page.evaluate(() => (window as unknown as Held).__held)).toBe(true);
+}
+
+test('U1 a running export takes the place of the agent line, which is back when the export ends', async ({ page }) => {
+  test.setTimeout(180_000);
+  // The export can't end: the close of its file waits (as tests/ui/t16-runtime.spec.ts B6).
+  await page.addInitScript(() => {
+    const w = window as unknown as Held, released = new Promise<void>(r => { w.__letGo = r; }), orig = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = async function (this: FileSystemFileHandle, x?: FileSystemCreateWritableOptions) {
+      const real = await orig.call(this, x);
+      if (!this.name.startsWith('export-')) return real;
+      return new WritableStream({ write: c => real.write(c as never), close: async () => { await released; await real.close(); }, abort: r => real.abort(r) }) as unknown as FileSystemWritableFileStream;
+    };
+  });
+  const { call } = await connected(page, textDoc());
+  await call('setStatus', { label: 'Exporting a draft' });
+  await expect(page.getByTestId('agent-status-label')).toHaveText('Exporting a draft');
+  try {
+    expect((await call('exportProject', {})).body).toMatchObject({ success: true, status: 'started' });
+    await expect(page.getByTestId('export-progress')).toHaveText(/^Exporting \d+ %$/);
+    await expect(page.getByTestId('agent-status')).toHaveCount(0);
+    await page.getByTestId('agent-link-badge').click();
+    await expect(page.getByTestId('agent-link-panel')).toBeVisible();
+    await expect(page.getByTestId('agent-panel-status')).toHaveCount(0);
+  } finally { await letGo(page); }
+  await expect(page.getByTestId('export-progress')).toHaveCount(0, { timeout: 90_000 });
+  await expect(page.getByTestId('agent-status-label')).toHaveText('Exporting a draft');
+});
+
+test('U2 an upload into the open project shows its progress in place of the agent line, which is back when the upload ends', async ({ page }) => {
+  await holdWrites(page); const { call } = await connected(page);
+  await call('setStatus', { label: 'Waiting for footage' });
+  await expect(page.getByTestId('agent-status-label')).toHaveText('Waiting for footage');
+  try {
+    await uploadTwo(page);
+    await expect(page.getByTestId('upload-progress')).toHaveText('Uploading file 1 of 2');
+    await expect(page.getByTestId('agent-status')).toHaveCount(0);
+  } finally { await letGo(page); }
+  await expect(page.getByTestId('upload-progress')).toHaveCount(0);
+  await expect(page.getByTestId('agent-status-label')).toHaveText('Waiting for footage');
+});
+
+test('U3 setStatus during an upload answers as always; its line waits, in the badge panel too, and shows when the upload ends', async ({ page }) => {
+  await holdWrites(page); const { call } = await connected(page);
+  try {
+    await uploadTwo(page);
+    const r = await call('setStatus', { label: 'Adding captions', detail: 'step 3 of 5' });
+    expect(r.body).toEqual({ success: true, ui: { event: 'STATUS', payload: { source: 'agent', label: 'Adding captions', detail: 'step 3 of 5', done: false } } });
+    await page.getByTestId('agent-link-badge').click();
+    await expect(page.getByTestId('agent-link-panel')).toBeVisible();
+    await expect(page.getByTestId('agent-panel-status')).toHaveCount(0);
+    await expect(page.getByTestId('agent-status')).toHaveCount(0);
+    await expect(page.getByTestId('upload-progress')).toHaveText('Uploading file 1 of 2');
+  } finally { await letGo(page); }
+  await expect(page.getByTestId('agent-status-label')).toHaveText('Adding captions');
+  await expect(page.getByTestId('agent-panel-status-label')).toHaveText('Adding captions');
+  await expect(page.getByTestId('upload-progress')).toHaveCount(0);
 });

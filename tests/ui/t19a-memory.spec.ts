@@ -25,18 +25,19 @@ const SPEECH = 'corpus/tos-speech-45s.mp4', MUSIC = 'corpus/tos-credits-music-40
  *  or describes the speech clip's first frames at the product's times (steps.ts frameTimes, FRAME_BOX) and indexes + searches them. */
 type Step = { task: 'transcribe'; language: string | null; clip?: string } | { task: 'beats' } | { task: 'describe' };
 const SCENARIOS: Record<string, { ids: string[]; runs: Step[] }> = {
-  // Baseline: whisper-small decodes the clip (forced non-English language, so the whisper path runs).
-  'whisper-baseline': { ids: ['T19a-whisper', 'T19a-sound', 'T19a-vad', 'T19a-wespeaker'], runs: [{ task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: 'fr' }] },
-  // The comparable baseline: identical step list to 'aligner' (two forced fr, then identification),
-  // so the two compare like with like. 'whisper-baseline' above predates the third step and is kept as-is.
+  // Baseline: whisper-small decodes the clip (forced non-English language, so the whisper path runs). The engine always re-times the words with the CTC
+  // aligner, so that model is served too; 'whisper-baseline-lid' measures without it.
+  'whisper-baseline': { ids: ['T19a-whisper', 'T19a-aligner', 'T19a-sound', 'T19a-vad', 'T19a-wespeaker'], runs: [{ task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: 'fr' }] },
+  // The comparable baseline: identical step list to 'aligner' (two forced fr, then identification), so the two compare like with like.
+  // 'whisper-baseline' above is no baseline for the aligner: it loads the aligner too and has only the first two steps.
   // NOTE: --grep 'whisper-baseline' matches this scenario too; grep 'whisper-baseline$' to select one.
   'whisper-baseline-lid': { ids: ['T19a-whisper', 'T19a-sound', 'T19a-vad', 'T19a-wespeaker'], runs: [{ task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: null }] },
   // TR-P03: whisper-small plus the CTC word aligner, as the baseline's two forced-fr runs, then identification + decode.
   'aligner': { ids: ['T19a-whisper', 'T19a-aligner', 'T19a-sound', 'T19a-vad', 'T19a-wespeaker'], runs: [{ task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: null }] },
   // BEAT-P02: the learned beat model alone (sound classifier + BeatThis), twice on the music clip.
   'beats-learned': { ids: ['T19a-sound', 'T19a-beat-this-fold0'], runs: [{ task: 'beats' }, { task: 'beats' }] },
-  // BEAT-P02 worst case: whisper-small stays resident after a transcription, then BeatThis loads on top.
-  'beats-after-whisper': { ids: ['T19a-whisper', 'T19a-sound', 'T19a-vad', 'T19a-wespeaker', 'T19a-beat-this-fold0'], runs: [{ task: 'transcribe', language: 'fr' }, { task: 'beats' }, { task: 'beats' }] },
+  // BEAT-P02 worst case: whisper-small and the CTC aligner stay resident after a transcription, then BeatThis loads on top.
+  'beats-after-whisper': { ids: ['T19a-whisper', 'T19a-aligner', 'T19a-sound', 'T19a-vad', 'T19a-wespeaker', 'T19a-beat-this-fold0'], runs: [{ task: 'transcribe', language: 'fr' }, { task: 'beats' }, { task: 'beats' }] },
   // T19q: the candidate engine as a whole (model rows from T19Q_IDS): the 'aligner' step list, then beats.
   'lane': { ids: (process.env.T19Q_IDS ?? '').split(',').filter(Boolean), runs: [{ task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: 'fr' }, { task: 'transcribe', language: null }, { task: 'beats' }] },
   // T19q F7: the whole engine resident (T19Q_IDS): the 'lane' steps, then describe + index + search on 4 frames.

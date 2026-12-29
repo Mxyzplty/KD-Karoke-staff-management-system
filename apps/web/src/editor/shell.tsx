@@ -11,7 +11,7 @@ import type { Asset, ProjectRecord } from '../store/model';
 import type { AutosaveSession } from '../store/autosave';
 import { uploadToProject } from '../media/ingest';
 import { folders } from '../media/folders';
-import { AgentPanel, AgentStatusLine, connectedAge, useLink } from '../agent/AgentLink';
+import { AgentPanel, connectedAge, useLink } from '../agent/AgentLink';
 import { LABELS } from '../agent/link';
 import { backupAssets, canBackup, readBackup, turnBackup } from '../settings/backup';
 import type { Backup, BackupState } from '../settings/backup';
@@ -30,6 +30,7 @@ import { JobsPanel, PerformanceOverlay, ShortcutOverlay, Tour } from './overlays
 import { PreviewFrames, stageBackground } from './preview-stage';
 import { MaskOverlay } from './mask-ui';
 import { ShapeOverlay } from './shape-ui';
+import { StatusLine, usePipeline } from './status-line';
 import { TextEditOverlay } from '../text/edit';
 import { LayoutDropOverlay, ProjectFootage } from './layout-ui';
 import { Timeline } from './timeline';
@@ -80,12 +81,12 @@ function SaveState({ session, record, binding, navigate }: { session: AutosaveSe
 /** Agent badge popover (W3-ED-25): the link's status with its age, the connect / pair panel of agent/AgentLink.tsx, and a
  *  footer counting this device's allowed folders (T14), whose set-up link opens Settings at the External Agent card. */
 function AgentPopover({ close, navigate }: { close: () => void; navigate: (path: string) => void }) {
-  const [dirs, setDirs] = useState<number>(), state = useLink();
+  const [dirs, setDirs] = useState<number>(), state = useLink(), { exporting, upload } = usePipeline(state.projectId);
   useEffect(() => { void folders(projectStore).then(f => setDirs(f.length)).catch(() => setDirs(0)); }, []);
   return <Popover label="Agent connection" close={close}>
     <p className="agent-status"><span className={`dot ${state.status === 'connected' ? '' : 'off'}`} aria-hidden="true" /> <strong>{state.status === 'connected' ? 'Connected' : 'Not connected'}</strong> {state.status === 'connected' && state.connectedAt && <small>{connectedAge(state.connectedAt)}</small>}</p>
     <p>When an outside agent (an MCP client such as Claude Code or Codex) is connected, this tab carries out its tool calls.</p>
-    <AgentPanel />
+    <AgentPanel hideStatus={exporting || !!upload} />
     <p className="agent-footer"><span aria-hidden="true">▤</span> {dirs ? `${dirs} allowed ${dirs === 1 ? 'folder' : 'folders'}` : 'No allowed folders'} on this device. <a href="/settings#external-agent" onClick={e => { e.preventDefault(); navigate('/settings#external-agent'); }}>Set up →</a></p>
   </Popover>;
 }
@@ -124,7 +125,7 @@ function TopBar({ session, record, assets, navigate, checkpoints }: { session: A
       <BackupToggle assets={assets} navigate={navigate} />
       <MenuButton label="Help" items={[...HELP_LINKS.map(link => ({ label: link.label, onSelect: () => openHelpLink(link, navigate) })), { label: 'Keyboard shortcuts', onSelect: () => setView({ shortcuts: true }) }]}>Help</MenuButton>
       <AgentBadge navigate={navigate} />
-      <AgentStatusLine />
+      <StatusLine projectId={session.projectId} />
       <button className="primary" onClick={() => setExporting(true)}>Export</button>
       {exporting && <ExportDialog doc={d} title={record.title} close={() => setExporting(false)} />}
       <ExportJobStatus />
