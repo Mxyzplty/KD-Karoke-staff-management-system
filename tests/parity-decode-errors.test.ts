@@ -104,7 +104,7 @@ describe('counterCrops (parity/s1-counter.ts)', () => {
 
 // Sound has no fixed size here: ffmpeg leaves the damaged part out, and what follows moves forward.
 describe('decodeMedia (parity/g09.ts)', () => {
-  const RATE = 48_000, SECONDS = 3;
+  const RATE = 48_000, SECONDS = 2;
   let good: string, bad: string;
   beforeAll(async () => { [good, bad] = await pair('sound.oga', ['-f', 'lavfi', '-i', `sine=sample_rate=${RATE}:duration=${SECONDS}`, '-c:a', 'flac']); });
   it('the case is real: ffmpeg names the damaged page, writes the rest and exits with 0', () => {
