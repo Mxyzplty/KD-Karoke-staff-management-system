@@ -141,9 +141,11 @@ export const frameSpan = ([a, b]: [number, number], fps: number, durationMs: num
 export { ALPHA_TOLERANCE, MIN_SSIM, alphaFit, ssim };
 
 // ---- ffmpeg.
+/** Every call here runs with -v error, so text on stderr is an error. ffmpeg writes a damaged frame with the others and exits with 0.
+ *  Such a picture must never be compared as a real one. */
 function ff(tool: 'ffmpeg' | 'ffprobe', args: string[]): Buffer {
   const r = spawnSync(tool, args, { maxBuffer: 1 << 30 });
-  if (r.status !== 0) throw Error(`${tool} ${args.join(' ')}: ${String(r.stderr ?? r.error).slice(-400)}`);
+  if (r.status !== 0 || r.stderr.length) throw Error(`${tool} ${args.join(' ')}: ${String(r.stderr ?? r.error).slice(-400)}`);
   return r.stdout;
 }
 export const videoSize = (file: string) => {
