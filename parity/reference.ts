@@ -6,7 +6,7 @@
 // line schema, the unit of <t> in frame names, the map-file schemas), the importer requires an
 // explicit flag instead of guessing. Per-capture call mapping and the normalising of Xapp project
 // snapshots belong to the ticket that cites each G capture; they hand their output in via flags.
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { FRAMES_VERSION, encodePng16, frameFileName, sha256, type FrameFile } from './frames';
@@ -25,6 +25,13 @@ export type ImportOptions = {
 
 const SHALLOW = new Set(['rgba', 'rgb24', 'gray', 'pal8', 'yuvj420p', 'yuvj422p', 'yuvj444p', 'yuv420p', 'yuv422p', 'yuv444p']);
 const DEEP = new Set(['rgba64be', 'rgb48be']);
+
+// Both calls below run with -v error, so text on stderr is an error. ffmpeg writes a damaged picture too and exits with 0.
+function decode(tool: 'ffmpeg' | 'ffprobe', args: string[], maxBuffer: number): Buffer {
+  const r = spawnSync(tool, args, { maxBuffer });
+  if (r.status !== 0 || r.stderr.length) throw Error(`${tool} ${args.join(' ')}: ${r.error?.message ?? String(r.stderr).slice(-400)}`);
+  return r.stdout;
+}
 
 async function within(base: string, relative: string, what: string) {
   if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) throw Error(`${what} must be a path inside the capture: ${relative}`);
@@ -92,12 +99,12 @@ export async function importReference(captureDir: string, outDir: string, o: Imp
     const files: FrameFile[] = [];
     for (const [i, f] of frames.entries()) {
       const file = path.join(folder, f.file); await source(path.relative(capture, file).split(path.sep).join('/'), 'Frame');
-      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,pix_fmt', '-of', 'json', file]).toString()).streams[0];
+      const probe = JSON.parse(decode('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,pix_fmt', '-of', 'json', file], 1 << 20).toString()).streams[0];
       // Only formats whose decode is exact (checked 27 Oct) or inherently lossy (JPEG). 8-bit sources
       // decode at 8 bit: ffmpeg's 8 → 16-bit conversion is not exact (0 → 6, 255 → 65532).
       const deep = DEEP.has(probe.pix_fmt), bytes = deep ? 8 : 4;
       if (!deep && !SHALLOW.has(probe.pix_fmt)) throw Error(`Frame ${f.file}: pixel format ${probe.pix_fmt} is not supported (supported: ${[...SHALLOW, ...DEEP].join(', ')})`);
-      const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', deep ? 'rgba64le' : 'rgba', 'pipe:1'], { maxBuffer: 1 << 29 });
+      const raw = decode('ffmpeg', ['-v', 'error', '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', deep ? 'rgba64le' : 'rgba', 'pipe:1'], 1 << 29);
       if (raw.length !== probe.width * probe.height * bytes) throw Error(`Decoded size of ${f.file} does not match its stream size`);
       const rgba = new Float32Array(probe.width * probe.height * 4);
       for (let k = 0; k < rgba.length; k++) rgba[k] = deep ? raw.readUInt16LE(k * 2) / 65535 : raw[k] / 255;
