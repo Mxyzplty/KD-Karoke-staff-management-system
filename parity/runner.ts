@@ -61,7 +61,8 @@ export function compareFrames(a: Frame, b: Frame) {
   for (let i = 0; i < n; i++) { vx += (va[i] - x) ** 2; vy += (vb[i] - y) ** 2; cov += (va[i] - x) * (vb[i] - y); }
   vx /= n; vy /= n; cov /= n;
   const ssim = ((2 * x * y + 0.01 ** 2) * (2 * cov + 0.03 ** 2)) / ((x * x + y * y + 0.01 ** 2) * (vx + vy + 0.03 ** 2));
-  return { maxPixelError, mse: mse / n, ssim };
+  // The true score can't pass 1, but the rounding of these long sums can put it about 1e-10 above.
+  return { maxPixelError, mse: mse / n, ssim: Math.min(1, ssim) };
 }
 export const inside = (base: string, candidate: string) => { const rel = path.relative(base, candidate); return rel === '' || !rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel); };
 export async function resolvedDestination(dest: string): Promise<string> {
