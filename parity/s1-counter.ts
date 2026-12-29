@@ -7,12 +7,13 @@ import { spawnSync } from 'node:child_process';
 export const COUNTER = { x: 240, y: 592, w: 600, h: 208 }, S1_FRAMES = 300;
 export type Rgba = { width: number; height: number; data: ArrayLike<number> };
 
-/** The counter region of every S1 frame, raw rgb24, one ffmpeg run. */
+/** The counter region of every S1 frame, raw rgb24, one ffmpeg run. ffmpeg writes a damaged frame too and exits with 0, so text on
+ *  stderr (an error, by -v error) is a failure. */
 export function counterCrops(file: string): Uint8Array[] {
   const { x, y, w, h } = COUNTER;
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `crop=${w}:${h}:${x}:${y}`, '-frames:v', String(S1_FRAMES), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 30 });
   const size = w * h * 3;
-  if (r.status !== 0 || r.stdout.length !== size * S1_FRAMES) throw Error(`ffmpeg could not decode the S1 counter crops from ${file}: ${r.stderr?.toString().trim() || `${r.stdout?.length ?? 0} bytes`}`);
+  if (r.status !== 0 || r.stderr.length || r.stdout.length !== size * S1_FRAMES) throw Error(`ffmpeg could not decode the S1 counter crops from ${file}: ${r.stderr?.toString().trim() || `${r.stdout?.length ?? 0} bytes`}`);
   const all = new Uint8Array(r.stdout.buffer, r.stdout.byteOffset, r.stdout.length);
   return Array.from({ length: S1_FRAMES }, (_, n) => all.subarray(n * size, (n + 1) * size));
 }
