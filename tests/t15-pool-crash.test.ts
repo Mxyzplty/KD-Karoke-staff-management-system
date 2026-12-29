@@ -6,6 +6,11 @@
 // render/sources.ts picture() no longer adds its own retry, so the paused view keeps exactly two tries.
 // P1, P2 and R1 are red on master. R2 and G1-G4 are guards green on master.
 // Why the browser fired the worker error in the T21 and T42 runs was not found. This file tests the pool's reaction to the event.
+// D115-DW2: D1, D2, D4 and D5 are red on eea7ba12, D3 is a guard. Oracle: lane A's choice of Fix 1 on 22 Dec 2026 (Author's
+// items 112 and 118): after a load failure the one retry goes to a sibling worker. The trigger of the real worker error is
+// still unknown.
+// D6 and D7 are guards, green on eea7ba12 (review F2). P1's title says "its replacement answers", but since D115-DW2 a
+// sibling answers there (review F4).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDecoderPool, decodeFrame, decoderCount, decoderFaults, decoderStats } from '../apps/web/src/render/decoder-pool';
 import { picture, clearSources } from '../apps/web/src/render/sources';
@@ -140,5 +145,91 @@ describe('D115-DW1 preview decoder pool retry', () => {
     await new Promise(r => setTimeout(r, 0));
     expect(StubWorker.all.length).toBe(workers);
     expect(posted()).toBe(1);
+  });
+});
+
+/** Worker 0 and every worker built after the start fail to load; the siblings answer. */
+const onlySiblingsAnswer = () => {
+  const n = decoderCount();
+  StubWorker.script = (w, r) => { const i = StubWorker.all.indexOf(w); if (i === 0 || i >= n) w.crash(); else w.ok(r); };
+};
+
+describe('D115-DW2 the retry after a load failure goes to a sibling worker', () => {
+  it('D1: the replacement worker fails too, the siblings answer: decodeFrame resolves', async () => {
+    const n = decoderCount();
+    onlySiblingsAnswer();
+    const [r] = await Promise.allSettled([decodeFrame(src(), 5)]);
+    expect(r.status).toBe('fulfilled');
+    expect(posted(), 'two tries').toBe(2);
+    expect(StubWorker.all.length, 'one restart').toBe(n + 1);
+    expect(StubWorker.all[n].posted.length, 'the replacement got no request').toBe(0);
+    expect(decoderStats.timeouts).toBe(0);
+  });
+
+  it('D2: the same in a busy pool, where every worker holds a source', async () => {
+    const n = decoderCount();
+    for (let i = 0; i < n; i++) await decodeFrame(src(`s${i}`), 5);
+    expect(StubWorker.all.map(w => w.posted.length), 'setup: one source on each worker').toEqual(Array(n).fill(1));
+    onlySiblingsAnswer();
+    const [r] = await Promise.allSettled([decodeFrame(src('s0'), 500)]);
+    expect(r.status).toBe('fulfilled');
+    expect(posted(), 'the setup, then two tries').toBe(n + 2);
+    expect(StubWorker.all.length, 'one restart').toBe(n + 1);
+    expect(StubWorker.all[n].posted.length, 'the replacement got no request').toBe(0);
+  });
+
+  it('D3: the replacement worker still gets work later', async () => {
+    const n = decoderCount();
+    crashFirst(1);
+    await decodeFrame(src('a'), 5);
+    await decodeFrame(src('b'), 5);
+    expect(StubWorker.all.length, 'one restart').toBe(n + 1);
+    expect(StubWorker.all[n].posted.length).toBeGreaterThan(0);
+  });
+
+  it('D4: another request binds the source to the replacement before the retry asks: the retry still goes to a sibling', async () => {
+    const n = decoderCount(), others: Promise<PromiseSettledResult<unknown>[]>[] = [];
+    StubWorker.script = (w, r) => {
+      const i = StubWorker.all.indexOf(w);
+      if (i > 0 && i < n) { w.ok(r); return; }
+      w.crash();
+      // Runs before the retry: decodeFrame posts at once here, so this request binds the source to the replacement.
+      if (!others.length) others.push(Promise.allSettled([decodeFrame(src(), 500)]));
+    };
+    const [first] = await Promise.allSettled([decodeFrame(src(), 5)]);
+    expect(first.status).toBe('fulfilled');
+    expect((await others[0])[0].status, 'the other request').toBe('fulfilled');
+    expect(StubWorker.all[n].posted.map(r => r.timeS), 'the replacement got the other request only').toEqual([0.5]);
+    expect(StubWorker.all.length, 'two restarts').toBe(n + 2);
+  });
+
+  it('D5: four requests wait on the failed worker: their retries all go to one sibling', async () => {
+    const n = decoderCount();
+    let crashed = false;
+    StubWorker.script = (w, r) => {
+      const i = StubWorker.all.indexOf(w);
+      if (i > 0 && i < n) w.ok(r);
+      else if (i >= n) w.crash();
+      else if (!crashed && w.posted.length === 4) { crashed = true; w.crash(); }
+    };
+    const all = await Promise.allSettled([5, 40, 75, 110].map(m => decodeFrame(src(), m)));   // the times of P2
+    expect(all.map(a => a.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+    expect(StubWorker.all.slice(1, n).map(w => w.posted.length).filter(Boolean), 'one sibling got all four').toEqual([4]);
+    expect(StubWorker.all.length, 'one restart').toBe(n + 1);
+  });
+
+  it('D6: after a timeout the retry still goes to the replacement worker', async () => {
+    const n = decoderCount();
+    decoderFaults.timeouts = 1;
+    await decodeFrame(src(), 5);
+    expect(decoderStats.timeouts).toBe(1);
+    expect(StubWorker.all.map(w => w.posted.length), 'only the replacement got a request').toEqual([...Array(n).fill(0), 1]);
+  });
+
+  it('D7: after a worker error with a message the retry still goes to the replacement worker', async () => {
+    const n = decoderCount();
+    StubWorker.script = (w, r) => { if (StubWorker.all.indexOf(w) === 0) w.onerror?.({ message: 'Uncaught Error: x', preventDefault() { /* stub */ } }); else w.ok(r); };
+    await decodeFrame(src(), 5);
+    expect(StubWorker.all.map(w => w.posted.length), 'the first worker, then the replacement').toEqual([1, ...Array(n - 1).fill(0), 1]);
   });
 });

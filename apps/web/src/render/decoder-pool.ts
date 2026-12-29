@@ -4,8 +4,9 @@
 // open. Decoded frames are kept in a byte-budget LRU, each valid for the request interval of its pick (§53.3.1).
 // Provisional, not Xapp parity: the 5 s / 8 s reading (5 s per request, 8 s for a source's first request, which opens it),
 // the cache budget, and the timeout message. A timeout or a worker failure restarts the worker and fails its waiting
-// requests with details.transient. decodeFrame asks once more itself, as export/decoders.ts frame() does (the restarted
-// worker reopens the source). A second failure goes to the caller (D115-DW1).
+// requests with details.transient. decodeFrame asks once more itself, as export/decoders.ts frame() does; the worker that
+// gets the retry reopens the source. After an error with no message (the worker's files did not load) that is a sibling,
+// because the replacement loads the same files at that moment (D115-DW2). A second failure goes to the caller (D115-DW1).
 import { mediaError } from '../media/codes';
 import { mergeStackedAlpha } from './merge-pool';
 import type { DecodeReply, DecodeRequest } from './decoder.worker';
@@ -41,26 +42,29 @@ function spawn(i: number) {
     slot.waiting.delete(e.data.id); clearTimeout(w.timer);
     if (e.data.ok) w.resolve(e.data); else w.reject(mediaError(e.data.code ?? 'DECODE_ERROR', e.data.message));
   };
-  slot.worker.onerror = event => { event.preventDefault(); restart(slot, event.message || 'The decoder worker failed.'); };
+  slot.worker.onerror = event => { event.preventDefault(); restart(slot, event.message || 'The decoder worker failed.', !event.message); };
   slots[i] = slot;
 }
-/** A hung or failed worker is replaced; its requests fail and its sources reopen on another request. */
-function restart(slot: Slot, message: string) {
+/** A hung or failed worker is replaced; its requests fail and its sources reopen on another request. After a load failure
+ *  details.avoid names the slot, so the retry skips the replacement, which loads the same files at that moment. */
+function restart(slot: Slot, message: string, loadFailed = false) {
   const i = slots.indexOf(slot);
   if (i < 0) return;
   slot.worker.terminate();
   for (const [key, s] of affinity) if (s === slot) affinity.delete(key);
-  for (const w of slot.waiting.values()) { clearTimeout(w.timer); w.reject(mediaError('DECODE_ERROR', message, { transient: true })); }
+  for (const w of slot.waiting.values()) { clearTimeout(w.timer); w.reject(mediaError('DECODE_ERROR', message, loadFailed ? { transient: true, avoid: i } : { transient: true })); }
   spawn(i);
 }
-function slotFor(key: string): Slot {
+/** The key's worker, or the one with the fewest sources. `avoid`: a slot index this one pick leaves out, bound or not. */
+function slotFor(key: string, avoid = -1): Slot {
   if (!slots.length) { for (let i = 0; i < decoderCount(); i++) spawn(i); decoderStats.workers = slots.length; }
   let slot = affinity.get(key);
-  if (!slot) { slot = slots.reduce((a, b) => b.keys < a.keys || b.keys === a.keys && b.waiting.size < a.waiting.size ? b : a); slot.keys++; affinity.set(key, slot); }
+  if (slot && slot === slots[avoid]) { slot.keys--; slot = undefined; }
+  if (!slot) { slot = slots.filter((_, i) => i !== avoid).reduce((a, b) => b.keys < a.keys || b.keys === a.keys && b.waiting.size < a.waiting.size ? b : a); slot.keys++; affinity.set(key, slot); }
   return slot;
 }
-function request(src: SourceRef, timeS: number): Promise<DecodeReply & { ok: true }> {
-  const slot = slotFor(src.key), id = ++ids, first = !slot.opened.has(src.key), limit = first ? OPEN_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+function request(src: SourceRef, timeS: number, avoid?: number): Promise<DecodeReply & { ok: true }> {
+  const slot = slotFor(src.key, avoid), id = ++ids, first = !slot.opened.has(src.key), limit = first ? OPEN_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
   const hang = decoderFaults.timeouts > 0;
   if (hang) decoderFaults.timeouts--;
   decoderStats.requests++;
@@ -108,7 +112,7 @@ export async function decodeFrame(src: SourceRef, ms: number): Promise<Frame> {
   const job = (async () => {
     if (!forceWasm) forceWasm = (await import('../media/worker-client')).forceWasm;
     if (decoderFaults.poolDelayMs) await (paced = paced.then(() => new Promise(r => setTimeout(r, decoderFaults.poolDelayMs))));
-    const r = await request(src, ms / 1000).catch(e => { if (transientDecodeError(e)) return request(src, ms / 1000); throw e; });
+    const r = await request(src, ms / 1000).catch(e => { if (transientDecodeError(e)) return request(src, ms / 1000, e.details.avoid); throw e; });
     let { bitmap, width, height } = r;
     if (src.stackedAlpha) ({ bitmap, width, height } = await mergeStackedAlpha(r.data!, width, height));
     if (rotations.get(src.key) !== src.rotation) return { bitmap: bitmap!, width, height, ts: r.ts }; // an old rotation: not cached

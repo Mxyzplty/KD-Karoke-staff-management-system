@@ -14,16 +14,23 @@
 //   reference and no nudge follows. The encoder's background rule starts only below that number (BackgroundDetection.cpp l.176-182).
 //   On S1 it skipped 2 of 2,778 such blocks, neither with a wrong colour. That is a measurement on one clip, not a proof.
 // - A block with a black part is nudged down, not up: below black a decoder still shows black, 4 codes above it a visible grey.
+// Third repair (28 Dec 2026), found by frame 58 of the 2 s fade in E2 (tests/ui/t11-export.spec.ts): in an almost black picture
+// 4 codes on whole blocks took the SSIM down to .9702, limit .98. One rule came in:
+// - A nearly black block, every sample 16 to 19 and not all 16, goes down by 16 in one 4 × 4 cell of each 8 × 8 window instead of
+//   by 4 everywhere. The sum stays 1,024 and 256 per window, and three quarters of the block keep their true brightness.
 // This is a wanted difference from Xapp (Author, item 146), which uses the same browser encoder without it as far as our
-// records show. The limits are fixed by the T43 design (23 Dec 2026), never tuned to a test.
+// records show. The limits of the design (23 Dec 2026) and of the second repair were never tuned to a test. The rule of the third
+// repair did come from a test frame. It was chosen by calculation, among eight, before any browser run with it.
 import type { PacketCodec } from './webm';
 
 /** Colour codes one sample must have moved; the block's total change since the last frame must stay under NEARLY_STILL. */
 export const COLOUR_MOVED = 8, NEARLY_STILL = 256;
 /** Brightness codes of the nudge: up, or down when the block's mean is above BRIGHT or the mean of one of its 8 × 8 windows is
  *  below DARK. Every sample gets the full step, so 16 to 235 can become 12 to 239; a decoder shows those as plain black or white,
- *  and the sum keeps its full 1,024. */
-export const NUDGE = 4, BRIGHT = 231, DARK = 16 + NUDGE;
+ *  and the sum keeps its full 1,024. The exception is a nearly black block, see CELL_NUDGE. */
+export const NUDGE = 4, BRIGHT = 231, BLACK = 16, DARK = BLACK + NUDGE;
+/** The nudge of a nearly black block, always down: a quarter of the samples take four times the step. 16 to 19 become 0 to 3. */
+export const CELL_NUDGE = 4 * NUDGE;
 const BLOCK = 16;
 /** The sum of the nudge itself on a full block, 1,024. It stays the same for a block that is cut off at the edge: such a block then
  *  counts as surely coded less often, never more often. */
@@ -133,8 +140,13 @@ export function skipGuardFor(packet: PacketCodec, width: number, height: number)
     }
     return false;
   };
+  /** Is every sample of the block from BLACK up to, not including, DARK? A lower one would wrap round with CELL_NUDGE. */
+  const allNearBlack = (i420: Uint8Array, x0: number, x1: number, y0: number, y1: number) => {
+    for (let y = 2 * y0; y < 2 * y1; y++) for (let i = y * width + 2 * x0, end = y * width + 2 * x1; i < end; i++) if (i420[i] < BLACK || i420[i] >= DARK) return false;
+    return true;
+  };
   const nudge = (i420: Uint8Array, words: Uint32Array, x0: number, x1: number, y0: number, y1: number) => {
-    let sum = 0;
+    const samples = 4 * (x1 - x0) * (y1 - y0); let sum = 0;
     for (let y = 2 * y0; y < 2 * y1; y++) {
       // Two sums of one row in one number, 16 bits each: at most 16 × 255.
       let halves = 0;
@@ -145,7 +157,14 @@ export function skipGuardFor(packet: PacketCodec, width: number, height: number)
       }
       sum += (halves & 0xffff) + (halves >>> 16);
     }
-    const down = sum > BRIGHT * 4 * (x1 - x0) * (y1 - y0) || darkWindow(i420, x0, x1, y0, y1), step = down ? -NUDGE : NUDGE;
+    // Nearly black. The sum alone rules out most blocks; above BLACK it also says that not every sample is BLACK.
+    if (sum > BLACK * samples && sum < DARK * samples && allNearBlack(i420, x0, x1, y0, y1)) {
+      // The first 4 × 4 samples of each 8 × 8 window: blocks start at multiples of 16. A window that is cut off at the edge keeps at
+      // least a quarter of its samples in the cell, so its sum is never smaller than with NUDGE on every sample.
+      for (let y = 2 * y0; y < 2 * y1; y++) for (let x = 2 * x0; x < 2 * x1; x++) if (!(x & 4 || y & 4)) i420[y * width + x] -= CELL_NUDGE;
+      return;
+    }
+    const down = sum > BRIGHT * samples || darkWindow(i420, x0, x1, y0, y1), step = down ? -NUDGE : NUDGE;
     // The step on four bytes at once: add to the low 7 bits of each, which can't carry into the next byte, then put the top bit
     // right. Down is + (256 − NUDGE): its top bit is the flip, the rest is 128 − NUDGE.
     const add = (down ? 128 - NUDGE : NUDGE) * 0x01010101, flip = down ? 0x80808080 | 0 : 0;

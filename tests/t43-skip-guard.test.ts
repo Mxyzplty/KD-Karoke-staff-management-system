@@ -3,7 +3,7 @@
 // 2026); every expected value is worked out by hand from it. The wiring in runExport needs the browser's encoder, so it is
 // checked in two parts: the codec choice (negotiateOutput + skipGuardFor) and the place of the one call in pipeline.ts.
 // Every guard in the unit cases and in the random frames also runs against the same rule written byte by byte, below: the function
-// of e38ed874 plus the two rules of the second repair (Author, item 174), RENEW and DARK.
+// of e38ed874 plus the two rules of the second repair (Author, item 174), RENEW and DARK, and the one of the third (28 Dec 2026), nearly black.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { skipGuardFor, type SkipGuard } from '../apps/web/src/export/skip-guard';
@@ -57,8 +57,13 @@ function plainSkipGuardFor(packet: PacketCodec, width: number, height: number): 
     }
   };
   const nudge = (i420: Uint8Array, x0: number, x1: number, y0: number, y1: number) => {
-    let sum = 0;
-    for (let y = 2 * y0; y < 2 * y1; y++) for (let i = y * width + 2 * x0; i < y * width + 2 * x1; i++) sum += i420[i];
+    let sum = 0, low = 255, high = 0;
+    for (let y = 2 * y0; y < 2 * y1; y++) for (let i = y * width + 2 * x0; i < y * width + 2 * x1; i++) { sum += i420[i]; low = Math.min(low, i420[i]); high = Math.max(high, i420[i]); }
+    // Nearly black: every sample 16 to 19, and not all 16. Then 16 codes down in the first 4 × 4 samples of each 8 × 8 window.
+    if (low >= 16 && high <= 19 && high > 16) {
+      for (let y = 2 * y0; y < 2 * y1; y++) for (let x = 2 * x0; x < 2 * x1; x++) if (y % 8 < 4 && x % 8 < 4) i420[y * width + x] -= 16;
+      return;
+    }
     const step = sum > BRIGHT * 4 * (x1 - x0) * (y1 - y0) || darkWindow(i420, x0, x1, y0, y1) ? -NUDGE : NUDGE;
     for (let y = 2 * y0; y < 2 * y1; y++) for (let i = y * width + 2 * x0; i < y * width + 2 * x1; i++) i420[i] += step;
   };
@@ -111,6 +116,12 @@ function nudgedBy(f: Uint8Array, w: number, step: number, x0: number, x1: number
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) g[y * w + x] += step;
   return g;
 }
+/** `f` with 16 codes less in the first 4 × 4 samples of each 8 × 8 window of x0 ≤ x < x1, y0 ≤ y < y1 (x0 and y0 are multiples of 8). */
+const cellsOf = (f: Uint8Array, w: number, x0: number, x1: number, y0: number, y1: number) => {
+  let g = f;
+  for (let y = y0; y < y1; y += 8) for (let x = x0; x < x1; x += 8) g = nudgedBy(g, w, -16, x, Math.min(x + 4, x1), y, Math.min(y + 4, y1));
+  return g;
+};
 /** Whole-buffer compare without a diff of thousands of lines: the indices that differ, at most 10. */
 const differs = (a: Uint8Array, b: Uint8Array) => {
   const out: string[] = a.length === b.length ? [] : [`length ${a.length} / ${b.length}`];
@@ -241,6 +252,47 @@ describe('T43 skip guard: the rule (written-spec: T43 design, limits 8, 256 and 
     // Both ends in one block, no stop at 16 or 235: mean 125.5, so +4; then mean 234.1, so −4.
     expect([...new Set(nudgeOf(k => k % 2 ? 235 : 16))]).toEqual([20, 239]);
     expect([...new Set(nudgeOf(k => k ? 235 : 16))]).toEqual([12, 231]);
+  });
+
+  // Third repair (28 Dec 2026). Oracle: lane A's rule of that day. Every sample 16 to 19 and at least one over 16: one 4 × 4 cell of each 8 × 8 window goes
+  // down by 16, so the sum of a window is 16 × 16 = 256, as with 4 codes on all its 64 samples. Every other block is nudged as before.
+  /** One 16 × 16 block with the brightness y(k) at sample k: the brightness that the encoder gets with a colour move of 8, and in the frame after it. */
+  const oneBlock = (y: (k: number) => number) => {
+    const w = 16, h = 16, guard = guardOf(w, h), first = flat(w, h, 100, 128, 128);
+    for (let k = 0; k < w * h; k++) first[k] = y(k);
+    const truth = withDelta(first, 8, cbAt(w, h, 4, 4));
+    feed(guard, first, true);
+    return { truth, got: feed(guard, truth), after: feed(guard, truth) };
+  };
+  it('nearly black, a block of 18: four cells of 2 and the rest 18, the sum of each window moves by 256, and the next frame has the true values', () => {
+    const { truth, got, after } = oneBlock(() => 18);
+    const row = (y: number) => [...got.subarray(y * 16, y * 16 + 16)], cells = [2, 2, 2, 2, 18, 18, 18, 18, 2, 2, 2, 2, 18, 18, 18, 18], rest = Array(16).fill(18);
+    expect(Array.from({ length: 16 }, (_, y) => row(y))).toEqual([cells, cells, cells, cells, rest, rest, rest, rest, cells, cells, cells, cells, rest, rest, rest, rest]);
+    const moved = [[0, 0], [8, 0], [0, 8], [8, 8]].map(([dx, dy]) => { let sum = 0; for (let y = dy; y < dy + 8; y++) for (let x = dx; x < dx + 8; x++) sum += truth[y * 16 + x] - got[y * 16 + x]; return sum; });
+    expect(moved).toEqual([256, 256, 256, 256]);
+    expect(differs(got.subarray(256), truth.subarray(256)), 'the colours stay').toEqual([]);
+    expect(differs(after, truth), 'the frame after the nudge').toEqual([]);
+  });
+  it.each([['all 19', () => 19], ['all 16 but one 17', (k: number) => k === 255 ? 17 : 16], ['16 to 19 mixed', (k: number) => 16 + k % 4]] as [string, (k: number) => number][])('nearly black, %s: the cells go down by 16', (_, y) => {
+    const { truth, got, after } = oneBlock(y);
+    expect(differs(got, cellsOf(truth, 16, 0, 16, 0, 16))).toEqual([]);
+    expect(differs(after, truth), 'the frame after the nudge').toEqual([]);
+  });
+  it.each([['plain black', () => 16], ['one sample of 20', (k: number) => k === 255 ? 20 : 18], ['one sample of 15', (k: number) => k === 255 ? 15 : 18], ['one sample of 15 in a cell', (k: number) => k ? 18 : 15], ['one sample of 4', (k: number) => k === 200 ? 4 : 18]] as [string, (k: number) => number][])(
+    'not nearly black, %s: every sample goes down by 4 as before, and none wraps round', (_, y) => {
+      const { truth, got } = oneBlock(y);
+      expect(differs(got, nudgedBy(truth, 16, -4, 0, 16, 0, 16))).toEqual([]);
+      expect(Math.max(...got.subarray(0, 256))).toBeLessThanOrEqual(16);
+    });
+  it.each([[180, 90, 80], [180, 320, 304]])('nearly black in the cut-off corner block of %i × %i: the cells end where the picture ends, and the next frame has the true values', (w, h, y0) => {
+    const guard = guardOf(w, h), first = flat(w, h);
+    for (let y = y0; y < h; y++) first.fill(18, y * w + 176, y * w + 180);
+    const truth = withDelta(first, 8, cbAt(w, h, w / 2 - 1, h / 2 - 1)), expected = cellsOf(truth, w, 176, 180, y0, h);
+    feed(guard, first, true);
+    expect(differs(feed(guard, truth), expected)).toEqual([]);
+    // The block is 4 wide, so its cells are its whole width: 6 rows of 90 − 80 and 8 of 320 − 304. Never less than with 4 codes on every sample.
+    expect(expected.reduce((sum, v, i) => sum + truth[i] - v, 0)).toBeGreaterThanOrEqual(4 * 4 * (h - y0));
+    expect(differs(feed(guard, truth), truth), 'the frame after the nudge').toEqual([]);
   });
 
   it('a key frame is never nudged and is the new reference', () => {
@@ -389,16 +441,18 @@ function* randomFrames(w: number, h: number, frames: number, keyEvery: number, l
 describe('T43 skip guard: the same bytes as the rule written byte by byte', () => {
   const sizes: [number, number, number, number][] = [[180, 320, 72, 18], [320, 180, 72, 18], [50, 38, 72, 18], [2, 2, 72, 18], [1080, 1920, 8, 4]];
   it.each(sizes.flatMap((size): [number, number, number, number, number, number][] => [[...size, 16, 235], [...size, 0, 255]]))('%i × %i, %i random frames, a key frame every %i, bytes %i to %i: 0 differing bytes, and blocks nudged up and down', (w, h, frames, keyEvery, lo, hi) => {
-    const guard = guardOf(w, h); let up = 0, down = 0;
+    const guard = guardOf(w, h); let up = 0, down = 0, cells = 0;
     for (const { truth, key } of randomFrames(w, h, frames, keyEvery, lo, hi)) {
       // guardOf has compared every byte, so `got` is the plain rule's result too.
       const got = feed(guard, truth, key);
       for (let y = 0; y < h; y += 16) for (let x = 0; x < w; x += 16) {
         const step = got[y * w + x] - truth[y * w + x] & 255;
-        if (step === 4) up++; else if (step === 252) down++;
+        if (step === 4) up++; else if (step === 252) down++; else if (step === 240) cells++;
       }
     }
     expect(up, 'nudges up').toBeGreaterThan(0);
     expect(down, 'nudges down').toBeGreaterThan(0);
+    // The black part of a random block is one window of `lo` to lo + 3. Only the corner blocks of these two sizes are no larger than that.
+    if (lo === 16 && (w === 2 || w === 50)) expect(cells, 'nearly black blocks').toBeGreaterThan(0); else if (lo === 0) expect(cells, 'below 16 there is no nearly black block').toBe(0);
   }, 60_000);
 });

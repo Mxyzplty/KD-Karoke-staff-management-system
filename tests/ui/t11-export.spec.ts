@@ -11,7 +11,7 @@
 // E1 six kinds, E2 directions / softness 0 / alignments / 2 s, E3 same-asset pair + no-handle freeze + audio hard cut (QE6), E4 the OT-6 fade slice against the same slice without the fade,
 // E5 a T07 layout and a same-asset transition pair in one export (each video cell on its own decoder key).
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ffmpegAvailable } from '../media-fixtures';
@@ -41,6 +41,14 @@ const TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc',
 const source = (name: string, hue: number, seconds: number, tone?: number) => genMedia(name, ['-f', 'lavfi', '-i', `testsrc2=size=${W}x${H}:rate=${FPS}:duration=${seconds}`,
   ...(tone ? ['-f', 'lavfi', '-i', `sine=frequency=${tone}:duration=${seconds}`] : []), '-vf', `hue=h=${hue}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p', ...TAGS,
   ...(tone ? ['-c:a', 'aac', '-b:a', '128k', '-shortest'] : [])]);
+/** E1's two clips, stored so that every PC reads the same bytes (T43: ffmpeg 6.1.1 on Ubuntu draws them with other colour numbers, which made E2's frame 58 red there, and turns b's hue in another way). Copied to MEDIA_DIR, where the oracle reads; always, an older run may have left an ffmpeg-made file there.
+ *  Made on Windows with ffmpeg 8.1.2, hue=h=0 for a and hue=h=150 for b: ffmpeg -v error -y -f lavfi -i testsrc2=size=160x90:rate=30:duration=4 -vf hue=h=0 -c:v libx264 -preset ultrafast -g 15 -bf 0 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv t11-e1-a-160.mp4; sha256 a f5f26c8f517e9f9513ebd6abe9707679ec34903a3b73c976cd6275fd71cd1a5d, b 931a422830932a9f4c718cb6536ac29d91461fa8032c1c97aab155df077937d9. */
+const storedClip = (name: string) => {
+  const out = path.join(MEDIA_DIR, name);
+  mkdirSync(MEDIA_DIR, { recursive: true });
+  copyFileSync(new URL(`./clips/${name}`, import.meta.url), out);
+  return out;
+};
 
 type Rec = { kind: string; durationMs: number; alignment: number; direction?: string; params?: Record<string, unknown> };
 const record = (r: Rec) => ({ id: 'transition_abcdefghij', trackId: 'v1', fromId: 'a', toId: 'b', ...r });
@@ -111,13 +119,13 @@ const KINDS: Rec[] = [
 ];
 
 test('E1 six kinds: each frame at 0 / 25 / 50 / 75 / 100 % of a 1 s centred window has SSIM >= .98 against the T00 oracle; fade and dip (non-black colour) fit the formula alpha within +-0.02 (own, provisional)', async ({ page }) => {
-  const files = { a: source('t11-e1-a-160.mp4', 0, 4), b: source('t11-e1-b-160.mp4', 150, 4) }, doc = pair();
+  const files = { a: storedClip('t11-e1-a-160.mp4'), b: storedClip('t11-e1-b-160.mp4') }, doc = pair();
   const { id } = await setup(page, doc, files);
   for (const r of KINDS) await holdToOracle(page, id, doc, files, r, r.kind);
 });
 
 test('E2 directions and timings: slide and wipe in all four directions, wipe softness 0, alignment start and end, a 2 s duration, all against the T00 oracle (SSIM >= .98)', async ({ page }) => {
-  const files = { a: source('t11-e1-a-160.mp4', 0, 4), b: source('t11-e1-b-160.mp4', 150, 4) }, doc = pair();
+  const files = { a: storedClip('t11-e1-a-160.mp4'), b: storedClip('t11-e1-b-160.mp4') }, doc = pair();
   const { id } = await setup(page, doc, files);
   const dirs = ['from-left', 'from-right', 'from-top', 'from-bottom'];
   for (const kind of ['slide', 'wipe']) for (const direction of dirs) await holdToOracle(page, id, doc, files, { kind, durationMs: 1000, alignment: 0.5, direction, ...(kind === 'wipe' ? { params: { softness: 20 } } : {}) }, `${kind} ${direction}`);
@@ -127,12 +135,20 @@ test('E2 directions and timings: slide and wipe in all four directions, wipe sof
   await holdToOracle(page, id, doc, files, { kind: 'slide', durationMs: 1000, alignment: 0, direction: 'from-right' }, 'slide alignment start');
   await holdToOracle(page, id, doc, files, { kind: 'wipe', durationMs: 1000, alignment: 1, direction: 'from-top', params: { softness: 0 } }, 'wipe alignment end');
   await holdToOracle(page, id, doc, files, { kind: 'dissolve', durationMs: 2000, alignment: 0.5, params: {} }, 'dissolve 2 s');
-  await holdToOracle(page, id, doc, files, { kind: 'fade', durationMs: 2000, alignment: 0.5 }, 'fade 2 s');
+  const long: Rec = { kind: 'fade', durationMs: 2000, alignment: 0.5 }, { frames, first } = await holdToOracle(page, id, doc, files, long, 'fade 2 s');
+  // T43: two more frames of the same export, 2 frames before and 4 after the black frame at the cut. In a picture this dark a skip-guard nudge of 4 codes
+  // costs most. Before the guard's third repair the real export had .9702 and .9788 here; calculated without a guard they are .9846 and .9896.
+  // The frames 59, 61 and 62 are below .98 without the guard too, so they are not read.
+  for (const f of [58, 64]) {
+    const dark = ssim(asU8(frames[f - first]), oracleFrame(oracleProject(doc, files, record(long)), f), W, H);
+    test.info().annotations.push({ type: `ssim fade 2 s, frame ${f}`, description: dark.toFixed(4) });
+    expect.soft(dark, `fade 2 s: frame ${f}, almost black: SSIM vs the T00 oracle`).toBeGreaterThanOrEqual(SSIM_OK);
+  }
 });
 
 // ---- E3 ---------------------------------------------------------------------------------------------------------------------------
 test('E3 (i) same-asset pair: A and B from one file with different trims match the T00 oracle, with at most two decoders open, two at once (stats.decoders.maxOpen 2; written-spec oracle: findings §55.3 two sources per pair, one decoder each)', async ({ page }) => {
-  const file = source('t11-e1-a-160.mp4', 0, 4), files = { a: file, b: file }, doc = pair({ trim: 0 }, { trim: 1500 });
+  const file = storedClip('t11-e1-a-160.mp4'), files = { a: file, b: file }, doc = pair({ trim: 0 }, { trim: 1500 });
   const { id, assets } = await setup(page, doc, files);
   expect(assets.a, 'A and B are one asset').toBe(assets.b);
   const { result } = await holdToOracle(page, id, doc, files, { kind: 'dissolve', durationMs: 1000, alignment: 0.5, params: {} }, 'same asset');
@@ -236,7 +252,7 @@ const CW = W / 2, CH = 44;
 const REGIONS: Record<string, [number, number, number, number]> = { pair: [0, 0, W / 2, H], 'cell 1': [W / 2, 0, W, CH], 'cell 2': [W / 2, CH, W, 2 * CH] };
 
 test('E5 a layout and a transition in one export: a same-asset pair with a 1 s centred fade under a split-vertical layout on the right (two other video sources) matches the T00 oracle on the whole frame and on each region (SSIM >= .98), with four decoders open (A, B, cell 1, cell 2)', async ({ page }) => {
-  const file = source('t11-e1-a-160.mp4', 0, 4), cellFiles = [pattern('t11-e5-cell1-testsrc-80x44.mp4', 'testsrc'), pattern('t11-e5-cell2-smptehdbars-80x44.mp4', 'smptehdbars')];
+  const file = storedClip('t11-e1-a-160.mp4'), cellFiles = [pattern('t11-e5-cell1-testsrc-80x44.mp4', 'testsrc'), pattern('t11-e5-cell2-smptehdbars-80x44.mp4', 'smptehdbars')];
   const base = pair({ trim: 0 }, { trim: 1500 });
   const overlay = { id: 'o1', name: 'O1', kind: 'overlay', muted: false, solo: false, locked: false, hidden: false, volume: 1 };
   const layout = seedLayout('L', 'split-vertical', { trackId: 'o1', from: 0, to: 4000, width: CW, height: 2 * CH, props: { positionX: W / 2 } });
