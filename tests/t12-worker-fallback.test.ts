@@ -73,17 +73,22 @@ class BrowserWorker {
   readonly no: number; sent: Sent[] = []; said: Said[] = []; ended = false; blocked = false; broken = false;
   handle: ((e: { data: Sent }) => unknown) | null = null;
   onmessage: ((e: { data: Said }) => void) | null = null; onerror: ((e: { message: string }) => void) | null = null;
-  private loaded: Promise<void>;
+  /** Of two imports that overlap, only the first gets the controlled onnxruntime, the second gets the real one. So a message waits until the request
+   *  before it asks for its first file (the runtime is stored by then) or has ended. `asked`: per request id, what lets the next message through. */
+  private turn: Promise<unknown>; readonly asked = new Map<number | undefined, () => void>();
   constructor() {
     this.no = made.push(this);
     events.push(`made ${this.no}`);
     vi.resetModules();
-    this.loaded = scope.run(this, async () => { await import('../apps/web/src/masks/mask.worker'); }).catch((e: Error) => { this.onerror?.({ message: `The worker module did not load: ${e.message}` }); });
+    this.turn = scope.run(this, async () => { await import('../apps/web/src/masks/mask.worker'); }).catch((e: Error) => { this.onerror?.({ message: `The worker module did not load: ${e.message}` }); });
   }
   get stopped() { return this.ended || this.blocked; }
   postMessage(m: Sent) {
     this.sent.push(m);
-    void this.loaded.then(() => { if (!this.stopped) scope.run(this, () => asking.run(m.id, () => { void this.handle?.({ data: m }); })); });
+    this.turn = this.turn.then(() => this.stopped ? undefined : new Promise<void>(next => {
+      this.asked.set(m.id, next);
+      scope.run(this, () => asking.run(m.id, () => { void Promise.resolve(this.handle?.({ data: m })).finally(next); }));
+    }));
   }
   say(m: Said) {
     if (this.stopped) return;
@@ -113,6 +118,7 @@ beforeEach(() => {
   vi.stubGlobal('self', { set onmessage(f: BrowserWorker['handle']) { scope.getStore()!.handle = f; }, postMessage: (m: Said) => scope.getStore()!.say(m) });
   vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => { ort.adapters++; return {}; } } });
   vi.stubGlobal('fetch', async (url: string) => {
+    scope.getStore()!.asked.get(asking.getStore())?.();
     await ort.hold(scope.getStore()!.no, asking.getStore(), url);
     return new Response(url.endsWith('constants.json') ? '{}' : new Uint8Array(1), { headers: { 'content-type': 'application/octet-stream' } });
   });
