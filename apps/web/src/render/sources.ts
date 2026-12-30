@@ -49,7 +49,9 @@ export async function itemMedia(store: ProjectStore, item: RecordData, _asset?: 
         ref: { key, blob: s.blob, rotation: original ? v?.rotation ?? 0 : 0, stackedAlpha: stacked },
         kind: s.kind, fit: w && h ? { width: stacked ? w >> 1 : w, height: h } : null, hdr: original && !!v?.hdr,
         type: original ? asset?.mimeType ?? s.blob.type : asset?.proxy ? `video/${asset.proxy.container}` : s.blob.type,
-        url: () => { let u = urls.get(key); if (!u) urls.set(key, u = URL.createObjectURL(s.blob)); return u; },
+        // Our stored files come back without a type (OPFS, no extension). DevTools and Playwright decode such a file as text: ~26 ms on the
+        // main thread, a skipped picture (diagnosis D). So the address gets the type above.
+        url: () => { let u = urls.get(key); if (!u) urls.set(key, u = URL.createObjectURL(s.blob.type ? s.blob : s.blob.slice(0, s.blob.size, result.type || 'video/mp4'))); return u; },
       };
       if (media.get(key) === own) ready.set(key, result); // a build replaced by a newer row writes nothing
       return result;

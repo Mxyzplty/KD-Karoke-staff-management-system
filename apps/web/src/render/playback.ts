@@ -267,6 +267,27 @@ function syncVideo(item: RecordData, m: ItemMedia, t: number, starting: boolean)
 // clock, pumped on every animation frame.
 let sound: PreviewAudio | null = null;
 const heard = new Set<string>();
+/** A tone nobody hears, from the start wait to the end of the run: a workaround for a cost of the browser's own window at the page's first
+ *  sound, not for a fault in our code (diagnosis D). When a page's sound starts, Chromium redraws its window (the "plays sound" sign). The
+ *  first time that takes ~53 ms on the GPU thread, with a shader that is not in its cache yet: no animation frame, a skipped picture ~0.1 s
+ *  after the first clip with sound. With the tone that happens in the start wait, before the clock runs. 20 Hz at -60 dBFS (peak; about -63
+ *  as power): Chromium takes a power under -72 dBFS for silence. A film without sound gets it too: the clips don't say whether their files
+ *  have sound. Preview only: the export has its own mix. Without the tone (it can't be made) playback goes on as before. */
+let tone: { osc: OscillatorNode; gain: GainNode; from: number } | null = null; // from: context seconds at its start
+/** Context seconds the tone sounds before the clock of a context's first start may run (also of one that is still starting: its time stands
+ *  still until it runs): the redraw, and the slow frame that can follow it, are over by then. Measured on one PC (30 Dec 2026): the redraw ended 99 to 147 ms after a sound's begin (11 runs), and can end at 181 ms
+ *  (Chromium checks the level every 78 ms, then up to 103 ms); the slow frame ended 67 ms after it (1 run); 52 ms are the reserve. */
+const TONE_S = 0.3;
+let toned: AudioContext | null = null; // the context whose first start is over: its later starts don't wait for the tone
+function startTone() {
+  if (!audio || tone) return;
+  try {
+    const gain = audio.createGain(), osc = audio.createOscillator();
+    gain.gain.value = 0.001; gain.connect(audio.destination);
+    osc.frequency.value = 20; osc.connect(gain); osc.start(); tone = { osc, gain, from: audio.currentTime };
+  } catch { /* no tone */ }
+}
+function stopTone() { tone?.osc.stop(); tone?.osc.disconnect(); tone?.gain.disconnect(); tone = null; }
 function makeSound(h: PlaybackHost): PreviewAudio | null {
   if (!audio) return null;
   const source = storeAudioSource(h.store, h.asset);
@@ -514,7 +535,8 @@ async function play() {
   await start(t, token);
 }
 /** The paused frame stays on screen while the visible clips load, the elements made for the next PREMOUNT_MS load their
- *  metadata (so their start-up stalls end before the clock runs) and the first sound chunk renders, at most START_WAIT_MS.
+ *  metadata (so their start-up stalls end before the clock runs), the first sound chunk renders and, at a context's
+ *  first start (also of one that is still starting), the tone has sounded TONE_S (so the browser's redraw is over), at most START_WAIT_MS.
  *  The wait then goes on for M from the sound's begin (sound.begin: its mapping is M later), elements still held; the clock
  *  runs from t at begin + M. A seek during the wait pauses at once (T35 Q4), as a seek while playing does. With a chunk with sound scheduled (sound.scheduled), the
  *  clock runs on the context from the mapping's time of t, so a context that renders late (running, currentTime still behind)
@@ -522,17 +544,19 @@ async function play() {
  *  later chunk: the clock goes to performance.now once the context reaches t, and back to the context at the sound, aligned. */
 async function start(t: number, token: number) {
   const until = performance.now() + START_WAIT_MS, run = sound = makeSound(host!);
+  startTone();
   let held = NaN; // performance.now() at which the clock runs from t (NaN before the sound begins)
   for (;;) {
     if (view().playheadMs !== t) return seek();
-    const waiting = syncMedia(t, true);
+    const waiting = syncMedia(t, true), toning = toned !== audio && !!tone && audio!.currentTime - tone.from < TONE_S;
     fillPool(t, Infinity);
     void run?.prime(t);
-    if (Number.isNaN(held) && (!(waiting > 0 || (run && !run.primed) || allElements().some(el => el.readyState < 1 && !el.error)) || performance.now() >= until)) held = performance.now() + (run?.begin() ?? 0) * 1000;
+    if (Number.isNaN(held) && (!(waiting > 0 || toning || (run && !run.primed) || allElements().some(el => el.readyState < 1 && !el.error)) || performance.now() >= until)) held = performance.now() + (run?.begin() ?? 0) * 1000;
     if (performance.now() >= held) break;
     await new Promise(r => setTimeout(r, Number.isNaN(held) ? 16 : Math.min(16, Math.max(0, held - performance.now()))));
     if (token !== startToken) return;
   }
+  toned = audio;
   ctxClock = !!run?.scheduled(); setAnchor(t); anchor!.perf = held; if (ctxClock) anchor!.ctx = run!.at(t)!;
   lastIndex = null; lastSet = t; lastRaf = NaN; reanchoredAt = NaN;
   usePlayback.setState({ running: true });
@@ -542,7 +566,7 @@ async function start(t: number, token: number) {
  *  while playing pauses). */
 function stopMedia() {
   for (const id of [...videos.keys()]) unmountVideo(id);
-  sound?.stop(); sound = null; heard.clear();
+  sound?.stop(); sound = null; heard.clear(); stopTone();
   for (const s of strips.values()) closeStrip(s);
   strips.clear(); sources.clear(); latest.clear(); inflight.clear(); clearLiveGraphics();
 }

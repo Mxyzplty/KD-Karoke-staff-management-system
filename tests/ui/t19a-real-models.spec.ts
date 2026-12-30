@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
+import { median } from '../../apps/web/src/analysis/audio';
 
 const STORE = process.env.CUTFRAME_FIXTURES;
 test.skip(!STORE, 'needs $CUTFRAME_FIXTURES fixture store');
@@ -166,6 +167,25 @@ test('real beats: DirectEngine, worker and worker rerun agree on the drum fixtur
   expect(result.backends).toMatchObject({ sound: 'wasm' });
 });
 
+// T19a F9: drum-120's onsets are 0.5 s apart, so detectBeats keeps the onset peaks there and BeatThis's beats never reach the
+// result. The credits music is dense, so this case compares BeatThis's own beats between the page and the worker.
+test('real beats: DirectEngine, worker and worker rerun agree on a dense clip that uses the learned beats', async ({ page }) => {
+  test.setTimeout(1_800_000);
+  const result = await run(page, 'beats', 'corpus/tos-credits-music-40s.mp4');
+  const beats = result.direct as { stored: { beats: [number, number][] }; tab: { onsets: [number, number][] } };
+  // detectBeats' dense condition (beats.ts:164), recomputed from the onsets it returns: they are its peaks, unfiltered.
+  const onsets = beats.tab.onsets.map(([t]) => t), intervals = onsets.slice(1).map((t, i) => t - onsets[i]), centre = median(intervals);
+  const changes = intervals.slice(1).filter((d, i) => Math.abs(Math.log(d / intervals[i])) > Math.log(1.15)).length;
+  expect(onsets.length).toBeGreaterThanOrEqual(4);
+  expect(centre < 0.28 || centre > 0.75 || changes > intervals.length * 0.1, `dense condition: centre ${centre}, ${changes} changes in ${intervals.length} intervals`).toBe(true);
+  // The sparse path returns one beat per onset, 0 to 4 hops before it (beats.ts:157-176). An equal count alone can be chance.
+  // Times are unrounded; a hop is Math.round(rate * 0.005) samples, so 5 ms only nominally: hence half a hop of slack at the top.
+  const hop = 0.005, stored = beats.stored.beats;
+  const sparse = stored.length === onsets.length && stored.every(([t], i) => onsets[i] - t >= 0 && onsets[i] - t <= 4.5 * hop);
+  expect(sparse, `the beats are the sparse path's: ${stored.length} beats, ${onsets.length} onsets`).toBe(false);
+  expect(result.backends).toMatchObject({ sound: 'wasm', beats: 'wasm' });
+});
+
 test('real footage: DirectEngine, worker and worker rerun agree on caption and self-search', async ({ page }) => {
   const result = await run(page, 'footage');
   const footage = result.direct as { analysis: { summary: string; segments: { description: string }[] }; search: { results: { assetId: string }[] } };
@@ -180,8 +200,7 @@ test('real sync: DirectEngine, worker and worker rerun agree on the real transcr
   const result = await run(page, 'sync');
   const sync = result.direct as { offset: number; confidence: number };
   // recut's audio starts 1.234s into the original clip, so recut(source) minus original(target) is ≈ −1.234s;
-  // ASR word timestamps are not frame-exact, so this is a coarse sanity bound, not the worker/direct/again equality above.
-  expect(sync.offset).toBeGreaterThan(-1.6);
-  expect(sync.offset).toBeLessThan(-0.9);
+  // MC-P01's gate (score.ts) is one frame at 24 fps. This input is the clip's first 6 s, cut in PCM; the scorer's is the whole clip, re-encoded with noise.
+  expect(Math.abs(sync.offset + 1.234), `offset ${sync.offset}`).toBeLessThanOrEqual(1 / 24);
   expect(sync.confidence).toBeGreaterThan(0.5);
 });
