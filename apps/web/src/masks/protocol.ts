@@ -5,7 +5,7 @@ import type { Raster, Stroke } from './engine';
 
 export type Rotation = 0 | 90 | 180 | 270;
 export type MaskSource = { blob: Blob; rotation: Rotation };
-export type MaskInit = { root: string; wasm: { mjs: string; wasm: string } };
+export type MaskInit = { root: string; wasm: { mjs: string; wasm: string }; wasmOnly?: true };
 export type MaskRequest =
   | { task: 'frame'; source: MaskSource; atUs: number }
   | { task: 'preview'; source: MaskSource; atUs: number; strokes: Stroke[] }
@@ -22,7 +22,9 @@ export type MaskReply =
   | { id: number; kind: 'done'; value: MaskResult }
   | { id: number; kind: 'failed'; code: string; message: string };
 /** Worker failures the job list and the tools tell apart. */
-export const MASK_CODES = { unavailable: 'MASK_MODEL_UNAVAILABLE', cancelled: 'MASK_CANCELLED', failed: 'MASK_FAILED', sourceChanged: 'MASK_SOURCE_CHANGED' } as const;
+export const MASK_CODES = { unavailable: 'MASK_MODEL_UNAVAILABLE', cancelled: 'MASK_CANCELLED', failed: 'MASK_FAILED', sourceChanged: 'MASK_SOURCE_CHANGED', webgpuFailed: 'MASK_WEBGPU_FAILED' } as const;
 export class MaskError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
+/** An error with a text code is the request's own on any backend: a missing model, a file that can't be decoded. */
+export const isOwnFailure = (e: unknown) => typeof (e as { code?: unknown } | undefined)?.code === 'string';

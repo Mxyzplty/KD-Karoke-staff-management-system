@@ -4,6 +4,7 @@
 // building cluster at 13 s of clip 2). Every seed is a binary mask at the tracker's input size. Models are T12-rfdetr-seg-nano and
 // T12-isnet of datasets/manifest.json.
 import type { InferenceSession } from 'onnxruntime-web';
+import { isOwnFailure } from './protocol';
 import { squarePixels } from './sam2';
 import type { Sam2Backend } from './sam2';
 
@@ -87,10 +88,11 @@ export function withCarried(people: Seed[], prob: Float32Array, size: number): S
 
 export class Foreground {
   private constructor(private ort: Ort, private person: InferenceSession, private salient: InferenceSession) {}
+  /** A load that WebGPU fails releases nothing, as in Sam2.load. */
   static async load(ort: Ort, fetchFile: (id: 'person' | 'salient') => Promise<Uint8Array>, backend: Sam2Backend) {
     const open = async (id: 'person' | 'salient') => ort.InferenceSession.create(await fetchFile(id), { executionProviders: [backend] });
     const person = await open('person');
-    try { return new Foreground(ort, person, await open('salient')); } catch (e) { await person.release().catch(() => undefined); throw e; }
+    try { return new Foreground(ort, person, await open('salient')); } catch (e) { if (backend === 'wasm' || isOwnFailure(e)) await person.release().catch(() => undefined); throw e; }
   }
   async release() { await this.person.release(); await this.salient.release(); }
   private tensor(rgba: Uint8ClampedArray, width: number, height: number, size: number, { mean, std }: typeof IMAGENET) {

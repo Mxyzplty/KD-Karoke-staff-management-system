@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // T12 mask worker (master plan §1c: local, WebGPU first, WASM fallback). Models load from the same-origin root on first use and
 // stay loaded for the next request of this worker; terminating the worker is the cancel. Nothing leaves the machine. An adapter can
-// exist and still not run these graphs, so a request that fails on WebGPU runs again whole on WASM, which then stays for this worker.
+// exist and still not run these graphs, so a request that fails on WebGPU says so and the page sends it again to a new, WASM-only worker.
 import { frameToRgba, videoFrames } from '../media/decode';
 import { autoForeground, boxSeed, previewStrokes, strokeSeed, trackObject } from './engine';
 import type { Picture, SourceFrame, Stroke } from './engine';
 import { Foreground } from './foreground';
-import { MASK_CODES, MaskError } from './protocol';
+import { isOwnFailure, MASK_CODES, MaskError } from './protocol';
 import type { MaskFrame, MaskInit, MaskPreview, MaskReply, MaskRequest, MaskSource } from './protocol';
 import { Sam2 } from './sam2';
 import type { Sam2Backend, Sam2Constants } from './sam2';
@@ -17,12 +17,14 @@ const SAM = 'diffusionstudio/sam2.1-tiny-video-onnx-fp16/', SEEDS = { person: '1
 /** Backward tracking decodes this much ahead of its position, then walks it in reverse. */
 const BLOCK_US = 2_000_000, SMALL = 512;
 
-let init: MaskInit, ort: Ort | undefined, backend: Sam2Backend = 'webgpu', sam: Sam2 | undefined, fg: Foreground | undefined, vision: LocalModels | undefined;
+let init: MaskInit, ort: Ort | undefined, backend: Sam2Backend = 'webgpu', sam: Sam2 | undefined, fg: Foreground | undefined, vision: LocalModels | undefined, refused: MaskError | undefined;
 const say = (reply: MaskReply) => self.postMessage(reply);
 const bytes = async (file: string) => {
   const r = await fetch(init.root + file).catch(() => null);
   if (!r?.ok || (r.headers.get('content-type') ?? '').includes('text/html')) throw new MaskError(MASK_CODES.unavailable, 'Smart masks need the local mask models, which are not installed in this browser.');
-  return new Uint8Array(await r.arrayBuffer());
+  const data = new Uint8Array(await r.arrayBuffer());
+  if (refused) throw refused;
+  return data;
 };
 async function runtime(): Promise<Ort> {
   if (ort) return ort;
@@ -30,7 +32,7 @@ async function runtime(): Promise<Ort> {
   o.env.wasm.numThreads = 1; o.env.wasm.proxy = false; o.env.wasm.wasmPaths = init.wasm;
   (o.env.webgpu as { powerPreference?: string }).powerPreference = 'high-performance';
   const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o: object): Promise<unknown> } }).gpu;
-  backend = await gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null) ? 'webgpu' : 'wasm';
+  backend = backend === 'webgpu' && await gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null) ? 'webgpu' : 'wasm';
   return ort = o;
 }
 async function tracker(): Promise<Sam2> {
@@ -43,7 +45,9 @@ async function seeder(): Promise<Foreground> {
 }
 /** T19a's Florence-2, loaded only for a text prompt: the phrase's first box on a picture. */
 async function ground(picture: Picture, prompt: string): Promise<[number, number, number, number]> {
-  const box = await (vision ??= new (await import('../analysis/models')).LocalModels({ modelRoot: init.root, wasm: init.wasm, device: 'wasm' })).ground(picture, prompt).catch((e: Error) => { throw new MaskError(MASK_CODES.unavailable, e.message); });
+  vision ??= new (await import('../analysis/models')).LocalModels({ modelRoot: init.root, wasm: init.wasm, device: 'wasm' });
+  if (refused) throw refused;
+  const box = await vision.ground(picture, prompt).catch((e: Error) => { throw new MaskError(MASK_CODES.unavailable, e.message); });
   if (!box) throw new MaskError(MASK_CODES.failed, `Nothing on this frame matches "${prompt}". Describe it differently or draw strokes.`);
   return box;
 }
@@ -89,22 +93,16 @@ async function preview(source: MaskSource, atUs: number, strokes: Stroke[]): Pro
   for (let i = 0; i < plane.length; i++) { rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = plane[i]; if (plane[i]) kept++; } // white = kept (§19)
   return { timeUs, width, height, png: await canvasBlob(width, height, rgba, 'image/png'), area: kept / plane.length };
 }
-async function unload() {
-  const held = [sam, fg];
-  sam = fg = undefined;
-  for (const h of held) await h?.release().catch(() => undefined);
-}
-/** A MaskError is the request's own failure on any backend; a failure that also fails on WASM was not the backend's either. */
+/** An error with a text code is the request's own failure on any backend. Any other failure on WebGPU ends this worker's work: after it, a model may never finish opening here. */
 async function onBackend<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); } catch (e) {
-    if (e instanceof MaskError || backend !== 'webgpu') throw e;
-    await unload();
-    backend = 'wasm';
-    try { return await work(); } catch (again) { await unload(); backend = 'webgpu'; throw again; }
+    if (isOwnFailure(e) || backend !== 'webgpu') throw e;
+    throw refused = new MaskError(MASK_CODES.webgpuFailed, (e as Error | undefined)?.message ?? String(e));
   }
 }
 self.onmessage = async ({ data }: MessageEvent<{ init: MaskInit } | { id: number; request: MaskRequest }>) => {
-  if ('init' in data) { init = data.init; return; }
+  if ('init' in data) { init = data.init; if (init.wasmOnly) backend = 'wasm'; return; }
+  if (refused) return;
   const { id, request } = data;
   const progress = (done: number, total: number) => say({ id, kind: 'progress', done, total, backend });
   try {

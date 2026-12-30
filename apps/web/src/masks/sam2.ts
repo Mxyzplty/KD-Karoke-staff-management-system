@@ -5,6 +5,7 @@
  *  decoder with one padding point → memory encoder. An object score ≤ 0 suppresses the mask in the graph, so an object that
  *  leaves the frame comes back without a new prompt. */
 import type { InferenceSession, Tensor } from 'onnxruntime-web';
+import { isOwnFailure } from './protocol';
 
 type Ort = typeof import('onnxruntime-web');
 export interface Sam2Files { fetch(file: string): Promise<Uint8Array>; constants: Sam2Constants }
@@ -48,12 +49,13 @@ export function squarePixels(rgba: Uint8ClampedArray | Uint8Array, width: number
 export class Sam2 {
   private constructor(private ort: Ort, private sessions: Record<(typeof GRAPHS)[number], InferenceSession>, private constants: Sam2Constants, readonly backend: Sam2Backend) {}
 
+  /** A load that WebGPU fails releases nothing: after such a failure a call into this worker's runtime may never end, and the page ends this worker. */
   static async load(ort: Ort, files: Sam2Files, backend: Sam2Backend): Promise<Sam2> {
     const sessions = {} as Record<(typeof GRAPHS)[number], InferenceSession>;
     try {
       for (const graph of GRAPHS) sessions[graph] = await ort.InferenceSession.create(await files.fetch(`onnx/${graph}.onnx`), { executionProviders: [backend] });
     } catch (e) {
-      await Promise.all(Object.values(sessions).map(s => s.release().catch(() => undefined)));
+      if (backend === 'wasm' || isOwnFailure(e)) await Promise.all(Object.values(sessions).map(s => s.release().catch(() => undefined)));
       throw e;
     }
     return new Sam2(ort, sessions, files.constants, backend);
