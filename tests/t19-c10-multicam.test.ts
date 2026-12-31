@@ -665,7 +665,7 @@ describe('T19 audit F1 review: a sync queued behind another task at the 30 s dea
     natives[0].finishTranscribe();
     expect(await transcribed).toEqual({ value: TRANSCRIPT });
     await vi.advanceTimersByTimeAsync(0); // the queued sync reaches the head: skipped or run, its result is not used
-    expect(r.place).not.toHaveBeenCalled(); expect(natives[0].terminate).not.toHaveBeenCalled(); expect(natives).toHaveLength(1);
+    expect(r.place).not.toHaveBeenCalled(); expect(natives[0].terminate).toHaveBeenCalledTimes(1); expect(natives).toHaveLength(1); // the worker is ended when its transcription is answered
     expect(out).toEqual({ success: false, code: 'TOOL_TIMEOUT', error: 'Sync failed.', operationMayHaveRun: false, details: { deadlineMs: 30000 } });
   });
 });
