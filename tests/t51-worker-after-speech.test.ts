@@ -94,8 +94,9 @@ describe('T51 the worker of a transcription is ended when it is settled, and tak
     expect(work(), WORK).toEqual([['describe', 'describe', 'describe'], ['transcribe'], ['transcribe'], ['transcribe'], ['index', 'entry', 'index', 'entry', 'index', 'entry']]); check();
   });
   it('row 4: the transcription ends with an error: the caller gets it, its worker is ended once, and the index is made in another one', async () => {
-    const error = new AnalysisError('ANALYSIS_FAILED', 'synthetic'), { transcribe, index, work, check } = rig(error);
+    const error = new AnalysisError('ANALYSIS_FAILED', 'synthetic'), { workers, transcribe, index, work, check } = rig(error);
     await expect(transcribe()).rejects.toBe(error);
+    await quiet(); expect(workers[0].ends, ENDS).toBe(1);
     expect(await index('a')).toEqual(row('a'));
     expect(work(), WORK).toEqual([['transcribe'], ['index', 'entry']]); check();
   });
