@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// T37 (D120 item 4), red first: each local model step gets its own deadline, sized from its work (analysis: model load +
-// frames × time per frame, × margin), armed when the worker starts the step's request (`started` → `onStart`), not while the
+// T37 (D120 item 4), red first: each local model step gets its own deadline, since T47 5 minutes without a report (the
+// embeddings step's is sized from its work), armed when the worker starts the step's request (`started` → `onStart`), not while the
 // request waits in the queue. Frame extraction keeps preparationBudgetMs. A request that never starts fails at a queue cap
 // (computed by the AnalysisService, above the fake worker) with ANALYSIS_QUEUE_TIMEOUT (lane A). Real prepareAsset + the real analysisStep + a real AnalysisService over a fake worker that keeps
 // the worker's serial queue; frame extraction (runWorker) is mocked. Fake time via options.clock / options.timers, as in
-// t19-r2-step-deadline (setInterval is inert: no heartbeat). Every checkpoint is a fraction of a deadline computed from the
-// TBD constants; no value is written for them. Synthetic data only.
+// t19-r2-step-deadline (setInterval is inert: no heartbeat). The checkpoints of rows 1, 3, 5 (b) and 7
+// are fractions of the deadlines before T47, written below. Synthetic data only.
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,7 +26,7 @@ import { preparationBudgetMs, prepareAsset, resumePreparations } from '../apps/w
 import type { PreparationRecord, Steps, Timers } from '../apps/web/src/media/prepare';
 import { runWorker } from '../apps/web/src/media/worker-client';
 import { AnalysisService } from '../apps/web/src/analysis/service';
-import { analysisDeadlineMs, analysisStep, embeddingsStep, frameTimes, MARGIN, MODEL_LOAD_VISION, PER_FRAME } from '../apps/web/src/analysis/steps';
+import { analysisStep, embeddingsStep, transcriptionStep } from '../apps/web/src/analysis/steps';
 import { AnalysisError } from '../apps/web/src/analysis/types';
 import type { AnalysisRequest } from '../apps/web/src/analysis/protocol';
 
@@ -54,8 +54,14 @@ const frames = (times: number[]) => times.map(t => ({ timestamp: t, width: 2, he
 const DESCRIBED = { summary: 'synthetic', tags: [], segments: [] };
 const MIN = 60_000;
 const real = (ms = 0) => new Promise<void>(res => setTimeout(res, ms));
-/** The analysis deadline for a clip of `s` seconds (its frame count by the T19a rule). */
-const deadline = (s: number) => analysisDeadlineMs(frameTimes(s).length);
+/** The analysis deadline a clip of `s` seconds had before T47, in ms (15, 20 and 23 frames): the rows keep their times. */
+const DEADLINES: Record<number, number> = { 30: 828_972, 40: 1_102_751, 45: 1_267_017 };
+const deadline = (s: number) => DEADLINES[s];
+/** `ms` of fake time in which the worker goes on with `job` and reports a finished part every 4 minutes (T47). */
+async function working(time: ReturnType<typeof fakeTime>, job: Job, ms: number) {
+  for (; ms > 4 * MIN; ms -= 4 * MIN) { await time.advance(4 * MIN); job.onProgress?.(); }
+  await time.advance(ms);
+}
 
 /** Fake time: timers fire only inside advance(), which first lets queued microtasks run, as the event loop does before a timer (t19-r2's fakeTime does not); setInterval never fires (no heartbeat). */
 function fakeTime() {
@@ -87,15 +93,15 @@ function fakeTime() {
  *  microtask later, standing for the worker's `started` message. `silent`: nothing ever starts or replies (a dead or hung
  *  worker). `close` rejects every pending request, like AnalysisWorker.close. `seqAtPost`: the last fake timer id when the
  *  request was posted, so a row can tell timers armed after the post from timers armed before it. */
-type Job = { request: AnalysisRequest; onStart?: () => void; started: boolean; seqAtPost: number; resolve(v: unknown): void; reject(e: unknown): void };
+type Job = { request: AnalysisRequest; onStart?: () => void; onProgress?: () => void; started: boolean; seqAtPost: number; resolve(v: unknown): void; reject(e: unknown): void };
 class FakeWorker {
   jobs: Job[] = []; closed = false;
   private queue: Job[] = [];
   constructor(private silent: boolean, private seq: () => number) {}
   init() { return Promise.resolve({ id: 0, ok: true, value: true, elapsedMs: 0, backends: {} }); }
-  run(request: AnalysisRequest, _transfer: Transferable[] = [], _ticket?: unknown, onStart?: () => void) {
+  run(request: AnalysisRequest, _transfer: Transferable[] = [], _ticket?: unknown, onStart?: () => void, onProgress?: () => void) {
     if (this.closed) return Promise.reject(new AnalysisError('ANALYSIS_CANCELLED', 'The analysis worker is closed.'));
-    return new Promise((resolve, reject) => { const job: Job = { request, onStart, started: false, seqAtPost: this.seq(), resolve, reject }; this.jobs.push(job); this.queue.push(job); this.pump(); });
+    return new Promise((resolve, reject) => { const job: Job = { request, onStart, onProgress, started: false, seqAtPost: this.seq(), resolve, reject }; this.jobs.push(job); this.queue.push(job); this.pump(); });
   }
   finish(job: Job, value: unknown) {
     expect(this.queue[0]).toBe(job); // only the running request can reply
@@ -125,19 +131,19 @@ async function clean(store: ProjectStore, id: string) {
   expect((await record(store, id))?.stepErrors).toBeUndefined();
 }
 
-describe('T37 row 2: the analysis deadline is sized from its work', () => {
-  it('row 2: 15, 20 and 23 frames give (MODEL_LOAD_VISION + n × PER_FRAME) × MARGIN; changing any constant changes the deadline; MARGIN ≥ 1/0.75', () => {
-    const c = { MODEL_LOAD_VISION, PER_FRAME, MARGIN };
-    const formula = (n: number, k = c) => (k.MODEL_LOAD_VISION + n * k.PER_FRAME) * k.MARGIN;
-    const near = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1); // whole-ms rounding allowed
-    for (const n of [15, 20, 23]) near(analysisDeadlineMs(n), formula(n));
-    expect([30, 40, 45].map(s => frameTimes(s).length)).toEqual([15, 20, 23]);
-    for (const v of [MODEL_LOAD_VISION, PER_FRAME]) { expect(Number.isFinite(v)).toBe(true); expect(v).toBeGreaterThan(0); }
-    expect(MARGIN).toBeGreaterThanOrEqual(1 / 0.75);
-    expect(analysisDeadlineMs(15)).toBeLessThan(analysisDeadlineMs(20)); expect(analysisDeadlineMs(20)).toBeLessThan(analysisDeadlineMs(23));
-    // Each constant doubled in turn (no value assumed): the deadline follows the formula and differs from the current one.
-    for (const k of [{ ...c, MODEL_LOAD_VISION: 2 * MODEL_LOAD_VISION }, { ...c, PER_FRAME: 2 * PER_FRAME }, { ...c, MARGIN: 2 * MARGIN }]) {
-      for (const n of [15, 20, 23]) { near(analysisDeadlineMs(n, k), formula(n, k)); expect(analysisDeadlineMs(n, k)).not.toBe(analysisDeadlineMs(n)); }
+describe('T37 row 2: the model deadline is the same 5 minutes for every clip', () => {
+  it('row 2: clips of 30, 40 and 45 s, described and transcribed by a worker that starts the step and then stays silent: each is running 1 s before 5 minutes and has ended 1 s after', async () => {
+    const kinds = [{ step: 'analysis', steps: { analysis: analysisStep } }, { step: 'transcription', steps: { transcription: transcriptionStep } }];
+    for (const { step, steps } of kinds) for (const s of [30, 40, 45]) {
+      const store = setup(), [a] = await upload(store, [`clip${s}.mp4`]), time = fakeTime(), { workers } = rig(), clip = `${step}, ${s} s clip`;
+      vi.mocked(runWorker).mockImplementation((async (req: { op: string; times: number[] }) => req.op === 'pcm' ? new Float32Array(s * 16000) : frames(req.times)) as never);
+      const pa = prepare(store, a, time, { ...steps, probe: async () => ({ ...video(s * 1000), audio: { codec: 'aac', sampleRate: 48000, channels: 2 } }) as never });
+      await vi.waitFor(() => expect(workers.flatMap(w => w.jobs)).toHaveLength(1));
+      expect(workers[0].jobs[0].started, clip).toBe(true);
+      await time.advance(5 * MIN - 1000); expect(workers[0].closed, clip).toBe(false); // the end of a step closes the worker at once
+      await time.advance(2000); expect(workers[0].closed, clip).toBe(true);
+      expect(await pa.promise, clip).toBe('prepared');
+      expect(await record(store, a.id), clip).toMatchObject({ phase: 'finished', stepErrors: { [step]: { code: 'CLIENT_PREPARATION_TIMEOUT' } } });
     }
   });
 });
@@ -150,11 +156,11 @@ describe('T37 the model deadline starts at `started`, not while the request wait
     const pb = prepare(store, b, time); await vi.waitFor(() => expect(describes()).toHaveLength(2));
     const [ja, jb] = describes();
     expect(ja.started).toBe(true); expect(jb.started).toBe(false);
-    await time.advance((d30 + d45) / 2); // > the 30 s clip's whole deadline; < the 45 s clip's own
+    await working(time, ja, (d30 + d45) / 2); // > the 30 s clip's whole deadline; < the 45 s clip's own
     expect(pb.settled).toBe(false); // a deadline counted from the step's call has fired here
     workers[0].finish(ja, DESCRIBED);
     expect(jb.started).toBe(true);
-    await time.advance(d30 / 2); workers[0].finish(jb, DESCRIBED);
+    await working(time, jb, d30 / 2); workers[0].finish(jb, DESCRIBED);
     expect(await pa.promise).toBe('prepared'); expect(await pb.promise).toBe('prepared');
     await clean(store, a.id); await clean(store, b.id);
   });
@@ -164,9 +170,10 @@ describe('T37 the model deadline starts at `started`, not while the request wait
     const pa = prepare(store, a, time); await vi.waitFor(() => expect(describes()).toHaveLength(1));
     const pb = prepare(store, b, time); await vi.waitFor(() => expect(describes()).toHaveLength(2));
     const [ja, jb] = describes();
-    await time.advance(d30 / 2); workers[0].finish(ja, DESCRIBED);
+    await working(time, ja, d30 / 2); workers[0].finish(ja, DESCRIBED);
     expect(jb.started).toBe(true);
-    await time.advance(0.9 * d30); // 1.4 × the deadline since the step was called, 0.9 × since started
+    await working(time, jb, 9 * MIN); // reports at 4 and 8 minutes, then nothing more
+    await time.advance(0.9 * d30 - 9 * MIN); // 1.4 × the deadline since the step was called, 0.9 × since started
     expect(pb.settled).toBe(false); expect(workers[0].closed).toBe(false);
     await time.advance(0.2 * d30);
     expect(await pb.promise).toBe('prepared');
@@ -185,9 +192,9 @@ describe('T37 the model deadline starts at `started`, not while the request wait
     const py = prepare(store, y, time); await vi.waitFor(() => expect(describes()).toHaveLength(2));
     const pz = prepare(store, z, time); await vi.waitFor(() => expect(describes()).toHaveLength(3));
     const [jx, jy, jz] = describes();
-    await time.advance(0.75 * d30); workers[0].finish(jx, DESCRIBED);
-    await time.advance(0.75 * d40); expect(py.settled).toBe(false); workers[0].finish(jy, DESCRIBED);
-    await time.advance(0.75 * d45); expect(pz.settled).toBe(false); workers[0].finish(jz, DESCRIBED);
+    await working(time, jx, 0.75 * d30); workers[0].finish(jx, DESCRIBED);
+    await working(time, jy, 0.75 * d40); expect(py.settled).toBe(false); workers[0].finish(jy, DESCRIBED);
+    await working(time, jz, 0.75 * d45); expect(pz.settled).toBe(false); workers[0].finish(jz, DESCRIBED);
     for (const p of [px, py, pz]) expect(await p.promise).toBe('prepared');
     for (const a of [x, y, z]) await clean(store, a.id);
   });
@@ -211,7 +218,7 @@ describe('T37 row 4: a request that never starts fails at the queue cap, with th
 });
 
 describe('T37 row 8: a step that sends several requests (index, then entry) has one deadline, armed at the first started', () => {
-  it('row 8: one timer is armed when index starts and none when entry starts; entry hangs → the step times out at the index start + that deadline: CLIENT_PREPARATION_TIMEOUT, EMBEDDING_FAILED, asset ready', async () => {
+  it('row 8: one timer is armed when index starts and none when entry starts, though both requests report a finished part; entry hangs → the step times out at the index start + that deadline: CLIENT_PREPARATION_TIMEOUT, EMBEDDING_FAILED, asset ready', async () => {
     const store = setup(), [b] = await upload(store, ['clip30.mp4']), time = fakeTime(), { workers } = rig(false, time.seq);
     const jobs = (task: string) => workers.flatMap(w => w.jobs.filter(j => j.request.task === task));
     const pb = prepare(store, b, time, { embeddings: embeddingsStep });
@@ -222,11 +229,11 @@ describe('T37 row 8: a step that sends several requests (index, then entry) has 
     const atIndex = time.armed().filter(t => t.id > ji.seqAtPost);
     expect(atIndex).toHaveLength(1);
     const [{ id: deadlineId, ms: d }] = atIndex;
-    await time.advance(0.6 * d); workers[0].finish(ji, true); const atEntry = time.seq(); // entry starts here (it may have been posted with index)
+    await time.advance(0.6 * d); ji.onProgress?.(); workers[0].finish(ji, true); const atEntry = time.seq(); // entry starts here (it may have been posted with index)
     await vi.waitFor(() => expect(jobs('entry')).toHaveLength(1));
-    const [je] = jobs('entry'); expect(je.started).toBe(true); await real();
-    expect(time.armed().filter(t => t.id > atEntry)).toEqual([]); // not re-armed on entry
-    expect(time.armed().some(t => t.id === deadlineId)).toBe(true); // the index deadline still covers it
+    const [je] = jobs('entry'); expect(je.started).toBe(true); await real(); je.onProgress?.();
+    expect(time.armed().filter(t => t.id > atEntry)).toEqual([]); // not re-armed on entry, nor by its report
+    expect(time.armed().some(t => t.id === deadlineId)).toBe(true); // the index deadline still covers it: index's report didn't arm it again
     await time.advance(0.3 * d); expect(pb.settled).toBe(false); // 0.9 × d since index started
     await time.advance(0.2 * d);
     expect(await pb.promise).toBe('prepared');
@@ -260,7 +267,7 @@ describe('T37 row 5: frame extraction stays on preparationBudgetMs; the model de
     await time.advance(extraction); release!();
     await vi.waitFor(() => expect(describes()).toHaveLength(1));
     expect(describes()[0].started).toBe(true);
-    await time.advance(0.9 * d30); expect(pb.settled).toBe(false);
+    await working(time, describes()[0], 0.9 * d30); expect(pb.settled).toBe(false);
     workers[0].finish(describes()[0], DESCRIBED);
     expect(await pb.promise).toBe('prepared');
     await clean(store, b.id);

@@ -19,19 +19,8 @@ export function frameTimes(duration: number): number[] {
   const n = Math.ceil((duration - 0.5) / FRAME_STEP_S);
   return n <= MAX_FRAMES ? Array.from({ length: n }, (_, i) => 0.5 + i * FRAME_STEP_S) : Array.from({ length: MAX_FRAMES }, (_, i) => (i + 0.5) * duration / MAX_FRAMES);
 }
-/** T37 (D120 item 4): the analysis model deadline, (MODEL_LOAD_VISION + frames × PER_FRAME) × MARGIN, armed at `started`.
- *  Lane A, 26 Nov about 04:40, from the F1 diagnostic dddecf1, CLIP2 alone on WASM. The vision load. The mean of the 8
- *  finished frames, with the load taken out of frame 0 (sd 4 162 ms, longest 41 068 ms). MARGIN = longest / mean (1.2515)
- *  / 0.75 (T37 notes l.14-18). */
-export const MODEL_LOAD_VISION = 4_577, PER_FRAME = 32_814, MARGIN = 1.2515 / 0.75;
-export const analysisDeadlineMs = (frames: number, k = { MODEL_LOAD_VISION, PER_FRAME, MARGIN }) => Math.ceil((k.MODEL_LOAD_VISION + frames * k.PER_FRAME) * k.MARGIN);
-/** T37: the transcription model deadline, (MODEL_LOAD_ASR + audio seconds × PER_AUDIO_SECOND) × MARGIN_ASR, armed at
- *  `started`. Lane A, 27 Nov 11:58, from H1 (S/t37-h1/summary.txt c0af2904…) and F1 (build plan §3 l.172). The six
- *  sub-model loads of H1 clip a. The mean of the slowest run per distinct clip, load taken out: F1's CLIP2 7 342.97 ms/s,
- *  H1's c 1 293.3. MARGIN_ASR = max(1.2515, their spread 1.7005) / 0.75 (T37 notes, Constants). */
-export const MODEL_LOAD_ASR = 11_333, PER_AUDIO_SECOND = 4_318.13;
-export const MARGIN_ASR = 1.7005 / 0.75;
-export const transcriptionDeadlineMs = (audioSeconds: number, k = { MODEL_LOAD_ASR, PER_AUDIO_SECOND, MARGIN_ASR }) => Math.ceil((k.MODEL_LOAD_ASR + audioSeconds * k.PER_AUDIO_SECOND) * k.MARGIN_ASR);
+/** T37: the longest / the mean time of the 8 finished frames of the F1 diagnostic dddecf1 (1.2515) / 0.75 (T37 notes l.14-18). */
+export const MARGIN = 1.2515 / 0.75;
 /** T37: the embeddings model deadline (index, then entry), (MODEL_LOAD_EMBED + segments × PER_SEGMENT) × MARGIN, armed at
  *  `started`. Lane A, 27 Nov 11:58, from H1 (S/t37-h1/summary.txt c0af2904…; F1, build plan §3 l.172, has no embeddings
  *  point). The higher load of H1 and report 0005. The mean of the no-load points b and c, per description + transcript
@@ -46,7 +35,7 @@ export async function analysisStep({ blob, asset, info, signal, model }: Analysi
   // A video without a probed duration is described like a still (review R6b).
   const still = !!info.image || !info.durationMs, duration = still ? 1 : info.durationMs! / 1000;
   const frames = info.container === 'svg+xml' ? [await svgFrame(blob)] : await runWorker<Frame[]>({ op: 'frames', blob, info, times: still ? [0] : frameTimes(duration), box: FRAME_BOX }, signal);
-  const described = await analysisService.request<VisualAnalysis>({ task: 'describe', frames, duration }, frames.map(f => f.data.buffer), signal, false, model?.(analysisDeadlineMs(frames.length)));
+  const described = await analysisService.request<VisualAnalysis>({ task: 'describe', frames, duration }, frames.map(f => f.data.buffer), signal, false, model?.());
   // The frames were downscaled for the model: the record keeps the source's display size.
   const { width, height } = info.image ?? { width: info.video!.displayWidth, height: info.video!.displayHeight };
   const analysis: VisualAnalysis = { ...described, width, height, aspectRatio: width / height };
@@ -60,8 +49,7 @@ export async function transcriptionStep({ blob, asset, info, signal, model }: An
   if (!hosted && !(await analysisService.available()).transcription) return { state: 'unavailable' };
   try {
     const samples = await runWorker<Float32Array>({ op: 'pcm', blob, info }, signal);
-    // T37: the local model deadline, armed at `started`, is sized from the audio the model gets (16 kHz mono), not the probe.
-    const result = hosted ? { status: 'complete' as const, transcript: await hosted(samples, signal) } : await analysisService.request<TranscriptionResult>({ task: 'transcribe', pcm: { sampleRate: 16000, channels: 1, data: [samples] } }, [samples.buffer], signal, false, model?.(transcriptionDeadlineMs(samples.length / 16000)));
+    const result = hosted ? { status: 'complete' as const, transcript: await hosted(samples, signal) } : await analysisService.request<TranscriptionResult>({ task: 'transcribe', pcm: { sampleRate: 16000, channels: 1, data: [samples] } }, [samples.buffer], signal, false, model?.());
     // A hosted transcript (T21) has no sound classifier, so its row carries no `music` flag (T09 then reads music from a beat row only).
     const row: TranscriptRow = { id: asset.id, status: result.status, transcript: result.transcript, ...(result.status === 'skipped' ? { reason: result.reason } : 'music' in result ? { music: result.music } : {}), created_at: now() };
     return { state: result.status, value: result.transcript, puts: [{ store: 'transcripts', value: row }] };

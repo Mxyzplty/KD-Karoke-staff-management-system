@@ -5,7 +5,7 @@ import asyncifyModule from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?
 import asyncifyBinary from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import { AnalysisError } from './types';
 import type { ModelOptions } from './models';
-import type { AnalysisMessage, AnalysisReply, AnalysisRequest, AnalysisStarted } from './protocol';
+import type { AnalysisMessage, AnalysisProgress, AnalysisReply, AnalysisRequest, AnalysisStarted } from './protocol';
 
 /** Filled by `run`: skip the request while it is still queued in the worker (true = the worker need not be ended). */
 export type QueueTicket = { cancelQueued?: () => boolean };
@@ -15,11 +15,12 @@ export class AnalysisWorker {
   private worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' });
   private nextId = 0;
   private closed = false;
-  private pending = new Map<number, { resolve(value: AnalysisReply & { ok: true }): void; reject(error: Error): void; onStart?: () => void }>();
+  private pending = new Map<number, { resolve(value: AnalysisReply & { ok: true }): void; reject(error: Error): void; onStart?: () => void; onProgress?: () => void }>();
   constructor() {
-    this.worker.onmessage = ({ data }: MessageEvent<AnalysisReply | AnalysisStarted>) => {
+    this.worker.onmessage = ({ data }: MessageEvent<AnalysisReply | AnalysisStarted | AnalysisProgress>) => {
       const pending = this.pending.get(data.id); if (!pending) return;
       if ('started' in data) { pending.onStart?.(); return; }
+      if ('progress' in data) { pending.onProgress?.(); return; }
       this.pending.delete(data.id);
       if (data.ok) pending.resolve(data); else pending.reject(new AnalysisError(data.error.code, data.error.message, { confidence: data.error.confidence }));
     };
@@ -33,12 +34,13 @@ export class AnalysisWorker {
   }
   /** `ticket.cancelQueued` (audit F1 (c)) skips the request if it has not started (every earlier request has replied): it
    *  posts `{ cancel: id }`, rejects ANALYSIS_CANCELLED and returns true; also true once answered; false while it runs.
-   *  `onStart` (T37): called when the worker starts the request (it is posted with `started: true` only then). */
-  run(request: AnalysisRequest, transfer: Transferable[] = [], ticket?: QueueTicket, onStart?: () => void) {
+   *  `onStart` (T37): called when the worker starts the request (it is posted with `started: true` only then).
+   *  `onProgress` (T47): called after each finished part of a request that has an `onStart`. */
+  run(request: AnalysisRequest, transfer: Transferable[] = [], ticket?: QueueTicket, onStart?: () => void, onProgress?: () => void) {
     if (this.closed) return Promise.reject(new AnalysisError('ANALYSIS_CANCELLED', 'The analysis worker is closed.'));
     const id = ++this.nextId;
     return new Promise<AnalysisReply & { ok: true }>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, onStart });
+      this.pending.set(id, { resolve, reject, onStart, onProgress });
       if (ticket) ticket.cancelQueued = () => {
         if (!this.pending.has(id)) return true;
         if (this.pending.keys().next().value === id) return false;

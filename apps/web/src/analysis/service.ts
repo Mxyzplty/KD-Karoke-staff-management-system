@@ -28,11 +28,14 @@ export type AnalysisRow = { id: string; analysis: VisualAnalysis; created_at: st
 export type TranscriptRow = { id: string; status: 'complete' | 'skipped' | 'failed'; transcript: Transcript | null; music?: boolean; reason?: string; error?: string; created_at: string };
 /** `analysis: null` = audio the classifier treats as speech or sound (BEATS_NOT_MUSIC), kept so it is not re-run. */
 export type RhythmRow = { id: string; analysis: BeatAnalysis | null; reason?: 'BEATS_NOT_MUSIC'; created_at: string };
-/** `ahead` (T37): what each request posted on this worker and not settled counts in a later request's queue cap. */
-type Current = { worker: AnalysisWorker; ready: Promise<unknown>; indexed: Map<string, string>; ahead: Set<{ ms: number }> };
-/** T37 (D120 item 4): a model step's request. `onQueued` arms its queue cap before it waits; `onStart` arms its model
- *  deadline when the worker starts it (prepare.ts arms both on the step's timers). */
-export type ModelTiming = { deadlineMs: number; onQueued(capMs: number): void; onStart(): void };
+/** `ms` (T37): what a request counts in a later request's queue cap. `wait` (T47): arms its own cap from now, with a fresh sum. */
+type Ahead = { ms: number; wait?: () => void };
+/** `ahead` (T37): each request posted on this worker and not settled, in order. */
+type Current = { worker: AnalysisWorker; ready: Promise<unknown>; indexed: Map<string, string>; ahead: Set<Ahead> };
+/** T37 (D120 item 4): a model step's request. `onQueued` arms its queue cap before it waits, and again (T47) each time the
+ *  worker sends something for a request ahead; `onStart` arms its model deadline when the worker starts it; `onProgress`
+ *  (T47): the worker finished a part of it (prepare.ts keeps the step's timer). */
+export type ModelTiming = { deadlineMs: number; onQueued(capMs: number): void; onStart(): void; onProgress(): void };
 /** The queue cap's fixed part. Lane A, 26 Nov about 04:40: about 10 × the 2 854 ms gap (T37 notes l.19). */
 export const QUEUE_SLACK_MS = 30_000;
 /** What a request ahead with no deadline of its own (search, sync, embed, beats, available, …), running or queued, counts
@@ -62,14 +65,16 @@ export class AnalysisService {
   async require(capability: Capability) { if (!(await this.available())[capability]) throw unavailableError(capability); }
   /** One worker request. Aborting `signal` terminates the worker (ANALYSIS_CANCELLED for every pending request).
    *  `skipQueued` (audit F1 (c), the sync only): a request not posted or not started yet is skipped instead, the worker kept.
-   *  `timing` (T37): a model step's request; its queue cap is the sum of what the requests ahead count + QUEUE_SLACK_MS.
+   *  `timing` (T37): a model step's request; its queue cap is the sum of what the requests ahead count + QUEUE_SLACK_MS,
+   *  counted from the worker's last message for one of them (T47), so a slow worker never ends it and a dead one does.
    *  'covered': inside a timed step whose deadline already covers it (`entry` after `index`), so it counts 0. */
   async request<T>(request: AnalysisRequest, transfer: Transferable[] = [], signal?: AbortSignal, skipQueued = false, timing?: ModelTiming | 'covered'): Promise<T> {
     signal?.throwIfAborted();
     const current = this.open(), ticket: QueueTicket = {};
-    const timed = timing === 'covered' ? undefined : timing, own = { ms: timed ? timed.deadlineMs : timing ? 0 : UNTIMED_AHEAD_MS };
-    timed?.onQueued([...current.ahead].reduce((sum, r) => sum + r.ms, QUEUE_SLACK_MS));
-    current.ahead.add(own);
+    const timed = timing === 'covered' ? undefined : timing, own: Ahead = { ms: timed ? timed.deadlineMs : timing ? 0 : UNTIMED_AHEAD_MS };
+    if (timed) own.wait = () => { let capMs = QUEUE_SLACK_MS; for (const r of current.ahead) { if (r === own) break; capMs += r.ms; } timed.onQueued(capMs); };
+    current.ahead.add(own); own.wait?.();
+    const heard = () => { let later = false; for (const r of current.ahead) { if (later) r.wait?.(); else later = r === own; } };
     let posted = false;
     const cancel = () => { if (skipQueued && (!posted || ticket.cancelQueued?.())) return; this.drop(current, new AnalysisError('ANALYSIS_CANCELLED', 'Analysis was cancelled.')); };
     signal?.addEventListener('abort', cancel, { once: true });
@@ -77,11 +82,11 @@ export class AnalysisService {
       if (request.task !== 'available') await current.ready;
       if (skipQueued) signal?.throwIfAborted();
       posted = true;
-      return (await current.worker.run(request, transfer, ticket, timed?.onStart)).value as T;
+      return (await current.worker.run(request, transfer, ticket, timed && (() => { timed.onStart(); heard(); }), timed && (() => { timed.onProgress(); heard(); }))).value as T;
     } catch (e) {
       if ((e as AnalysisError).code === 'ANALYSIS_WORKER_FAILED') this.drop(current, e as AnalysisError);
       throw signal?.aborted ? signal.reason : e;
-    } finally { current.ahead.delete(own); signal?.removeEventListener('abort', cancel); }
+    } finally { own.ms = 0; heard(); current.ahead.delete(own); signal?.removeEventListener('abort', cancel); }
   }
   /** The footage search's text embedder on any texts (T21 help search); ANALYSIS_UNAVAILABLE without its model. */
   async embed(texts: string[]): Promise<number[][]> { await this.require('embeddings'); return this.request<number[][]>({ task: 'embed', texts }); }

@@ -20,6 +20,13 @@ export const BEAT_THIS_FILE = 'beat_this_fold0.onnx';
 /** A rejected model load is not cached, so the next call retries it (review m4). */
 function retryable<T>(promise: Promise<T>, forget: (failed: Promise<T>) => void) { promise.catch(() => forget(promise)); return promise; }
 const unit = (v: number[]) => { const norm = Math.hypot(...v) || 1; return v.map(x => x / norm); };
+/** T47: a Transformers.js streamer for one piece of speech that calls `report` after each token, but not for the prompt, which the first
+ *  `put` of each pass hands over. At most 448 reports (the most tokens of one pass) for all passes together: the library doesn't limit the
+ *  passes over a piece, and a piece that repeats for ever must stand still. The decode itself isn't touched. */
+function tokenReports(report: () => void) {
+  let left = 448, prompt = true;
+  return { put() { if (prompt) prompt = false; else if (left > 0) { left--; report(); } }, end() { prompt = true; } };
+}
 /** One engine per worker. All models must be prepared and hash-checked by tools/prepare.py. */
 export class LocalModels {
   private asr?: Promise<AutomaticSpeechRecognitionPipeline>;
@@ -38,6 +45,8 @@ export class LocalModels {
   private clip?: Promise<{ vision: PreTrainedModel; text: PreTrainedModel; processor: Processor; tokenizer: PreTrainedTokenizer }>;
   private qwen?: Promise<Qwen3AsrRecognizer>;
   readonly backends: Record<string, string> = {};
+  /** T47: called after each finished part of the running request, never on a timer; the worker sets it when the request asked for it. */
+  onProgress?: () => void;
   constructor(private options: ModelOptions) {
     env.allowRemoteModels = false; env.allowLocalModels = true; env.useBrowserCache = false; env.useFSCache = false; env.useWasmCache = false;
     if (typeof location !== 'undefined') {
@@ -74,11 +83,11 @@ export class LocalModels {
     const gpu = (globalThis.navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } } | undefined)?.gpu;
     const listed = !!this.options.webgpu?.includes(key) && env.version === DTW_PATCHED_VERSION;
     if (!this.onWasm.has(key) && (listed || (this.options.device ?? 'auto') === 'auto') && gpu && await gpu.requestAdapter()) {
-      try { const result = await (listed ? loadOnWebGpu(() => factory('webgpu')) : factory('webgpu')); this.backends[key] = 'webgpu'; return result; }
+      try { const result = await (listed ? loadOnWebGpu(() => factory('webgpu')) : factory('webgpu')); this.backends[key] = 'webgpu'; this.onProgress?.(); return result; }
       catch { /* A supported adapter can still reject an ONNX operator; retry the same model locally. */ }
     }
     const device = this.options.device === 'cpu' ? 'cpu' : fallback;
-    const result = await factory(device); this.backends[key] = device; return result;
+    const result = await factory(device); this.backends[key] = device; this.onProgress?.(); return result;
   }
   /** A small text file from the model root: the local cache in Node, the same-origin fetch in a browser. */
   private async modelText(id: string, file: string): Promise<string> {
@@ -139,12 +148,16 @@ export class LocalModels {
       //    first generated token, so every token receives the next token's time. Keep that row and
       //    move each time back onto the token it predicts.
       const whisper = asr.model as unknown as {
-        generate(options: { num_frames?: number }): Promise<unknown>;
+        generate(options: { num_frames?: number; streamer?: ReturnType<typeof tokenReports> }): Promise<unknown>;
         _extract_token_timestamps(outputs: unknown, heads: unknown, frames: number | null, precision: number, inputIds: number): Tensor;
       };
       const generate = whisper.generate.bind(whisper), extract = whisper._extract_token_timestamps.bind(whisper);
       let melFrames: number | undefined;
-      whisper.generate = options => { melFrames = options.num_frames; return generate(options); };
+      whisper.generate = async options => { // once per piece of speech
+        melFrames = options.num_frames;
+        const output = await generate(this.onProgress ? { ...options, streamer: tokenReports(this.onProgress) } : options);
+        this.onProgress?.(); return output;
+      };
       whisper._extract_token_timestamps = (outputs, heads, frames, precision, inputIds) => {
         const cropped = frames != null && melFrames ? Math.min(frames, Math.ceil(melFrames / 2)) : frames;
         if (inputIds < 1) return extract(outputs, heads, cropped, precision, inputIds);
@@ -171,6 +184,7 @@ export class LocalModels {
     const asr = await this.whisper(), model = asr.model as unknown as { generation_config: { decoder_start_token_id: number; lang_to_id: Record<string, number> }; (inputs: Record<string, unknown>): Promise<{ logits: Tensor }> };
     const config = model.generation_config, inputs = await asr.processor(samples.subarray(0, 16000 * 30));
     const { logits } = await model({ ...inputs, decoder_input_ids: new Tensor('int64', BigInt64Array.from([BigInt(config.decoder_start_token_id)]), [1, 1]) });
+    this.onProgress?.();
     const scores = logits.data as Float32Array, offset = scores.length - logits.dims.at(-1)!;
     const [token] = Object.entries(config.lang_to_id).sort((a, b) => scores[offset + b[1]] - scores[offset + a[1]] || a[1] - b[1])[0];
     return token.slice(2, -2);
@@ -190,6 +204,7 @@ export class LocalModels {
         const score = 1 / (1 + Math.exp(-logits[i])), label = labels[i];
         maxima.set(label, Math.max(score, maxima.get(label) ?? 0));
       }
+      this.onProgress?.();
     }
     const labels = [...maxima].map(([label, score]) => ({ label, score })).sort((a, b) => b.score - a.score);
     const music = Math.max(0, ...labels.filter(r => /music|song|instrument|drum/i.test(r.label)).map(r => r.score));
@@ -214,6 +229,7 @@ export class LocalModels {
       const prediction = await model(await processor(audio));
       for (const span of post.post_process_speaker_diarization(prediction.logits, audio.length)[0]) if (span.id !== 0 && span.end - span.start >= 0.15)
         spans.push([at / 16000 + span.start, Math.min(samples.length / 16000, at / 16000 + span.end)]);
+      this.onProgress?.();
       if (at + 160000 >= samples.length) break;
     }
     for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
@@ -232,7 +248,7 @@ export class LocalModels {
       const start = Math.max(0, Math.floor((segment.start - 0.1) * 16000)), end = Math.min(samples.length, Math.ceil(Math.min(segment.end + 0.1, segment.start + 5) * 16000));
       const clip = samples.slice(start, Math.max(start + 6400, end));
       const output = await model(await processor(clip));
-      vectors.push(Array.from(output.last_hidden_state.data as Float32Array));
+      vectors.push(Array.from(output.last_hidden_state.data as Float32Array)); this.onProgress?.();
     }
     return vectors;
   }
@@ -270,6 +286,7 @@ export class LocalModels {
       const offset = max + Math.log(sum);
       for (let c = 0; c < classes; c++) data[at + c] -= offset;
     }
+    this.onProgress?.();
     return { logProbs: data, frames, classes, vocab, blank, delimiter };
   }
   /** T19q T5: Qwen3-ASR recognizer (English only). Whisper is released before loading. Its sessions always run on the
@@ -279,7 +296,7 @@ export class LocalModels {
       await this.releaseWhisper();
       const { loadQwen3Asr } = await import('./qwen-asr');
       const qwen = await loadQwen3Asr({ modelId: MODEL_IDS.qwen3Asr, wasm: this.options.wasm });
-      this.backends.transcription = 'wasm';
+      this.backends.transcription = 'wasm'; this.onProgress?.();
       return qwen;
     })(), failed => { if (this.qwen === failed) this.qwen = undefined; });
   }
@@ -316,7 +333,8 @@ export class LocalModels {
       if (winDur < 0.1) continue;
       const winSamples = samples.subarray(Math.max(0, Math.round(winStart * 16000)), Math.min(samples.length, Math.round(winEnd * 16000)));
       if (winSamples.length < 320) continue;
-      const { text } = await qwen.decode(winSamples, 'en');
+      const { text } = await qwen.decode(winSamples, 'en', '', this.onProgress);
+      this.onProgress?.();
       const words = text.split(/\s+/).map(w => w.trim()).filter(Boolean);
       if (!words.length) continue;
       const { logProbs, frames, classes, vocab, blank, delimiter } = await this.ctcLogProbs(winSamples);
@@ -420,6 +438,7 @@ export class LocalModels {
     const decoded = processor.batch_decode(generated as Tensor, { skip_special_tokens: false })[0];
     const result = processor.post_process_generation(decoded, task, image.size)[task];
     if (typeof result !== 'string' || !result.trim()) throw new AnalysisError('VISUAL_ANALYSIS_FAILED', 'The local vision model produced no description.');
+    this.onProgress?.();
     return result.trim();
   }); }
   private clipModels() {
@@ -435,6 +454,7 @@ export class LocalModels {
   async imageVector(frame: Frame) {
     const { vision, processor } = await this.clipModels();
     const { image_embeds } = await vision(await processor(new RawImage(frame.data, frame.width, frame.height, 4)));
+    this.onProgress?.();
     return unit(Array.from(image_embeds.data as Float32Array));
   }
   /** T19q round F8 (T19's F2): L2-normalised CLIP text embeddings, one per text. */

@@ -644,7 +644,8 @@ export class Qwen3AsrRecognizer {
     return generated;
   }
 
-  async decode(samples: Float32Array, language = 'en', hotwords = ''): Promise<Qwen3AsrDecodeResult> {
+  /** `onToken` (T47): called after each token. `maxTotalLen` ends the loop below, so the calls end too. */
+  async decode(samples: Float32Array, language = 'en', hotwords = '', onToken?: () => void): Promise<Qwen3AsrDecodeResult> {
     const { features, numFrames } = logMelFeatures(samples);
     if (numFrames < 2) return { text: '' };
     const conv = await this.model.forwardConvFrontend(features, numFrames);
@@ -673,7 +674,7 @@ export class Qwen3AsrRecognizer {
       token = argmax(lastRow0, token);
       if (token === EOS_IM_END || token === EOS_ENDOFTEXT) return { text: '' };
     }
-    const generated: number[] = [token];
+    const generated: number[] = [token]; onToken?.();
     let curLen = source.length;
     while (true) {
       if (curLen >= this.model.maxTotalLen) break;
@@ -686,7 +687,7 @@ export class Qwen3AsrRecognizer {
       const stepRow = logits.subarray(logits.length - vocabSize);
       token = argmax(stepRow);
       if (token === EOS_IM_END || token === EOS_ENDOFTEXT) break;
-      generated.push(token);
+      generated.push(token); onToken?.();
       if (isDegenerateRepetition(generated)) { trimDegenerateTail(generated); break; }
     }
     const cleaned = this.cleanupPrefix(generated);

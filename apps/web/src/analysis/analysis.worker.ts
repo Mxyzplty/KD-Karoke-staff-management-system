@@ -2,12 +2,12 @@
 import { AnalysisEngine, AnalysisError, syncOffset, snapCuts, planSilenceRemoval } from './engine';
 import { MODEL_IDS } from './models';
 import { modelAvailability } from './availability';
-import type { AnalysisMessage, AnalysisReply, AnalysisStarted } from './protocol';
+import type { AnalysisMessage, AnalysisProgress, AnalysisReply, AnalysisStarted } from './protocol';
 let engine: AnalysisEngine | undefined;
 let queue = Promise.resolve();
 /** Ids received and not started. A `{ cancel: id }` removes one, so it is skipped when it reaches the head (audit F1 (c)). */
 const waiting = new Set<number>();
-const scope = globalThis as unknown as { onmessage: ((event: MessageEvent<AnalysisMessage>) => void) | null; postMessage(value: AnalysisReply | AnalysisStarted): void };
+const scope = globalThis as unknown as { onmessage: ((event: MessageEvent<AnalysisMessage>) => void) | null; postMessage(value: AnalysisReply | AnalysisStarted | AnalysisProgress): void };
 scope.onmessage = event => {
   const data = event.data;
   // Recorded at once, outside the queue (not behind the running task); an id already started or never sent changes nothing.
@@ -30,6 +30,7 @@ scope.onmessage = event => {
         case 'available': value = await modelAvailability(request.modelRoot); break;
         default:
           if (!engine) throw new AnalysisError('ANALYSIS_NOT_INITIALIZED', 'Initialize the local model cache before inference.');
+          engine.models.onProgress = data.started ? () => scope.postMessage({ id, progress: true }) : undefined; // T47: for this request only
           switch (request.task) {
             case 'transcribe': value = await engine.transcribe(request.pcm, request.language); break;
             case 'beats': value = await engine.beats(request.pcm, request.asset); break;

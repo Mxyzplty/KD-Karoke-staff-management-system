@@ -22,7 +22,7 @@ export type WaveformRow = { id: string; version: 1; bucketsPerSecond: number; du
 export type ProxyResult = { blob: Blob; codec: string; container: string; width: number; height: number };
 type StepArgs = { blob: Blob; asset: Asset; info: MediaInfo; signal: AbortSignal };
 /** T19 step input: `results` holds each earlier T19 step's value by step name (null when it failed or gave none). */
-export type AnalysisArgs = StepArgs & { results: Record<string, unknown>; model?: (deadlineMs: number) => ModelTiming };
+export type AnalysisArgs = StepArgs & { results: Record<string, unknown>; model?: (fixedMs?: number) => ModelTiming };
 /** A T19 step's outcome: its state (or one state per recorded step name), the rows published with it, and the value later
  *  steps read. void = complete with nothing stored. */
 export type StepOutcome = void | { state?: ProcessingStep; states?: Record<string, ProcessingStep>; puts?: { store: StoreName; value: unknown }[]; value?: unknown };
@@ -42,6 +42,8 @@ export const HEARTBEAT_MS = 30_000, HEARTBEAT_TIMEOUT_MS = 20_000, STALE_MS = 10
 export const prepareLock = lockNames.prepare;
 /** 4 × clip duration + 2 min, clamped to 5–30 min (error codes §13). */
 export const preparationBudgetMs = (durationMs: number | null) => Math.min(30 * 60_000, Math.max(5 * 60_000, 4 * (durationMs ?? 0) + 2 * 60_000));
+/** T47 (items 244 (5), 245): a description or a transcription ends when its worker has finished no part of it for this long. */
+export const STANDSTILL_MS = 5 * 60_000;
 const ABORT_CODES: MediaCode[] = ['CLIENT_PREPARATION_TIMEOUT', 'CLIENT_PREPARATION_CANCELLED', 'LOCAL_PREPARATION_ATTEMPT_CHANGED', 'LOCAL_PREPARATION_ATTEMPT_FINISHED', 'LOCAL_PREPARATION_CONTROL_FAILED', 'LOCAL_PREPARATION_SOURCE_CHANGED', 'LOCAL_PREPARATION_PUBLICATION_FAILED'];
 /** Failures that leave the original usable (§13: other preparation failures fall back to the original file). */
 const ORIGINAL_STILL_USABLE: MediaCode[] = ['ENCODE_FAILED', 'EXTRACTION_FAILED'];
@@ -222,12 +224,14 @@ async function run(store: ProjectStore, asset: Asset, record: PreparationRecord,
       if (controller.signal.aborted) link(); else controller.signal.addEventListener('abort', link, { once: true });
       // T37 (D120 item 4): one timer at a time. From the step's call, preparationBudgetMs bounds its extraction; once its
       // model request is queued, the queue cap (the deadlines ahead + slack, service.ts); from the worker's first
-      // `started`, the step's model deadline. Later requests of the step do not re-arm it.
-      let timer = timers.setTimeout(() => own.abort(mediaError('CLIENT_PREPARATION_TIMEOUT')), budgetMs), queued = false, started = false;
-      const arm = (ms: number, reason: Error) => { timers.clearTimeout(timer); timer = timers.setTimeout(() => own.abort(reason), ms); };
-      const model = (deadlineMs: number): ModelTiming => ({ deadlineMs,
+      // `started`, the step's model deadline. Later requests of the step do not re-arm it. T47: a step that gives no fixed
+      // deadline (description, transcription) has STANDSTILL_MS from `started` and again from each finished part.
+      let timer = timers.setTimeout(() => own.abort(mediaError('CLIENT_PREPARATION_TIMEOUT')), budgetMs), queued = false, started = false, ended = false;
+      const arm = (ms: number, reason: Error) => { if (ended) return; timers.clearTimeout(timer); timer = timers.setTimeout(() => own.abort(reason), ms); };
+      const model = (fixedMs?: number): ModelTiming => ({ deadlineMs: fixedMs ?? STANDSTILL_MS,
         onQueued: capMs => { if (!started) { queued = true; arm(capMs, new AnalysisError('ANALYSIS_QUEUE_TIMEOUT', 'The analysis worker did not start this step in time.')); } },
-        onStart: () => { if (!started) { started = true; arm(deadlineMs, mediaError('CLIENT_PREPARATION_TIMEOUT')); } } });
+        onStart: () => { if (!started) { started = true; arm(fixedMs ?? STANDSTILL_MS, mediaError('CLIENT_PREPARATION_TIMEOUT')); } },
+        onProgress: () => { if (started && fixedMs === undefined) arm(STANDSTILL_MS, mediaError('CLIENT_PREPARATION_TIMEOUT')); } });
       // Review R1: ANALYSIS_CANCELLED while this step's signal is not aborted = another request terminated the shared
       // analysis worker. The step is re-run (it decodes its input again) at most twice; its rows are never published.
       const collateral = (e: unknown) => (e as { code?: string }).code === 'ANALYSIS_CANCELLED' && !own.signal.aborted;
@@ -251,7 +255,7 @@ async function run(store: ProjectStore, asset: Asset, record: PreparationRecord,
         const puts = own.signal.aborted || collateral(e) ? undefined : (e as { puts?: { store: StoreName; value: unknown }[] }).puts;
         if (!puts?.length) await setSteps(all('failed'));
         else { await owned({ puts, asset: a => ({ ...a, processing_steps: { ...a.processing_steps, ...all('failed') } }) }, true); Object.assign(stepState, all('failed')); }
-      } finally { timers.clearTimeout(timer); controller.signal.removeEventListener('abort', link); }
+      } finally { ended = true; timers.clearTimeout(timer); controller.signal.removeEventListener('abort', link); }
     }
     const failure = proxyFailure ?? analysisFailure;
     await owned({ preparation: row => ({ ...row, phase: 'finished', updatedAt: clock(), code: failure, ...(Object.keys(stepErrors).length ? { stepErrors } : {}) }),
