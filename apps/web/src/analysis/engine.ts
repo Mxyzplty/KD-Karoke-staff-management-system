@@ -150,6 +150,10 @@ export class AnalysisEngine {
     if (!frames.length || !Number.isFinite(duration) || duration <= 0) throw new AnalysisError('INVALID_ANALYSIS_INPUT', 'Visual analysis needs display frames and a positive duration.');
     const ordered = frames.slice().sort((a, b) => a.timestamp - b.timestamp);
     if (ordered.some(f => f.width < 1 || f.height < 1 || f.data.length !== f.width * f.height * 4 || !Number.isFinite(f.timestamp) || f.timestamp < 0 || f.timestamp >= duration)) throw new AnalysisError('INVALID_ANALYSIS_INPUT', 'Invalid display RGBA frame or timestamp.');
+    // T51: the picture vectors come before the first caption. CLIP is small, so the memory of the worker before this one has longer
+    // to go before the large vision model loads. This makes the overlap smaller and wins time; nothing tells the page that it is back.
+    const vectors: number[][] = [];
+    for (const frame of ordered) vectors.push(await this.models.imageVector(frame));
     const segments: VisualAnalysis['segments'] = [];
     for (let i = 0; i < ordered.length; i++) {
       const start = i === 0 ? 0 : (ordered[i - 1].timestamp + ordered[i].timestamp) / 2;
@@ -162,7 +166,9 @@ export class AnalysisEngine {
     for (const s of segments) for (const token of s.description.toLowerCase().match(/\b[a-z]{4,}\b/g) ?? []) if (!['with', 'there', 'this', 'that', 'image', 'picture', 'front', 'background'].includes(token)) counts.set(token, (counts.get(token) ?? 0) + 1);
     const tags = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 6).map(([tag]) => tag);
     const { width, height } = ordered[0];
-    return this.attachImageVectors(ordered, { width, height, aspectRatio: width / height, tags, summary: [...new Set(segments.map(s => s.description))].join(' '), segments });
+    // The same frame as in attachImageVectors: the first one at or after the segment's start.
+    for (const segment of segments) segment.vector = vectors[ordered.findIndex(f => f.timestamp >= segment.start)];
+    return { width, height, aspectRatio: width / height, tags, summary: [...new Set(segments.map(s => s.description))].join(' '), segments };
   }
   /** T19q round F8 (T19's F2): each description segment carries the CLIP embedding of its first frame. */
   async attachImageVectors(frames: Frame[], analysis: VisualAnalysis) {
