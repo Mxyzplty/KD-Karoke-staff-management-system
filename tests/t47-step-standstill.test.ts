@@ -322,7 +322,7 @@ const describeRequest = (): AnalysisRequest => ({ task: 'describe', frames: fram
 /** 45 s of sound: 6 sound windows (one every 8 s) and 5 voice windows (one every 9 s, the last one ends at the end). */
 const transcribeRequest = (): AnalysisRequest => ({ task: 'transcribe', pcm: { sampleRate: 16000, channels: 1, data: [new Float32Array(45 * 16000)] } });
 const times = (n: number, part: string) => Array<string>(n).fill(part);
-const FRAME_PARTS = [...times(3, 'frame'), ...times(3, 'picture vector')];
+const FRAME_PARTS = [...times(3, 'picture vector'), ...times(3, 'frame')];
 const PIECE = [...times(3, 'token'), 'piece of speech'];
 const SOUND_PARTS = [...times(6, 'sound window'), ...times(5, 'voice window'), 'language', ...PIECE, ...PIECE, 'word alignment', 'speaker vector'];
 /** The finished parts, in order. */
