@@ -2,12 +2,13 @@
 import type { ModelOptions } from './models';
 import type { IndexEntry } from './search';
 import type { AssetInput, Frame, Pair, Pcm, Rhythm, SearchRequest, Transcript, VisualAnalysis, Word } from './types';
-/** T19 (additive): `available` probes the model root without loading a model; `entry` / `restore` persist the footage index. */
+/** T19 (additive): `available` probes the model root without loading a model; `entry` / `restore` persist the footage index.
+ *  T48: the worker holds the Web Lock `lock` for its whole life. */
 export type AnalysisRequest =
   | { task: 'available'; modelRoot: string }
   | { task: 'entry'; assetId: string }
   | { task: 'restore'; entry: IndexEntry; embedder: string }
-  | { task: 'init'; options: ModelOptions }
+  | { task: 'init'; options: ModelOptions; lock?: string }
   | { task: 'transcribe'; pcm: Pcm; language?: string }
   | { task: 'beats'; pcm: Pcm; asset: Pick<AssetInput, 'filename' | 'type'> }
   | { task: 'describe'; frames: Frame[]; duration: number }

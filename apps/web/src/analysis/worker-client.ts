@@ -13,6 +13,7 @@ export type QueueTicket = { cancelQueued?: () => boolean };
 /** Own one worker; terminate it to cancel inference and reject every pending request. */
 export class AnalysisWorker {
   private worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' });
+  private lock = `analysis-${crypto.randomUUID()}`; // a name of its own: every tab of the app shares the locks
   private nextId = 0;
   private closed = false;
   private pending = new Map<number, { resolve(value: AnalysisReply & { ok: true }): void; reject(error: Error): void; onStart?: () => void; onProgress?: () => void }>();
@@ -30,7 +31,7 @@ export class AnalysisWorker {
   /** T36: onnxruntime-web/webgpu's WebGPU backend is in the asyncify build only (as the mask worker's), so a list needs that build. */
   init(options: Omit<ModelOptions, 'wasm'>) {
     const [mjs, wasm] = options.webgpu?.length ? [asyncifyModule, asyncifyBinary] : [wasmModule, wasmBinary];
-    return this.run({ task: 'init', options: { ...options, wasm: { mjs: new URL(mjs, location.href).href, wasm: new URL(wasm, location.href).href } } });
+    return this.run({ task: 'init', lock: this.lock, options: { ...options, wasm: { mjs: new URL(mjs, location.href).href, wasm: new URL(wasm, location.href).href } } });
   }
   /** `ticket.cancelQueued` (audit F1 (c)) skips the request if it has not started (every earlier request has replied): it
    *  posts `{ cancel: id }`, rejects ANALYSIS_CANCELLED and returns true; also true once answered; false while it runs.
@@ -55,4 +56,6 @@ export class AnalysisWorker {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
   }
+  /** T48, read after `close`: resolves when the browser has ended the worker, which held this lock from `init` on. */
+  get gone() { return navigator.locks.request(this.lock, () => {}); }
 }

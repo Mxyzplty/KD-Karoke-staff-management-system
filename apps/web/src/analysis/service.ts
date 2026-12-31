@@ -3,6 +3,8 @@
 // models is "unavailable" (C12), never faked. Cancelling a request terminates the worker and the next request starts a
 // fresh one (a cancelled search only drops its answer; a sync not started yet is only skipped, audit F1 (c)). The footage index lives in the worker and is kept per asset in `search_index`; before each search it is
 // brought in line with the stored rows, the current asset names and the project links (Footage search filters on them).
+// T48: a transcription starts in a worker that has run no model, a description in one that has not transcribed. The worker
+// before it finishes what it was asked and is ended; a new one is made only when every worker before it is gone.
 import { AnalysisWorker } from './worker-client';
 import type { QueueTicket } from './worker-client';
 import { AnalysisError } from './types';
@@ -30,8 +32,11 @@ export type TranscriptRow = { id: string; status: 'complete' | 'skipped' | 'fail
 export type RhythmRow = { id: string; analysis: BeatAnalysis | null; reason?: 'BEATS_NOT_MUSIC'; created_at: string };
 /** `ms` (T37): what a request counts in a later request's queue cap. `wait` (T47): arms its own cap from now, with a fresh sum. */
 type Ahead = { ms: number; wait?: () => void };
-/** `ahead` (T37): each request posted on this worker and not settled, in order. */
-type Current = { worker: AnalysisWorker; ready: Promise<unknown>; indexed: Map<string, string>; ahead: Set<Ahead> };
+/** T48: the tasks that run a model. */
+const MODEL_TASKS = new Set<AnalysisRequest['task']>(['transcribe', 'beats', 'describe', 'index', 'search', 'embed']);
+/** `open` (T48): how many requests on this worker are not settled; `answered` is called when none is left. `used`: it was
+ *  asked to run a model; `spoken`: a transcription. */
+type Current = { worker: AnalysisWorker; ready: Promise<unknown>; indexed: Map<string, string>; open: number; answered?: () => void; used?: boolean; spoken?: boolean };
 /** T37 (D120 item 4): a model step's request. `onQueued` arms its queue cap before it waits, and again (T47) each time the
  *  worker sends something for a request ahead; `onStart` arms its model deadline when the worker starts it; `onProgress`
  *  (T47): the worker finished a part of it (prepare.ts keeps the step's timer). */
@@ -46,17 +51,41 @@ export const assetInput = (asset: Asset, projectIds?: string[]): AssetInput => (
 export class AnalysisService {
   private current?: Current;
   private availability?: Promise<Availability>;
+  /** T37: each request not settled, in order. T48: on every worker, because a new one starts only after the one before it. */
+  private ahead = new Set<Ahead>();
+  /** T48: resolves when every worker made so far is gone; unset while the first one is in use. */
+  private gone?: Promise<unknown>;
+  /** T48: the place whose worker was made last. The others have no worker any more, or not yet. */
+  private live?: Current;
   constructor(private modelRoot = MODEL_ROOT, private spawn = () => new AnalysisWorker()) {}
-  private open(): Current {
+  /** The worker that takes the next request, `task`. */
+  private open(task?: AnalysisRequest['task']): Current {
+    if (this.current && (task === 'transcribe' ? this.current.used : task === 'describe' && this.current.spoken)) this.retire(this.current);
     if (!this.current) {
+      const gone = this.gone, current = { indexed: new Map(), open: 0 } as unknown as Current;
       // D117: WASM, the browser backend of the worker checks and memory runs (accuracy rows are Node CPU); WebGPU per model is WEBGPU_MODELS (T36).
-      const worker = this.spawn(), ready = worker.init({ modelRoot: this.modelRoot, device: 'wasm', ...(WEBGPU_MODELS.length ? { webgpu: WEBGPU_MODELS } : {}) });
-      ready.catch(() => {}); // awaited by each inference request
-      this.current = { worker, ready, indexed: new Map(), ahead: new Set() };
+      const start = () => ((this.live = current).worker = this.spawn()).init({ modelRoot: this.modelRoot, device: 'wasm', ...(WEBGPU_MODELS.length ? { webgpu: WEBGPU_MODELS } : {}) });
+      current.ready = !gone ? start() : new Promise((resolve, reject) => {
+        let over = false; // no worker yet: `close` ends the wait, and none is made
+        current.worker = { close: (error?: AnalysisError) => { over = true; reject(error); } } as unknown as AnalysisWorker;
+        gone.then(() => { if (!over) resolve(start()); }).catch(reject);
+      });
+      current.ready.catch(() => {}); // awaited by each inference request
+      this.current = current;
     }
     return this.current;
   }
-  private drop(current: Current, error: AnalysisError) { if (this.current === current) this.current = undefined; current.worker.close(error); }
+  /** T48: `current` takes nothing new. It is ended when its open requests are settled. */
+  private retire(current: Current) {
+    this.current = undefined;
+    const answered = new Promise<void>(resolve => { if (current.open) current.answered = resolve; else resolve(); });
+    this.gone = Promise.all([this.gone, answered.then(() => { current.worker.close(); return current.worker.gone; })]);
+  }
+  private drop(current: Current, error: AnalysisError) {
+    if (this.current === current) this.current = undefined;
+    current.worker.close(error);
+    const { gone } = current.worker; if (gone) this.gone = Promise.all([this.gone, gone]); // none while it still waited: no worker was made
+  }
   /** Which capabilities have their local models; probed once per page (a failed probe is retried on the next call). */
   available(): Promise<Availability> {
     return this.availability ??= this.request<Availability>({ task: 'available', modelRoot: this.modelRoot }).catch(e => { this.availability = undefined; throw e; });
@@ -70,23 +99,30 @@ export class AnalysisService {
    *  'covered': inside a timed step whose deadline already covers it (`entry` after `index`), so it counts 0. */
   async request<T>(request: AnalysisRequest, transfer: Transferable[] = [], signal?: AbortSignal, skipQueued = false, timing?: ModelTiming | 'covered'): Promise<T> {
     signal?.throwIfAborted();
-    const current = this.open(), ticket: QueueTicket = {};
+    const current = this.open(request.task), ticket: QueueTicket = {};
+    current.open++; current.used ||= MODEL_TASKS.has(request.task); current.spoken ||= request.task === 'transcribe';
     const timed = timing === 'covered' ? undefined : timing, own: Ahead = { ms: timed ? timed.deadlineMs : timing ? 0 : UNTIMED_AHEAD_MS };
-    if (timed) own.wait = () => { let capMs = QUEUE_SLACK_MS; for (const r of current.ahead) { if (r === own) break; capMs += r.ms; } timed.onQueued(capMs); };
-    current.ahead.add(own); own.wait?.();
-    const heard = () => { let later = false; for (const r of current.ahead) { if (later) r.wait?.(); else later = r === own; } };
+    if (timed) own.wait = () => { let capMs = QUEUE_SLACK_MS; for (const r of this.ahead) { if (r === own) break; capMs += r.ms; } timed.onQueued(capMs); };
+    this.ahead.add(own); own.wait?.();
+    const heard = () => { let later = false; for (const r of this.ahead) { if (later) r.wait?.(); else later = r === own; } };
     let posted = false;
-    const cancel = () => { if (skipQueued && (!posted || ticket.cancelQueued?.())) return; this.drop(current, new AnalysisError('ANALYSIS_CANCELLED', 'Analysis was cancelled.')); };
+    const cancel = () => {
+      if (skipQueued && (!posted || ticket.cancelQueued?.())) return;
+      const error = new AnalysisError('ANALYSIS_CANCELLED', 'Analysis was cancelled.'), { live } = this;
+      this.drop(current, error);
+      // T48: its queue cap ran out before it had a worker, so the worker that it waited for is dead (T47) and is ended too. A cancel leaves that worker.
+      if (live !== current && live?.open && signal?.reason?.code === 'ANALYSIS_QUEUE_TIMEOUT') this.drop(live, error);
+    };
     signal?.addEventListener('abort', cancel, { once: true });
     try {
-      if (request.task !== 'available') await current.ready;
+      if (request.task !== 'available' || this.gone) await current.ready;
       if (skipQueued) signal?.throwIfAborted();
       posted = true;
       return (await current.worker.run(request, transfer, ticket, timed && (() => { timed.onStart(); heard(); }), timed && (() => { timed.onProgress(); heard(); }))).value as T;
     } catch (e) {
       if ((e as AnalysisError).code === 'ANALYSIS_WORKER_FAILED') this.drop(current, e as AnalysisError);
       throw signal?.aborted ? signal.reason : e;
-    } finally { own.ms = 0; heard(); current.ahead.delete(own); signal?.removeEventListener('abort', cancel); }
+    } finally { own.ms = 0; heard(); this.ahead.delete(own); signal?.removeEventListener('abort', cancel); if (!--current.open) current.answered?.(); }
   }
   /** The footage search's text embedder on any texts (T21 help search); ANALYSIS_UNAVAILABLE without its model. */
   async embed(texts: string[]): Promise<number[][]> { await this.require('embeddings'); return this.request<number[][]>({ task: 'embed', texts }); }
@@ -142,9 +178,9 @@ export class AnalysisService {
       const asset = byId.get(row.id)!, projectIds = (projects.get(row.id) ?? []).sort(), key = indexKey(asset.name, projectIds);
       if (current.indexed.get(row.id) === key) continue;
       const entry: IndexEntry = { ...row.entry, asset: { ...row.entry.asset, filename: asset.name, projectIds } };
-      // Kept on the worker that answered: once a request resolves, that is the current one (a replacement while it ran
-      // rejects it).
-      if (await this.request<boolean>({ task: 'restore', entry, embedder: row.embedder }, [], signal)) this.current?.indexed.set(row.id, key);
+      // Kept on the worker that was asked: when it answers, another one can be the current one (T48).
+      const restored = this.request<boolean>({ task: 'restore', entry, embedder: row.embedder }, [], signal), asked = this.current;
+      if (await restored) asked?.indexed.set(row.id, key);
       else await this.reindex(store, asset, projectIds, signal); // made by another embedder: embed it again
     }
     if (this.current !== current && tries > 1) await this.sync(store, signal, tries - 1);

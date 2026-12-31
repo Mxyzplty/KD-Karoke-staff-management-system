@@ -23,6 +23,8 @@ scope.onmessage = event => {
       switch (request.task) {
         case 'init':
           if (engine) throw new AnalysisError('ANALYSIS_ALREADY_INITIALIZED', 'Create a new worker to change model configuration.');
+          // T48: never given back, so the browser frees it only when this worker has ended (`gone` in worker-client.ts).
+          if (request.lock) await new Promise<void>((resolve, reject) => { navigator.locks.request(request.lock!, () => { resolve(); return new Promise(() => {}); }).catch(reject); });
           engine = new AnalysisEngine(request.options); value = true; break;
         case 'sync': value = syncOffset(request.source, request.target); break;
         case 'snap': value = snapCuts(request.cuts, request.rhythm, request.tolerance, request.divisionsPerBeat); break;
