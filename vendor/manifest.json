@@ -152,8 +152,8 @@
         },
         {
           "path": "apps/web/src/analysis/qwen-asr.ts",
-          "bytes": 34482,
-          "sha256": "9b946dd4d74297c41131f19533dc7f53cfe5cee166f3759d3d8ca462f9abb1a7"
+          "bytes": 34638,
+          "sha256": "bfab958df20c68f1543d506ada31fcf88049cc1f3a9c5229d0205bb2c7c54534"
         }
       ]
     },
