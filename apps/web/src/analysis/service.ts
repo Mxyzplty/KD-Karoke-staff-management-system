@@ -5,6 +5,8 @@
 // brought in line with the stored rows, the current asset names and the project links (Footage search filters on them).
 // T48: a transcription starts in a worker that has run no model, a description in one that has not transcribed. The worker
 // before it finishes what it was asked and is ended; a new one is made only when every worker before it is gone.
+// T51: an index starts in one that has not transcribed either, and a worker is ended as soon as its transcription is settled. This
+// makes the overlap of old and new models smaller and wins time; nothing tells the page that the memory of an ended worker is back.
 import { AnalysisWorker } from './worker-client';
 import type { QueueTicket } from './worker-client';
 import { AnalysisError } from './types';
@@ -60,7 +62,7 @@ export class AnalysisService {
   constructor(private modelRoot = MODEL_ROOT, private spawn = () => new AnalysisWorker()) {}
   /** The worker that takes the next request, `task`. */
   private open(task?: AnalysisRequest['task']): Current {
-    if (this.current && (task === 'transcribe' ? this.current.used : task === 'describe' && this.current.spoken)) this.retire(this.current);
+    if (this.current && (task === 'transcribe' ? this.current.used : (task === 'describe' || task === 'index') && this.current.spoken)) this.retire(this.current);
     if (!this.current) {
       const gone = this.gone, current = { indexed: new Map(), open: 0 } as unknown as Current;
       // D117: WASM, the browser backend of the worker checks and memory runs (accuracy rows are Node CPU); WebGPU per model is WEBGPU_MODELS (T36).
@@ -122,7 +124,12 @@ export class AnalysisService {
     } catch (e) {
       if ((e as AnalysisError).code === 'ANALYSIS_WORKER_FAILED') this.drop(current, e as AnalysisError);
       throw signal?.aborted ? signal.reason : e;
-    } finally { own.ms = 0; heard(); this.ahead.delete(own); signal?.removeEventListener('abort', cancel); if (!--current.open) current.answered?.(); }
+    } finally {
+      own.ms = 0; heard(); this.ahead.delete(own); signal?.removeEventListener('abort', cancel);
+      // T51: while this request still counts as open, so `retire` waits for `answered`. After a cancel, a limit or a dead worker `drop` was first.
+      if (request.task === 'transcribe' && this.current === current) this.retire(current);
+      if (!--current.open) current.answered?.();
+    }
   }
   /** The footage search's text embedder on any texts (T21 help search); ANALYSIS_UNAVAILABLE without its model. */
   async embed(texts: string[]): Promise<number[][]> { await this.require('embeddings'); return this.request<number[][]>({ task: 'embed', texts }); }
@@ -134,7 +141,7 @@ export class AnalysisService {
    *  posted in the same turn as `index`, so it sits next to it in the worker's queue and that one deadline covers both
    *  (lane A 27 Nov 06:30 §4). A failed `index` wins: `entry`'s rejection is caught and no row is returned. */
   async index(asset: AssetInput, analysis: VisualAnalysis | null, transcript: Transcript | null, signal?: AbortSignal, timing?: ModelTiming): Promise<IndexRow> {
-    const current = this.open();
+    const current = this.open('index');
     const indexed = this.request({ task: 'index', asset, analysis, transcript }, [], signal, false, timing);
     const read = this.request<{ entry: IndexEntry | null; embedder: string }>({ task: 'entry', assetId: asset.id }, [], signal, false, timing && 'covered');
     read.catch(() => {});
