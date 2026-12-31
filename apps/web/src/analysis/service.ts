@@ -123,6 +123,9 @@ export class AnalysisService {
       return (await current.worker.run(request, transfer, ticket, timed && (() => { timed.onStart(); heard(); }), timed && (() => { timed.onProgress(); heard(); }))).value as T;
     } catch (e) {
       if ((e as AnalysisError).code === 'ANALYSIS_WORKER_FAILED') this.drop(current, e as AnalysisError);
+      // T51: Transformers.js gives the error of one failed model run to every later run in that worker. ANALYSIS_FAILED is an error without a
+      // code of ours, so the worker is ended, and what waits in it is cancelled: its owner asks again in a new one (prepare.ts, R1).
+      else if ((e as AnalysisError).code === 'ANALYSIS_FAILED' && MODEL_TASKS.has(request.task)) this.drop(current, new AnalysisError('ANALYSIS_CANCELLED', 'Analysis was cancelled.'));
       throw signal?.aborted ? signal.reason : e;
     } finally {
       own.ms = 0; heard(); this.ahead.delete(own); signal?.removeEventListener('abort', cancel);
